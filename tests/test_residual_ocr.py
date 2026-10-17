@@ -237,3 +237,42 @@ def test_ordered_layout_keeps_native_order():
     assert out.ordered
     texts = [r.text for r in out.regions]
     assert texts == ["TOP", "bottom", "middle"]
+
+
+class InkRecognizer:
+    """Region recognizer that reports how much ink its crop contains."""
+
+    mode = "region"
+
+    def __init__(self):
+        self.ink: list[int] = []
+
+    def recognize(self, region: Region) -> Region:
+        dark = int((np.asarray(region.image.convert("L")) < 128).sum())
+        self.ink.append(dark)
+        region.text = f"ink={dark}"
+        return region
+
+
+def test_crop_hides_already_read_regions():
+    """A page-tall residual block that spans a read region must not re-read it.
+
+    The column's uncovered ink (a strip at top and bottom joined by a thin
+    margin rule) XY-cuts into one block whose rectangle contains the covered
+    paragraph; the recognizer must see only the uncovered ink.
+    """
+    arr = _page(300, 600)
+    _ink(arr, (40, 40, 260, 120))       # uncovered strip (top)
+    _ink(arr, (40, 200, 260, 400))      # covered paragraph
+    _ink(arr, (40, 480, 260, 560))      # uncovered strip (bottom)
+    _ink(arr, (30, 40, 34, 560))        # margin rule joins them: no row gap
+    layout = _layout(arr, [_region((40, 200, 260, 400))])
+
+    rec = InkRecognizer()
+    out = ResidualOcr(rec, min_gain_ink=1.0, max_passes=1, run_if_uncovered_ink=0.0,
+                      min_block_w=1, min_block_h=1, min_block_area=1).recover(layout)
+
+    assert [r for r in out.regions if r.engine == "residual"]
+    covered_ink = 220 * 200
+    assert all(n < covered_ink for n in rec.ink)
+    assert sum(rec.ink) <= 2 * 220 * 80 + 4 * 520 + 50

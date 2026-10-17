@@ -32,8 +32,11 @@ Algorithm (per pass)
    detector supplied native order (``PageLayout.ordered``), the pass-1 order is
    kept and the residual regions are inserted into it instead.
 
-Because covered ink is erased before step 3, recovered crops **cannot** duplicate
-already-captured text, so no lossy dedup is needed and precision is preserved.
+Covered ink is erased before step 3, and each block is cropped from a copy of the
+page with the covered boxes painted white, so recovered crops **cannot** duplicate
+already-captured text even when a block's rectangle spans read regions (a column
+whose uncovered ink runs top to bottom XY-cuts into one page-tall block). No lossy
+dedup is needed and precision is preserved.
 
 The pass repeats until no meaningful uncovered ink remains (a natural convergence
 criterion), bounded by ``max_passes``.
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
@@ -219,7 +223,7 @@ class ResidualOcr:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
-            recovered = self._recognize_blocks(layout.image, blocks)
+            recovered = self._recognize_blocks(layout.image, blocks, covered)
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
             if not recovered:
                 break
@@ -385,8 +389,14 @@ class ResidualOcr:
             return None
         return BBox(bx0, by0, bx1, by1)
 
-    def _recognize_blocks(self, page_img, blocks: list[BBox]) -> list[Region]:
+    def _recognize_blocks(self, page_img, blocks: list[BBox],
+                          covered: np.ndarray | None = None) -> list[Region]:
         """Re-OCR each residual block; keep only the ones that yield text.
+
+        When *covered* is given, crops come from a copy of the page with the
+        covered area painted white, so the recognizer sees only the ink no box
+        read.  Without it, a block whose rectangle spans already-read regions
+        (common: a page-tall column strip) would be read again whole.
 
         A residual block is a whole region (a column strip), so it is OCR'd with
         ``recognize_region`` when the recognizer offers it (line recognizers such
@@ -394,6 +404,10 @@ class ResidualOcr:
         GLM-OCR).  This lets the pass improve line- and region-level engines alike.
         """
         region_ocr = getattr(self.recognizer, "recognize_region", None)
+        if covered is not None:
+            arr = np.array(page_img.convert("RGB"))
+            arr[covered] = 255
+            page_img = Image.fromarray(arr)
         out: list[Region] = []
         for b in blocks:
             crop = page_img.crop(b.to_tuple())
