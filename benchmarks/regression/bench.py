@@ -18,15 +18,18 @@ numbers match the README. Three span measures say *what kind* of error moved,
 in word tokens (lowercase alphanumeric, NewsBench's tokenizer):
 
 * ``miss``  — gold tokens in a run of at least ``SPAN`` tokens that the output
-  doesn't contain (no 4-gram through the token appears in the output): text
+  doesn't contain (no word pair through the token appears in the output): text
   dropped wholesale, e.g. a block the detector never proposed.
 * ``extra`` — output tokens in such a run with no match in the gold: invented
   text, or real text the gold omits (the gold misses about 1% of the page).
-* ``dup``   — output 8-grams beyond the number of times the gold has them, as a
-  share of output 8-grams: passages printed twice.
+* ``dup``   — repeats of an output 8-gram beyond the number of times the gold
+  has it (at least once), as a share of output 8-grams: passages printed twice.
 
-Single misread words don't break a 4-gram run of ``SPAN`` tokens, so the span
-measures leave character-level recognition error to ``overall``/``bowF1``.
+Coverage is tested with word pairs rather than longer n-grams so that misreads
+don't count as missing text: with 4-grams, Tesseract's misreads showed up as
+5.5% "missing"; with pairs, gpt-5.6-luna, GLM-OCR and Tesseract on the same
+detector come out at 0.13%, 0.22% and 0.46%, close to the 0.27% hand-classified
+true-miss rate in ``docs/error-analysis.md``.
 
 Read cache
 ----------
@@ -221,7 +224,7 @@ def _load_newsbench_score(root: Path):
     return mod
 
 
-def _uncovered_runs(tokens: list[str], other: set, n: int = 4) -> int:
+def _uncovered_runs(tokens: list[str], other: set, n: int = 2) -> int:
     """Tokens in runs of >= SPAN that no n-gram of *other* passes through."""
     covered = [False] * len(tokens)
     for i in range(len(tokens) - n + 1):
@@ -245,12 +248,12 @@ def _ngrams(tokens, n):
 
 def page_scores(nb, ref: str, hyp: str) -> dict:
     g, h = nb._tok.findall(ref.lower()), nb._tok.findall(hyp.lower())
-    g4, h4 = set(_ngrams(g, 4)), set(_ngrams(h, 4))
+    g2, h2 = set(_ngrams(g, 2)), set(_ngrams(h, 2))
     gd, hd = Counter(_ngrams(g, DUP_N)), Counter(_ngrams(h, DUP_N))
     return dict(cer=nb.cer(ref, hyp), bow=nb.bow_f1(ref, hyp),
                 gold=len(g), hyp=len(h),
-                miss=_uncovered_runs(g, h4), extra=_uncovered_runs(h, g4),
-                dup=sum(max(0, c - gd[k]) for k, c in hd.items()),
+                miss=_uncovered_runs(g, h2), extra=_uncovered_runs(h, g2),
+                dup=sum(c - max(gd[k], 1) for k, c in hd.items() if c > max(gd[k], 1)),
                 hyp_ngrams=sum(hd.values()))
 
 
