@@ -21,7 +21,18 @@ def _page(w: int = 600, h: int = 400) -> np.ndarray:
 
 
 def _ink(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
-    """Paint a solid black rectangle (ink) into the page array, in-place."""
+    """Paint text-like ink into the box, in place: rows of glyph-sized strokes
+    (8 x 12 px, 4 px apart, a row every 20 px), which the residual pass's
+    text-likeness gate accepts.  A solid block would be rejected as a rule or
+    border."""
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1 - 12 + 1, 20):
+        for x in range(x0, x1 - 8 + 1, 12):
+            arr[y:y + 12, x:x + 8] = 0
+
+
+def _solid(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
+    """Paint a solid black rectangle, in place."""
     x0, y0, x1, y1 = box
     arr[y0:y1, x0:x1] = 0
 
@@ -224,7 +235,7 @@ def test_ordered_layout_keeps_native_order():
     """With detector-supplied order, pass-1 order survives (no re-sort) and the
     recovered block is inserted, not sorted in."""
     arr = _page()
-    _ink(arr, (40, 20, 560, 60))        # top strip, uncovered -> recovered
+    _ink(arr, (40, 20, 560, 100))       # top strip, uncovered -> recovered
     # Native order deliberately bottom-then-middle, which a sort would flip.
     regions = [_region((40, 300, 560, 380), text="bottom"),
                _region((40, 150, 560, 230), text="middle")]
@@ -261,18 +272,45 @@ def test_crop_hides_already_read_regions():
     margin rule) XY-cuts into one block whose rectangle contains the covered
     paragraph; the recognizer must see only the uncovered ink.
     """
-    arr = _page(300, 600)
-    _ink(arr, (40, 40, 260, 120))       # uncovered strip (top)
-    _ink(arr, (40, 200, 260, 400))      # covered paragraph
-    _ink(arr, (40, 480, 260, 560))      # uncovered strip (bottom)
-    _ink(arr, (30, 40, 34, 560))        # margin rule joins them: no row gap
-    layout = _layout(arr, [_region((40, 200, 260, 400))])
+    arr = _page(340, 600)
+    _ink(arr, (40, 40, 300, 120))       # uncovered strip (top)
+    _ink(arr, (40, 200, 300, 400))      # covered paragraph
+    _ink(arr, (40, 480, 300, 560))      # uncovered strip (bottom)
+    _solid(arr, (30, 40, 34, 560))      # margin rule joins them: no row gap
+    layout = _layout(arr, [_region((40, 200, 300, 400))])
 
     rec = InkRecognizer()
     out = ResidualOcr(rec, min_gain_ink=1.0, max_passes=1, run_if_uncovered_ink=0.0,
                       min_block_w=1, min_block_h=1, min_block_area=1).recover(layout)
 
     assert [r for r in out.regions if r.engine == "residual"]
-    covered_ink = 220 * 200
+    covered_ink = int((arr[200:400, 40:300] == 0).all(axis=2).sum())
     assert all(n < covered_ink for n in rec.ink)
-    assert sum(rec.ink) <= 2 * 220 * 80 + 4 * 520 + 50
+    assert sum(rec.ink) <= 2 * 260 * 80 + 4 * 520 + 50
+
+
+def test_rules_and_scan_border_are_not_residual_text():
+    """A black scan surround and a long rule outside every box start no
+    recognizer call; with a whole-page threshold the border counted as
+    uncovered ink (#42)."""
+    arr = _page(800, 600)
+    arr[:, :25] = 0                      # black scan surround, left edge
+    arr[:20, :] = 0                      # and top edge
+    _ink(arr, (60, 60, 740, 500))        # the printed text, all boxed
+    _solid(arr, (60, 540, 740, 544))     # a rule below it, outside the box
+    layout = _layout(arr, [_region((60, 60, 740, 500))])
+    rec = FakeRecognizer()
+    ResidualOcr(rec).recover(layout)
+    assert rec.seen == []
+
+
+def test_missed_stanza_is_recovered_without_a_page_gate():
+    """A small unboxed block of type (well under 10% of the page's ink) is
+    still read: the gate is per block, not per page."""
+    arr = _page(800, 900)
+    _ink(arr, (60, 40, 740, 760))        # boxed text
+    _ink(arr, (300, 790, 560, 850))      # a missed stanza, ~5% of the ink
+    layout = _layout(arr, [_region((60, 40, 740, 760))])
+    rec = FakeRecognizer(text="STANZA")
+    out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
+    assert [r.text for r in out.regions if r.engine == "residual"] == ["STANZA"]
