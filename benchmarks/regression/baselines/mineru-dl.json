@@ -1,7 +1,7 @@
 [
   {
-    "run": "runs/mineru-dl/main",
-    "rev": "aaf8884",
+    "run": "runs/mineru-dl/rot6",
+    "rev": "5871d6f",
     "n": 19,
     "overall": 0.9662284855731373,
     "bowF1": 0.9755141855230661,
@@ -14,7 +14,7 @@
       "ok": 2161,
       "repetition": 1
     },
-    "seconds": 227.1,
+    "seconds": 147.2,
     "pages": {
       "mss3413200223-28": {
         "overall": 0.9958648343845287,

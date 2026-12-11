@@ -465,3 +465,209 @@ def test_fill_column_gaps_skips_gap_under_wide_figure():
     ]
     out = LayoutProcessor()._fill_column_gaps(regions, w, h, _img(w, h))
     assert out == regions
+
+
+# ---------------------------------------------------------------------------
+# reading_order (#41)
+# ---------------------------------------------------------------------------
+
+def _order(named):
+    """Reading order of {name: (x0, y0, x1, y1)} as a list of names."""
+    from newspaper_ocr.layout_processor import reading_order
+    names = list(named)
+    return [names[i] for i in reading_order(np.asarray([named[k] for k in names], float))]
+
+
+def test_mid_page_banner_closes_the_section_above_it():
+    """Both upper columns come before a mid-page banner, then the lower ones."""
+    assert _order({
+        "lower-1": (0, 1200, 300, 2000), "upper-2": (350, 0, 650, 900),
+        "banner": (0, 1000, 650, 1100), "upper-1": (0, 0, 300, 900),
+        "lower-2": (350, 1200, 650, 2000),
+    }) == ["upper-1", "upper-2", "banner", "lower-1", "lower-2"]
+
+
+def test_bottom_full_width_ad_is_read_last():
+    assert _order({
+        "ad": (0, 1800, 1000, 2000), "c1": (0, 0, 300, 1700),
+        "c2": (350, 0, 650, 1700), "c3": (700, 0, 1000, 1700),
+    }) == ["c1", "c2", "c3", "ad"]
+
+
+def test_two_column_headline_mid_page():
+    """Columns 2-3 above a 2-column headline are read before it and the story
+    under it; column 1 runs the full height and comes first."""
+    assert _order({
+        "story-3": (700, 1100, 1000, 2000), "c1": (0, 0, 300, 2000),
+        "head": (350, 1000, 1000, 1080), "c2-top": (350, 0, 650, 950),
+        "c3-top": (700, 0, 1000, 950), "story-2": (350, 1100, 650, 2000),
+    }) == ["c1", "c2-top", "c3-top", "head", "story-2", "story-3"]
+
+
+def test_sections_with_different_column_counts():
+    """Three columns above a banner, four below it."""
+    order = _order({
+        "u1": (0, 0, 330, 900), "u2": (340, 0, 660, 900), "u3": (670, 0, 1000, 900),
+        "banner": (0, 950, 1000, 1000),
+        "l1": (0, 1050, 240, 2000), "l2": (250, 1050, 490, 2000),
+        "l3": (500, 1050, 740, 2000), "l4": (750, 1050, 1000, 2000),
+    })
+    assert order == ["u1", "u2", "u3", "banner", "l1", "l2", "l3", "l4"]
+
+
+def test_wide_box_in_the_last_column_stays_after_earlier_columns():
+    """A box wider than its column (an ad slightly overhanging the gutter, as
+    on NewsBench page mss3413201417-29) doesn't jump ahead of the column to
+    its left."""
+    assert _order({
+        "ad": (4551, 1941, 5739, 2045), "c4-top": (3721, 115, 4518, 549),
+        "c4-low": (3729, 552, 4522, 1074), "c5": (4551, 131, 5332, 201),
+    }) == ["c4-top", "c4-low", "c5", "ad"]
+
+
+def test_cycle_is_read_as_a_unit_before_the_next_column():
+    """Codex repro: B-C-D-A form a cycle; E, the right column, must not jump
+    ahead of it."""
+    order = _order({"A": (0, 400, 100, 450), "B": (200, 100, 300, 150),
+                    "C": (100, 200, 300, 250), "D": (0, 300, 200, 350),
+                    "E": (400, 0, 500, 600)})
+    assert order[-1] == "E"
+
+
+def test_narrow_gutter_box_is_not_a_section_barrier():
+    """Codex repro: a 60 px box straddling the gutter doesn't split two
+    columns into sections."""
+    order = _order({"Ltop": (0, 0, 300, 100), "Rtop": (320, 0, 620, 100),
+                    "Llow": (0, 200, 300, 500), "Rlow": (320, 200, 620, 500),
+                    "N": (280, 130, 340, 170)})
+    assert order.index("Llow") < order.index("Rtop")
+
+
+def test_side_by_side_fragments_read_left_to_right():
+    """Codex repro: overlapping fragments in one row, the right one shorter."""
+    assert _order({"R": (65, 0, 165, 40), "L": (0, 0, 100, 80)}) == ["L", "R"]
+
+
+def test_bottom_picture_follows_the_column_it_starts_in():
+    """A picture and caption spanning columns 1-2 at the foot of the page are
+    read after column 1, before column 2 (NewsBench mss3413201283-24)."""
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c1": (366, 1020, 1014, 3043), "c2": (1035, 1022, 1698, 3052),
+             "fig": (443, 3129, 1610, 4134), "cap": (608, 4182, 1426, 4233)}
+    names = list(named)
+    floats = [n in ("fig", "cap") for n in names]
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             floats)]
+    assert order == ["c1", "fig", "cap", "c2"]
+
+
+def test_top_picture_precedes_the_column_below_it():
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c2": (1035, 1022, 1698, 3052), "fig": (1748, 996, 3000, 1963),
+             "c3": (1711, 2159, 2357, 3500), "c4": (2384, 2158, 3020, 3500)}
+    names = list(named)
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             [n == "fig" for n in names])]
+    assert order == ["c2", "fig", "c3", "c4"]
+
+
+def test_picture_under_a_wide_headline_still_follows_its_own_column():
+    """A headline overhanging a picture isn't the picture's column: the
+    picture goes before the column below it, not right after the headline."""
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"head": (390, 729, 3039, 955), "c1": (366, 1020, 1014, 3043),
+             "c2": (1035, 1022, 1698, 3052), "fig": (1748, 996, 3000, 1963),
+             "c3": (1711, 2159, 2357, 3500)}
+    names = list(named)
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             [n == "fig" for n in names])]
+    assert order == ["head", "c1", "c2", "fig", "c3"]
+@pytest.mark.parametrize("label", ["title", "headline", "masthead"])
+def test_other_detectors_titles_are_titles(label):
+    """DocLayout-YOLO/MinerU 'title' and AS-YOLO 'headline'/'masthead' win
+    title-vs-text dedup and aren't merged into body text (#39)."""
+    lp = LayoutProcessor()
+    title = _region(0, 0, 200, 80, label=label, confidence=0.8)
+    text = _region(5, 5, 195, 75, label="plain_text", confidence=0.95)
+    assert [r.label for r in lp._deduplicate([title, text])] == [label]
+
+    page = _img(200, 400)
+    head = _region(0, 0, 200, 50, label=label, text="Title")
+    body = _region(0, 60, 200, 150, label="plain_text", text="Body")
+    assert [r.label for r in lp._merge_adjacent([head, body], page)] == [label, "plain_text"]
+
+
+def _float_order(named, floats):
+    from newspaper_ocr.layout_processor import reading_order
+    names = list(named)
+    return [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                            [n in floats for n in names])]
+
+
+def test_top_picture_goes_before_the_first_box_of_its_column():
+    """Codex repro: the box below that's slightly further left is lower down."""
+    assert _float_order({"fig": (0, 0, 120, 100), "first": (10, 200, 110, 300),
+                         "second": (0, 400, 100, 500)}, {"fig"}) == ["fig", "first", "second"]
+
+
+def test_float_starting_column_counts_boxes_below_too():
+    """Codex repro: an upper box in a later column doesn't decide the column."""
+    assert _float_order({"left_below": (0, 210, 100, 300), "right_above": (120, 0, 220, 90),
+                         "fig": (0, 100, 220, 200)}, {"fig"}) == ["fig", "left_below", "right_above"]
+
+
+def test_narrow_caption_follows_its_picture():
+    """Codex repro: a caption too narrow to hold a column stays with its picture."""
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c1": (0, 0, 100, 100), "c2": (120, 0, 220, 100),
+             "fig": (0, 110, 220, 200), "cap": (80, 210, 140, 230)}
+    names = list(named)
+    order = reading_order(np.asarray([named[k] for k in names], float),
+                          [n in ("fig", "cap") for n in names], [n == "cap" for n in names])
+    assert [names[i] for i in order] == ["c1", "fig", "cap", "c2"]
+
+
+def test_picture_below_another_picture_keeps_its_own_column():
+    """Codex repro: only captions attach to the float above them."""
+    order = _float_order({"LT": (0, 0, 100, 90), "LB": (0, 220, 100, 300),
+                          "RT": (120, 0, 220, 90), "RB": (120, 220, 220, 300),
+                          "left_picture": (0, 100, 180, 150),
+                          "right_picture": (120, 160, 220, 200)},
+                         {"left_picture", "right_picture"})
+    assert order.index("right_picture") > order.index("RT")
+
+
+def test_floats_at_the_same_point_keep_column_order():
+    """Codex repro: after-a-box sorts before before-the-next-box."""
+    assert _float_order({"LT": (0, 0, 100, 90), "left_picture": (0, 100, 100, 150),
+                         "right_picture": (120, 0, 220, 90), "RB": (120, 100, 220, 150)},
+                        {"left_picture", "right_picture"}) == [
+        "LT", "left_picture", "right_picture", "RB"]
+
+
+def test_same_row_box_does_not_block_the_share_fallback():
+    """Codex repro: a narrow caption beside a same-row box stays in its column."""
+    order = _float_order({"LT": (0, 0, 100, 90), "side_text": (20, 95, 60, 130),
+                          "LB": (0, 140, 100, 220), "RT": (120, 0, 220, 90),
+                          "RB": (120, 140, 220, 220), "narrow_caption": (0, 100, 40, 130)},
+                         {"narrow_caption"})
+    assert order.index("narrow_caption") < order.index("RT")
+
+
+def test_title_inside_a_text_box_does_not_delete_the_text():
+    """Codex repro: a heading inside a longer text box isn't kept over it."""
+    lp = LayoutProcessor()
+    body = _region(0, 0, 100, 500, label="plain_text")
+    head = _region(0, 0, 100, 40, label="title")
+    out = lp._deduplicate([body, head])
+    assert body in out
+
+
+def test_insert_in_order_without_a_base_reads_columns():
+    """Codex repro: with no pass-1 regions, recovered blocks read column by
+    column, not row by row."""
+    from newspaper_ocr.layout_processor import insert_in_order
+    blocks = {"LT": (40, 40, 240, 140), "LB": (40, 280, 240, 380),
+              "RT": (340, 40, 540, 140), "RB": (340, 280, 540, 380)}
+    regions = [_region(*b, text=k) for k, b in blocks.items()]
+    assert [r.text for r in insert_in_order([], regions)] == ["LT", "LB", "RT", "RB"]

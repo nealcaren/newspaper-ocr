@@ -16,7 +16,7 @@ Pipeline stages (in order):
   2. _rescue_low_confidence – re-admit low-conf regions that don't overlap accepted ones
   3. _deduplicate      – remove overlapping / contained duplicates
   4. _fill_column_gaps – add synthetic text regions for large vertical gaps in columns
-  5. _reading_order    – sort regions in newspaper column order (top-to-bottom per column)
+  5. _reading_order    – sort regions in reading order (section-aware, see reading_order)
   6. _merge_adjacent   – merge vertically adjacent same-column text blocks
   7. _drop_empty_overlaps – drop OCR-label regions the line detector found
      nothing in (skipped when no line detection ran — see PageLayout.lines_detected)
@@ -44,6 +44,11 @@ _OCR_LABELS = {"text", "paragraph_title", "doc_title", "figure_title"}
 # boxes inside them through (see detectors.union), so they don't block the
 # low-confidence rescue either.
 _PICTURE_LABELS = frozenset({"image", "image_block"})
+
+# Title labels across detectors: PaddleX doc_title/paragraph_title, DocLayout-YOLO
+# and MinerU title, AS-YOLO headline/masthead (issue #39).
+_TITLE_LABELS = frozenset({"doc_title", "paragraph_title", "title", "headline",
+                           "masthead"})
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +160,190 @@ def _left_in_row(b: Region, e: Region, frac: float = 0.3) -> bool:
             and v_overlap > frac * min(b.bbox.height, e.bbox.height))
 
 
+#: Two boxes share a column when their horizontal overlap is more than this
+#: share of the narrower box's width.
+X_OVERLAP = 0.5
+#: Boxes whose vertical overlap is at least this share of the shorter one's
+#: height are in the same row, not one above the other.
+Y_ROW = 0.5
+
+#: Pictures and their captions don't take part in text flow: they're placed
+#: after the column they start in (see :func:`reading_order`).
+FLOAT_LABELS = frozenset({"figure", "figure_caption", "figure_title", "image",
+                          "image_block", "image_caption", "photograph", "chart",
+                          "table_caption", "table_footnote", "formula_caption"})
+#: Floats that go with the float above them (a caption under its picture).
+CAPTION_LABELS = frozenset({"figure_caption", "figure_title", "image_caption",
+                            "table_caption", "table_footnote", "formula_caption"})
+
+
+def _geometry(boxes: np.ndarray):
+    x0, y0, x1, y1 = (boxes[:, k] for k in range(4))
+    w = np.maximum(x1 - x0, 1.0)
+    h = np.maximum(y1 - y0, 1.0)
+    xov = np.minimum(x1[:, None], x1[None, :]) - np.maximum(x0[:, None], x0[None, :])
+    yov = np.minimum(y1[:, None], y1[None, :]) - np.maximum(y0[:, None], y0[None, :])
+    share = xov > X_OVERLAP * np.minimum(w[:, None], w[None, :])
+    np.fill_diagonal(share, False)
+    row = yov >= Y_ROW * np.minimum(h[:, None], h[None, :])
+    above = ~row & ((y0 + y1)[:, None] < (y0 + y1)[None, :])      # above[a, b]
+    xc = (x0 + x1) / 2
+    return x0, y0, x1, y1, w, xov, share, above, xc
+
+
+def _sccs(adj: np.ndarray) -> list[list[int]]:
+    """Strongly connected components (Tarjan, iterative)."""
+    n = len(adj)
+    succ = [np.flatnonzero(adj[i]).tolist() for i in range(n)]
+    index, low, on, stack, out, counter = {}, {}, set(), [], [], [0]
+    for root in range(n):
+        if root in index:
+            continue
+        work = [(root, 0)]
+        while work:
+            v, k = work.pop()
+            if k == 0:
+                index[v] = low[v] = counter[0]
+                counter[0] += 1
+                stack.append(v)
+                on.add(v)
+            for j in range(k, len(succ[v])):
+                u = succ[v][j]
+                if u not in index:
+                    work.append((v, j + 1))
+                    work.append((u, 0))
+                    break
+                if u in on:
+                    low[v] = min(low[v], index[u])
+            else:
+                if low[v] == index[v]:
+                    comp = []
+                    while True:
+                        u = stack.pop()
+                        on.discard(u)
+                        comp.append(u)
+                        if u == v:
+                            break
+                    out.append(comp)
+                if work:
+                    parent = work[-1][0]
+                    low[parent] = min(low[parent], low[v])
+    return out
+
+
+def _text_order(boxes: np.ndarray) -> list[int]:
+    x0, y0, x1, y1, w, xov, share, above, xc = _geometry(boxes)
+    n = len(boxes)
+    # Rule 1: column flow; boxes in one column and one row read left to right.
+    before = share & (above | (~above & ~above.T & (xc[:, None] < xc[None, :])))
+    # Rule 2: left of, unless a box spanning both lies between them.
+    left = ~share & (xc[:, None] < xc[None, :])
+    np.fill_diagonal(left, False)
+    spans = xov >= X_OVERLAP * w[None, :]                          # spans[c, a]
+    np.fill_diagonal(spans, False)
+    for a in range(n):
+        bs = np.flatnonzero(left[a])
+        if not len(bs):
+            continue
+        between = ((above[a][:, None] & above[:, bs]) | (above[bs].T & above[:, a][:, None]))
+        barrier = spans[:, a][:, None] & spans[:, bs] & between
+        before[a, bs[~barrier.any(axis=0)]] = True
+
+    # Topological sort over strongly connected components, so a cycle (from
+    # overlapping or oddly placed boxes) is read as a unit, in page order, at
+    # the point its predecessors allow, and no unrelated box jumps ahead.
+    key = lambda i: (y0[i], x0[i])
+    comps = [sorted(c, key=key) for c in _sccs(before)]
+    comp_of = np.empty(n, dtype=int)
+    for k, c in enumerate(comps):
+        comp_of[c] = k
+    m = len(comps)
+    cadj = np.zeros((m, m), dtype=bool)
+    ai, bi = np.nonzero(before)
+    cadj[comp_of[ai], comp_of[bi]] = True
+    np.fill_diagonal(cadj, False)
+    indeg = cadj.sum(axis=0)
+    done = np.zeros(m, dtype=bool)
+    order: list[int] = []
+    ckey = [key(c[0]) for c in comps]
+    for _ in range(m):
+        k = min((k for k in range(m) if not done[k] and indeg[k] == 0), key=ckey.__getitem__)
+        done[k] = True
+        order.extend(comps[k])
+        indeg -= cadj[k].astype(int)
+    return order
+
+
+def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None,
+                  captions: np.ndarray | None = None) -> list[int]:
+    """Reading order of page regions, as indices into *boxes* (x0, y0, x1, y1).
+
+    Text boxes are ordered by precedence (after Breuel 2003, "High performance
+    document layout analysis"); box *a* comes before box *b* when
+
+    1. they share a column (overlap horizontally) and *a* is above *b*, or they
+       are side by side in one row and *a* is on the left; or
+    2. *a* is left of *b* and no third box lies between them vertically while
+       spanning a real share of both their columns.
+
+    The third box in rule 2 is a banner or a multi-column headline: it closes
+    the section above it, so the columns above it are read before anything
+    below it, and the columns below it start a new section, which may have a
+    different number of columns.  No page-wide column grid is assumed (#41).
+
+    Boxes flagged in *floats* (pictures and captions) are left out of that and
+    placed afterwards, the way the NewsBench gold reads them: after the lowest
+    text box above them in the column they start in, or, with nothing above
+    them, just before the first text box below them in that column.  Only text
+    boxes lying mostly within the float's horizontal span count.  A float
+    flagged in *captions* right under another float goes with it.
+    """
+    n = len(boxes)
+    if n <= 1:
+        return list(range(n))
+    floats = np.zeros(n, dtype=bool) if floats is None else np.asarray(floats, bool)
+    text = np.flatnonzero(~floats)
+    if not len(text):
+        return sorted(range(n), key=lambda i: (boxes[i, 1], boxes[i, 0]))
+    order = [int(text[i]) for i in _text_order(boxes[text])]
+    if not floats.any():
+        return order
+
+    captions = np.zeros(n, dtype=bool) if captions is None else np.asarray(captions, bool)
+    x0, y0, x1, y1, w, xov, share, above, xc = _geometry(boxes)
+    pos = {b: k for k, b in enumerate(order)}
+    slots: list[tuple[float, float, float, int]] = []
+    placed: dict[int, float] = {}
+    for f in sorted(np.flatnonzero(floats), key=lambda i: (y0[i], x0[i])):
+        # text boxes mostly within the float's span (a headline that merely
+        # overhangs it isn't in its columns); failing that, any that share a
+        # column with it
+        inside = [b for b in order if xov[b, f] >= 0.5 * w[b]]
+        cand = [b for b in inside if above[b, f] or above[f, b]] or \
+               [b for b in order if share[b, f] and (above[b, f] or above[f, b])]
+        caption_of = [g for g in placed if captions[f] and share[g, f] and above[g, f]]
+        if caption_of and not any(above[b, f] and y1[b] > y1[caption_of[-1]] for b in cand):
+            # right under an earlier float (a caption under its picture)
+            anchor = placed[max(caption_of, key=lambda g: y1[g])] + 1e-3
+        elif cand:
+            # the column it starts in: its leftmost candidate's, then the
+            # lowest box above it there, or else the first box below it
+            lead = min(cand, key=lambda b: (xc[b], y0[b]))
+            col = [b for b in cand if b == lead or share[b, lead]]
+            up = [b for b in col if above[b, f]]
+            # after a box (+0.25) sorts ahead of before the next one (-0.25)
+            if up:
+                anchor = pos[max(up, key=lambda b: y1[b])] + 0.25
+            else:
+                anchor = pos[min(col, key=lambda b: y0[b])] - 0.25
+        else:
+            anchor = len(order) + 0.5
+        placed[int(f)] = anchor
+        slots.append((anchor, y0[f], x0[f], int(f)))
+    merged = [(float(pos[b]), 0.0, 0.0, b) for b in order] + slots
+    return [b for *_, b in sorted(merged)]
+
+
 def insert_in_order(base: list[Region], extras: list[Region]) -> list[Region]:
     """Insert *extras* into an already-ordered *base* without re-sorting it.
 
@@ -182,7 +371,10 @@ def insert_in_order(base: list[Region], extras: list[Region]) -> list[Region]:
     if not extras:
         return list(base)
     if not base:
-        return sorted(extras, key=lambda r: (r.bbox.y0, r.bbox.x0))
+        boxes = np.asarray([_bbox_tuple(r) for r in extras], dtype=float)
+        floats = np.asarray([r.label in FLOAT_LABELS for r in extras])
+        captions = np.asarray([r.label in CAPTION_LABELS for r in extras])
+        return [extras[i] for i in reading_order(boxes, floats, captions)]
 
     boxes = np.asarray([_bbox_tuple(r) for r in base + extras], dtype=int)
     col_centers, _ = _find_columns(boxes)
@@ -370,7 +562,7 @@ class LayoutProcessor:
         if len(regions) < 2:
             return regions
 
-        title_labels = {"doc_title", "paragraph_title"}
+        title_labels = _TITLE_LABELS
         remove: set[int] = set()
 
         for i in range(len(regions)):
@@ -392,14 +584,16 @@ class LayoutProcessor:
                 li = regions[i].label
                 lj = regions[j].label
 
-                # Case 2: title + text overlap -> keep title
-                if containment > duplicate_thresh:
-                    if li in title_labels and lj not in title_labels:
-                        remove.add(j)
-                        continue
-                    if lj in title_labels and li not in title_labels:
-                        remove.add(i)
-                        break
+                # Case 2: title + text over the same area -> keep title. Only
+                # when the text box lies mostly inside the title: a heading
+                # inside a longer text box is left to Case 4, which drops the
+                # heading (the text box reads it) rather than the whole text.
+                if li in title_labels and lj not in title_labels and inter / aj > duplicate_thresh:
+                    remove.add(j)
+                    continue
+                if lj in title_labels and li not in title_labels and inter / ai > duplicate_thresh:
+                    remove.add(i)
+                    break
 
                 # Case 1: near-duplicates (same label) -> keep higher confidence
                 if li == lj and containment > duplicate_thresh:
@@ -552,73 +746,13 @@ class LayoutProcessor:
     # ------------------------------------------------------------------
 
     def _reading_order(self, regions: list[Region]) -> list[Region]:
-        """Sort regions in newspaper column order (left column top-to-bottom,
-        then right column, etc.) with full-width banners first.
-        """
-        if not regions:
-            return regions
-
-        bboxes = [_bbox_tuple(r) for r in regions]
-        boxes = np.asarray(bboxes, dtype=int)
-        n = len(boxes)
-        if n <= 1:
-            return regions
-
-        col_centers, median_w = _find_columns(boxes)
-        if not col_centers:
-            # Fallback: simple top-to-bottom sort
-            order = boxes[:, 1].argsort().tolist()
-            return [regions[i] for i in order]
-
-        num_cols = len(col_centers)
-
-        assignments = []
-        for i in range(n):
-            x1, y1, x2, y2 = boxes[i]
-            cols = _overlapping_cols(x1, x2, col_centers)
-            assignments.append((i, cols, int(y1)))
-
-        col_buckets: list[list[tuple[int, int]]] = [[] for _ in range(num_cols)]
-        multi_col: list[tuple[int, int, int, int]] = []
-
-        for idx, cols, y1 in assignments:
-            if len(cols) == 1:
-                col_buckets[cols[0]].append((y1, idx))
-            else:
-                multi_col.append((min(cols), max(cols), y1, idx))
-
-        for bucket in col_buckets:
-            bucket.sort()
-
-        outputted: set[int] = set()
-        result: list[int] = []
-
-        # Full-width banners first, by Y position
-        for first_c, last_c, y1, idx in sorted(multi_col, key=lambda x: x[2]):
-            if last_c - first_c + 1 >= num_cols - 1:
-                result.append(idx)
-                outputted.add(idx)
-
-        # Then column by column
-        for c in range(num_cols):
-            mc_for_col = [
-                (y1, idx)
-                for first_c, last_c, y1, idx in multi_col
-                if first_c == c and idx not in outputted
-            ]
-            mc_for_col.sort()
-            for _, idx in mc_for_col:
-                result.append(idx)
-                outputted.add(idx)
-            for y1, idx in col_buckets[c]:
-                result.append(idx)
-
-        # Any remaining multi-column regions not yet output
-        for first_c, last_c, y1, idx in sorted(multi_col, key=lambda x: x[2]):
-            if idx not in outputted:
-                result.append(idx)
-
-        return [regions[i] for i in result]
+        """Sort regions in newspaper reading order (see :func:`reading_order`)."""
+        if len(regions) <= 1:
+            return list(regions)
+        boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=float)
+        floats = np.asarray([r.label in FLOAT_LABELS for r in regions])
+        captions = np.asarray([r.label in CAPTION_LABELS for r in regions])
+        return [regions[i] for i in reading_order(boxes, floats, captions)]
 
     # ------------------------------------------------------------------
     # Stage 6 – Merge adjacent blocks
@@ -640,7 +774,7 @@ class LayoutProcessor:
         if not regions:
             return regions
 
-        title_labels = {"doc_title", "paragraph_title"}
+        title_labels = _TITLE_LABELS
         merged: list[Region] = []
         current: Region | None = None
 

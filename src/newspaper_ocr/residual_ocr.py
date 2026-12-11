@@ -231,12 +231,11 @@ class ResidualOcr:
             if gained.sum() / total_ink < self.min_gain_ink:
                 break
 
-        if layout.ordered:
-            # Keep the detector's native order; slot recovered blocks into it.
-            from newspaper_ocr.layout_processor import insert_in_order
-            regions = insert_in_order(base, regions[len(base):])
-        else:
-            regions = self._reading_order(regions, layout)
+        # Keep pass 1's order and slot the recovered blocks into it. Re-sorting
+        # everything let the recovered blocks, which often overlap pass-1 boxes
+        # on skewed pages, reorder text pass 1 already had right (#41).
+        from newspaper_ocr.layout_processor import insert_in_order
+        regions = insert_in_order(base, regions[len(base):])
         return self._rebuild(layout, regions)
 
     # -- ink / coverage masks ---------------------------------------------------
@@ -406,12 +405,6 @@ class ResidualOcr:
         return out
 
     # -- merge + re-sort --------------------------------------------------------
-    @staticmethod
-    def _reading_order(regions: list[Region], layout: PageLayout) -> list[Region]:
-        """Interleave recovered regions into newspaper reading order."""
-        from newspaper_ocr.layout_processor import LayoutProcessor
-        return LayoutProcessor()._reading_order(regions)
-
     @staticmethod
     def _rebuild(layout: PageLayout, regions: list[Region]) -> PageLayout:
         for i, r in enumerate(regions):
