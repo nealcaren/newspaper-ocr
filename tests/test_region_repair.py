@@ -63,10 +63,11 @@ def test_near_duplicate_folds_new_passages_not_variant_words():
     out = RegionRepair().repair(_layout(regions))
     assert _texts(out) == ["alpha bravo charlie"]
 
-    regions = [_r(0, 0, 100, 100, "alpha bravo charlie echo foxtrot golf hotel"),
-               _r(2, 2, 100, 100, "alpha bravo charlie india juliet kilo lima", status="error")]
+    shared = "alpha bravo charlie echo foxtrot golf hotel"
+    regions = [_r(0, 0, 100, 100, shared),
+               _r(2, 2, 100, 100, shared + " india juliet kilo lima", status="error")]
     out = RegionRepair().repair(_layout(regions))
-    assert _texts(out) == ["alpha bravo charlie echo foxtrot golf hotel\nindia juliet kilo lima"]
+    assert _texts(out) == [shared + "\nindia juliet kilo lima"]
 
     out = RegionRepair(lossless=False).repair(_layout(
         [_r(0, 0, 100, 100, "alpha bravo charlie"), _r(2, 2, 100, 100, "alpha bravo delta")]))
@@ -323,3 +324,11 @@ def test_near_duplicate_short_variant_is_not_printed_twice():
     out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, "The council met today"),
                                          _r(2, 2, 400, 300, "The council met tomorrow")]))
     assert _texts(out) == ["The council met tomorrow"]   # one copy: the longer read
+
+
+def test_fold_keeps_a_read_that_is_not_the_same_text():
+    from newspaper_ocr.region_repair import fold_new_text
+    kept = "Minutes of the board meeting were approved today."
+    assert fold_new_text("", "Fire at noon") == "Fire at noon"
+    assert fold_new_text(kept, "Painted iron gates of the old village square.") == (
+        kept + "\nPainted iron gates of the old village square.")

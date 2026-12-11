@@ -91,7 +91,8 @@ def fold_new_text(kept: str, dropped: str, min_words: int = FOLD_MIN_WORDS) -> s
     its own line, cut from *dropped* as written.  So a re-read of the same
     paragraph that differs by a misread word adds nothing, while a sentence
     only *dropped* has is kept, whether or not the reads break lines in the
-    same places (issue #40).
+    same places (issue #40).  When under half of *dropped* is covered, it
+    isn't a re-read of the same text, and it's appended whole.
     """
     kw = [w.lower() for w in _WORD_SPAN.findall(kept or "")]
     pairs = {(kw[i], kw[i + 1]) for i in range(len(kw) - 1)}
@@ -101,6 +102,8 @@ def fold_new_text(kept: str, dropped: str, min_words: int = FOLD_MIN_WORDS) -> s
     for i in range(len(words) - 1):
         if (words[i], words[i + 1]) in pairs:
             covered[i] = covered[i + 1] = True
+    if words and sum(covered) < len(words) / 2:
+        return "\n".join(t for t in (kept, dropped) if t and t.strip()).strip()
     new, start = [], None
     for i, c in enumerate(covered + [True]):
         if not c and start is None:
