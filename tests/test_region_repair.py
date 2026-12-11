@@ -55,12 +55,19 @@ def test_near_duplicate_keeps_the_clean_read():
     assert len(out.regions) == 1 and out.regions[0].status == "ok"
 
 
-def test_near_duplicate_folds_variant_tokens_into_keeper():
+def test_near_duplicate_folds_new_passages_not_variant_words():
+    """A one-word variant is a misread of the same text; a passage of four or
+    more words only the dropped read has is appended (#40)."""
     regions = [_r(0, 0, 100, 100, "alpha bravo charlie"),
                _r(2, 2, 100, 100, "alpha bravo delta")]
     out = RegionRepair().repair(_layout(regions))
-    assert len(out.regions) == 1
-    assert "charlie" in out.regions[0].text and "delta" in out.regions[0].text
+    assert _texts(out) == ["alpha bravo charlie"]
+
+    shared = "alpha bravo charlie echo foxtrot golf hotel"
+    regions = [_r(0, 0, 100, 100, shared),
+               _r(2, 2, 100, 100, shared + " india juliet kilo lima", status="error")]
+    out = RegionRepair().repair(_layout(regions))
+    assert _texts(out) == [shared + "\nindia juliet kilo lima"]
 
     out = RegionRepair(lossless=False).repair(_layout(
         [_r(0, 0, 100, 100, "alpha bravo charlie"), _r(2, 2, 100, 100, "alpha bravo delta")]))
@@ -281,3 +288,47 @@ def test_text_less_regions_are_kept():
     out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
                                _r(0, 0, 400, 300, "", label="image")])
     assert len(out) == 2
+
+
+def test_near_duplicate_reread_with_a_misread_word_is_not_printed_twice():
+    """Two reads of one paragraph that differ by a misread word fold to one
+    copy, not both concatenated (#40)."""
+    a = ("The council met on Tuesday evening to debate the new road.\n"
+         "Mr. Smith rose to speak against the bond issue at length.\n"
+         "The vote was put off until the next regular meeting.")
+    b = a.replace("bond issue", "bond issne")
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, a),
+                                         _r(2, 2, 400, 300, b)]))
+    assert _texts(out) == [a]
+
+
+def test_near_duplicate_keeps_a_line_only_the_dropped_read_has():
+    a = "The council met on Tuesday evening to debate the new road."
+    b = a + "\nChurch notices will be found on the fourth page today."
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, b, status="error"),
+                                         _r(2, 2, 400, 300, a)]))
+    assert _texts(out) == [b]
+
+
+def test_near_duplicate_single_line_read_keeps_its_new_sentence():
+    """VLM reads often have no line breaks: a new sentence on the same line as
+    a duplicated paragraph is still appended."""
+    a = "The council met on Tuesday evening to debate the new road."
+    b = a + " Church notices will be found on the fourth page today."
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, a),
+                                         _r(2, 2, 400, 300, b, status="error")]))
+    assert _texts(out) == [a + "\nChurch notices will be found on the fourth page today."]
+
+
+def test_near_duplicate_short_variant_is_not_printed_twice():
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, "The council met today"),
+                                         _r(2, 2, 400, 300, "The council met tomorrow")]))
+    assert _texts(out) == ["The council met tomorrow"]   # one copy: the longer read
+
+
+def test_fold_keeps_a_read_that_is_not_the_same_text():
+    from newspaper_ocr.region_repair import fold_new_text
+    kept = "Minutes of the board meeting were approved today."
+    assert fold_new_text("", "Fire at noon") == "Fire at noon"
+    assert fold_new_text(kept, "Painted iron gates of the old village square.") == (
+        kept + "\nPainted iron gates of the old village square.")
