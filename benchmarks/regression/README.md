@@ -36,12 +36,27 @@ share one read cache there.
 
 ## The read cache, and noise
 
-vLLM output isn't bit-identical across runs (batching changes the numerics), and
-MinerU NewsBench scores drift about ±0.004 between identical runs. The read cache
-takes that noise out of layout-only comparisons. A branch reuses `main`'s reads for
-every crop it didn't change, so the delta reflects the change, not the sampler. When
-a PR changes recognizer code, the cache key changes with it and every region is read
-fresh; treat deltas under about 0.004 on the vLLM configs as noise.
+Two uncached runs of the same `main` code (2026-12-11, 19 pages) differ by:
+
+| config | overall | bowF1 | extra / dup |
+|:---|:---:|:---:|:---:|
+| `doclayout-tess` | 0 | 0 | 0 (deterministic) |
+| `doclayout-glm-vllm` | up to 0.005 | up to 0.0015 | 0.1% |
+| `mineru-dl` | 0.0005 | 0.0001 | up to 0.3% |
+
+Most of GLM-OCR's spread is one event: on one run it looped on a full column of
+`mss3413201776-3` (status `repetition`) and read it cleanly on the others, which
+moved that page by 0.1 and the mean by 0.005. vLLM with speculative decoding
+isn't batch-invariant even at temperature 0. MinerU's spread includes its own
+layout detection, which also varies run to run; a MinerU branch run reuses only
+the reads of crops whose boxes came out the same (about half on a layout-only
+change).
+
+The read cache takes the read noise out of layout-only comparisons: a branch reuses
+`main`'s reads for every crop it didn't change, so the delta reflects the change,
+not the sampler. When a PR changes recognizer code, the cache key changes with it
+and every region is read fresh; then treat MinerU deltas below the table's values
+as noise. Run `main` first so its reads are in the cache, then the branch.
 
 ## Baselines
 
