@@ -33,7 +33,7 @@ import numpy as np
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
-from newspaper_ocr.labels import (CAPTION_LABELS, PICTURE_LABELS, TEXT_ROLES,
+from newspaper_ocr.labels import (BODY, CAPTION_LABELS, PICTURE_LABELS, TEXT_ROLES,
                                   TITLE_LABELS, role)
 
 #: Revision of dangerouspress-ocr/ocr_pipeline.py this module was ported from.
@@ -758,6 +758,7 @@ class LayoutProcessor:
         x_overlap_thresh: float = 0.5,
         y_gap_max: int = 30,
         max_height: int = 600,
+        width_ratio: float = 0.7,
     ) -> list[Region]:
         """Merge vertically adjacent, horizontally aligned text blocks.
 
@@ -802,8 +803,19 @@ class LayoutProcessor:
             y_gap = y1 - cy2
             merged_height = max(cy2, y2) - cy1
 
+            # Only like with like (#39): body text with body text (not a
+            # figure or table into prose), both with lines or both without (a
+            # line recognizer reads a box with lines and skips the rest), and
+            # similar widths (a 2-column block and a 1-column block would make
+            # an L-shaped crop that takes in the neighbouring column).
+            compatible = (
+                role(current.label) == BODY and role(label) == BODY
+                and bool(current.lines) == bool(region.lines)
+                and min(cur_w, new_w) >= width_ratio * max(cur_w, new_w)
+            )
             if (
-                overlap_ratio >= x_overlap_thresh
+                compatible
+                and overlap_ratio >= x_overlap_thresh
                 and 0 <= y_gap <= y_gap_max
                 and merged_height <= max_height
             ):

@@ -682,3 +682,19 @@ def test_empty_text_region_dropped_with_as_yolo_labels():
     photo = _region(0, 400, 100, 500, label="photograph")
     out = lp._drop_empty_overlaps([full, empty, photo], lines_detected=True)
     assert out == [full, photo]
+
+
+def test_merge_adjacent_only_merges_like_with_like():
+    """No figure into prose, no 2-column block into a 1-column one, no
+    line-detected region with a lineless one (#39)."""
+    lp = LayoutProcessor()
+    page = _img(800, 800)
+    text = _region(0, 0, 200, 100, label="plain_text", text="a")
+    fig = _region(0, 110, 200, 300, label="figure", text="b")
+    assert len(lp._merge_adjacent([text, fig], page)) == 2
+    wide = _region(0, 110, 420, 300, label="plain_text", text="c")
+    assert len(lp._merge_adjacent([text, wide], page)) == 2
+    lined = _with_lines(_region(0, 110, 200, 300, label="plain_text", text="d"))
+    assert len(lp._merge_adjacent([text, lined], page)) == 2
+    body = _region(0, 110, 200, 300, label="text", text="e")
+    assert len(lp._merge_adjacent([text, body], page)) == 1
