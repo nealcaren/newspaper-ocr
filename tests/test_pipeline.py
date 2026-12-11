@@ -512,3 +512,65 @@ def test_read_pictures_follows_the_recognizer_unless_forced():
     assert forced.regions[0].text.startswith("KEMP'S")
     off = _picture_pipeline(PictureReader(), read_pictures=False).analyze(_ink_page())
     assert off.regions[0].text == ""
+
+
+# --- picture text filter (#55) ----------------------------------------------
+
+
+class NoisyPictureReader(RegionRecognizer):
+    """Reads the text region as prose, one figure as photo noise and one
+    figure as ad copy that shares the page's words."""
+
+    def recognize(self, region):
+        region.text = {
+            "plain_text": "The steamers of the Royal Mail Line sail weekly for Liverpool.",
+            "figure": ("Ae ee a a Maes aie oR atime Wost Sek Sees" if region.bbox.y0 < 100
+                       else "Royal Mail Steamers to Liverpool weekly"),
+        }[region.label]
+        return region
+
+
+class NoisyPictureDetector(Detector):
+    def detect(self, image):
+        w, h = image.size
+        regions = [Region(bbox=BBox(0, 0, w, 90), image=image, label="figure"),
+                   Region(bbox=BBox(0, 100, w, 150), image=image, label="plain_text"),
+                   Region(bbox=BBox(0, 160, w, 200), image=image, label="figure")]
+        return PageLayout(image=image, regions=regions, width=w, height=h)
+
+
+def test_photo_noise_is_dropped_but_ad_copy_kept():
+    pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False,
+                    picture_text_filter=True)
+    pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 5     # the toy page has ten words
+    regions = pipe.analyze(_page_img()).regions
+    by_y = {r.bbox.y0: r for r in regions}
+    assert by_y[0].text == "" and by_y[0].text_primary.startswith("Ae ee")
+    assert by_y[160].text == "Royal Mail Steamers to Liverpool weekly"
+
+
+def test_picture_text_filter_can_be_turned_off():
+    pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False,
+                    picture_text_filter=False)
+    regions = pipe.analyze(_page_img()).regions
+    assert {r.bbox.y0: r for r in regions}[0].text.startswith("Ae ee")
+
+
+def test_picture_text_filter_auto_is_off_for_region_recognizers():
+    """VLM reads of pictures are real copy, so "auto" leaves them alone."""
+    pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False)
+    assert not pipe.picture_text_filter
+
+
+def test_picture_text_kept_when_there_is_nothing_to_compare():
+    """Codex repros: too little page text outside pictures, or too few words
+    in the read, means the read isn't judged."""
+    pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False,
+                    picture_text_filter=True)
+    pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 10_000
+    regions = pipe.analyze(_page_img()).regions
+    assert {r.bbox.y0: r for r in regions}[0].text.startswith("Ae ee")
