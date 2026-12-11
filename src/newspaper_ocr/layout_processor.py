@@ -732,8 +732,10 @@ class LayoutProcessor:
         if not lines_detected:
             return regions
         # Body text only: AS-YOLO runs line detection on articles, not on
-        # mastheads or headlines, which have no lines but aren't empty.
-        return [r for r in regions if len(r.lines) > 0 or role(r.label) != BODY]
+        # mastheads or headlines, which have no lines but aren't empty.  Gap
+        # regions never have lines either: they were added because of ink.
+        return [r for r in regions
+                if len(r.lines) > 0 or role(r.label) != BODY or r.source == "gap"]
 
     # ------------------------------------------------------------------
     # Stage 4 – Fill column gaps
@@ -793,8 +795,15 @@ class LayoutProcessor:
             if gray is not None and _ink_share(gray[y0:y1, x0:x1], ~mask) < min_ink:
                 return
             bbox = BBox(x0, y0, x1, y1)
-            crop = page_image.crop(bbox.to_tuple()) if page_image is not None else None
-            new_regions.append(Region(bbox=bbox, image=crop, label="text", confidence=0.0))
+            crop = None
+            if page_image is not None:
+                # Paint other regions' boxes white, so a gap that partly covers
+                # one (a title it runs across) doesn't read its text twice.
+                arr = np.array(page_image.crop(bbox.to_tuple()).convert("RGB"))
+                arr[mask] = 255
+                crop = Image.fromarray(arr)
+            new_regions.append(Region(bbox=bbox, image=crop, label="text", confidence=0.0,
+                                      source="gap"))
 
         col_spans = []
         for center, cl, cr in col_centers:

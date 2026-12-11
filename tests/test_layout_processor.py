@@ -802,3 +802,31 @@ def test_page_wide_ad_keeps_its_place_between_sections():
                _region(0, 650, 300, 1000, label="article", text="LL"),
                _region(350, 650, 650, 1000, label="article", text="LR")]
     assert [r.text for r in LP()._reading_order(regions)] == ["UL", "UR", "AD", "LL", "LR"]
+
+
+def test_gap_region_survives_line_detection():
+    """Codex repro: gap regions have no lines but aren't empty."""
+    lp = LayoutProcessor()
+    gap = _region(0, 0, 100, 100, label="text")
+    gap.source = "gap"
+    assert lp._drop_empty_overlaps([gap], lines_detected=True) == [gap]
+
+
+def test_gap_crop_hides_a_region_it_partly_covers():
+    """Codex repro: a gap running across a title doesn't read the title again."""
+    w, h = 700, 1000
+    page = np.full((h, w, 3), 255, dtype=np.uint8)
+    for y in range(260, 640, 20):                 # type in the gap
+        for x in range(255, 445, 12):
+            page[y:y + 12, x:x + 8] = 0
+    page_img = Image.fromarray(page)
+    regions = [_region(0, 0, 200, 1000), _region(250, 0, 450, 250),
+               _region(250, 650, 450, 1000), _region(500, 0, 700, 1000),
+               _region(250, 350, 700, 450, label="title")]
+    out = LayoutProcessor()._fill_column_gaps(regions, w, h, page_img)
+    added = [r for r in out if r not in regions]
+    assert added and all(r.source == "gap" for r in added)
+    for r in added:
+        crop = np.asarray(r.image)
+        ty0, ty1 = max(0, 350 - r.bbox.y0), max(0, 450 - r.bbox.y0)
+        assert (crop[ty0:ty1] == 255).all()       # the title's rows are blank
