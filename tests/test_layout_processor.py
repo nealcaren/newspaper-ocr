@@ -595,3 +595,48 @@ def test_other_detectors_titles_are_titles(label):
     head = _region(0, 0, 200, 50, label=label, text="Title")
     body = _region(0, 60, 200, 150, label="plain_text", text="Body")
     assert [r.label for r in lp._merge_adjacent([head, body], page)] == [label, "plain_text"]
+
+
+def _float_order(named, floats):
+    from newspaper_ocr.layout_processor import reading_order
+    names = list(named)
+    return [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                            [n in floats for n in names])]
+
+
+def test_top_picture_goes_before_the_first_box_of_its_column():
+    """Codex repro: the box below that's slightly further left is lower down."""
+    assert _float_order({"fig": (0, 0, 120, 100), "first": (10, 200, 110, 300),
+                         "second": (0, 400, 100, 500)}, {"fig"}) == ["fig", "first", "second"]
+
+
+def test_float_starting_column_counts_boxes_below_too():
+    """Codex repro: an upper box in a later column doesn't decide the column."""
+    assert _float_order({"left_below": (0, 210, 100, 300), "right_above": (120, 0, 220, 90),
+                         "fig": (0, 100, 220, 200)}, {"fig"}) == ["fig", "left_below", "right_above"]
+
+
+def test_narrow_caption_follows_its_picture():
+    """Codex repro: a caption too narrow to hold a column stays with its picture."""
+    assert _float_order({"c1": (0, 0, 100, 100), "c2": (120, 0, 220, 100),
+                         "fig": (0, 110, 220, 200), "cap": (80, 210, 140, 230)},
+                        {"fig", "cap"}) == ["c1", "fig", "cap", "c2"]
+
+
+def test_title_inside_a_text_box_does_not_delete_the_text():
+    """Codex repro: a heading inside a longer text box isn't kept over it."""
+    lp = LayoutProcessor()
+    body = _region(0, 0, 100, 500, label="plain_text")
+    head = _region(0, 0, 100, 40, label="title")
+    out = lp._deduplicate([body, head])
+    assert body in out
+
+
+def test_insert_in_order_without_a_base_reads_columns():
+    """Codex repro: with no pass-1 regions, recovered blocks read column by
+    column, not row by row."""
+    from newspaper_ocr.layout_processor import insert_in_order
+    blocks = {"LT": (40, 40, 240, 140), "LB": (40, 280, 240, 380),
+              "RT": (340, 40, 540, 140), "RB": (340, 280, 540, 380)}
+    regions = [_region(*b, text=k) for k, b in blocks.items()]
+    assert [r.text for r in insert_in_order([], regions)] == ["LT", "LB", "RT", "RB"]

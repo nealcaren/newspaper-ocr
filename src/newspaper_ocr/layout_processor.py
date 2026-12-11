@@ -307,20 +307,31 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
     x0, y0, x1, y1, w, xov, share, above, xc = _geometry(boxes)
     pos = {b: k for k, b in enumerate(order)}
     slots: list[tuple[float, float, float, int]] = []
-    for f in np.flatnonzero(floats):
-        # text boxes mostly within the float's span: a headline that merely
-        # overhangs it isn't in its columns
-        cols = [b for b in order if xov[b, f] >= 0.5 * w[b]]
-        up = [b for b in cols if above[b, f]]
-        if up:
-            # the column it starts in: of the boxes above it, the leftmost,
-            # then the lowest box in that column
-            lead = min(up, key=lambda b: xc[b])
-            col = [b for b in up if b == lead or share[b, lead]]
-            anchor = pos[max(col, key=lambda b: y1[b])] + 0.5
+    placed: dict[int, float] = {}
+    for f in sorted(np.flatnonzero(floats), key=lambda i: (y0[i], x0[i])):
+        # text boxes mostly within the float's span (a headline that merely
+        # overhangs it isn't in its columns); failing that, any that share a
+        # column with it
+        cols = [b for b in order if xov[b, f] >= 0.5 * w[b]] or \
+               [b for b in order if share[b, f]]
+        cand = [b for b in cols if above[b, f] or above[f, b]]
+        caption_of = [g for g in placed if share[g, f] and above[g, f]]
+        if caption_of and not any(above[b, f] and y1[b] > y1[caption_of[-1]] for b in cand):
+            # right under an earlier float (a caption under its picture)
+            anchor = placed[max(caption_of, key=lambda g: y1[g])] + 1e-3
+        elif cand:
+            # the column it starts in: its leftmost candidate's, then the
+            # lowest box above it there, or else the first box below it
+            lead = min(cand, key=lambda b: (xc[b], y0[b]))
+            col = [b for b in cand if b == lead or share[b, lead]]
+            up = [b for b in col if above[b, f]]
+            if up:
+                anchor = pos[max(up, key=lambda b: y1[b])] + 0.5
+            else:
+                anchor = pos[min(col, key=lambda b: y0[b])] - 0.5
         else:
-            down = [b for b in cols if above[f, b]]
-            anchor = (pos[min(down, key=lambda b: (xc[b], y0[b]))] - 0.5) if down else len(order)
+            anchor = len(order) + 0.5
+        placed[int(f)] = anchor
         slots.append((anchor, y0[f], x0[f], int(f)))
     merged = [(float(pos[b]), 0.0, 0.0, b) for b in order] + slots
     return [b for *_, b in sorted(merged)]
@@ -353,7 +364,9 @@ def insert_in_order(base: list[Region], extras: list[Region]) -> list[Region]:
     if not extras:
         return list(base)
     if not base:
-        return sorted(extras, key=lambda r: (r.bbox.y0, r.bbox.x0))
+        boxes = np.asarray([_bbox_tuple(r) for r in extras], dtype=float)
+        floats = np.asarray([r.label in FLOAT_LABELS for r in extras])
+        return [extras[i] for i in reading_order(boxes, floats)]
 
     boxes = np.asarray([_bbox_tuple(r) for r in base + extras], dtype=int)
     col_centers, _ = _find_columns(boxes)
@@ -563,14 +576,16 @@ class LayoutProcessor:
                 li = regions[i].label
                 lj = regions[j].label
 
-                # Case 2: title + text overlap -> keep title
-                if containment > duplicate_thresh:
-                    if li in title_labels and lj not in title_labels:
-                        remove.add(j)
-                        continue
-                    if lj in title_labels and li not in title_labels:
-                        remove.add(i)
-                        break
+                # Case 2: title + text over the same area -> keep title. Only
+                # when the text box lies mostly inside the title: a heading
+                # inside a longer text box is left to Case 4, which drops the
+                # heading (the text box reads it) rather than the whole text.
+                if li in title_labels and lj not in title_labels and inter / aj > duplicate_thresh:
+                    remove.add(j)
+                    continue
+                if lj in title_labels and li not in title_labels and inter / ai > duplicate_thresh:
+                    remove.add(i)
+                    break
 
                 # Case 1: near-duplicates (same label) -> keep higher confidence
                 if li == lj and containment > duplicate_thresh:
