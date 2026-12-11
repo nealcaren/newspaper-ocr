@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from newspaper_ocr.labels import NOISE, labels_with
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.models import BBox, PageLayout, Region
 
@@ -99,7 +100,7 @@ class DocLayoutYoloDetector(Detector):
         imgsz: int | None = None,
         conf: float = 0.2,
         device: str | None = None,
-        tiled: bool | str = False,
+        tiled: bool | str = "auto",
         tile_overlap: float = 0.15,
         tile_grid: tuple[int, int] | None = None,
         tile_split: bool = False,
@@ -364,6 +365,10 @@ def _covered(b: Box, others: list[Box]) -> float:
     return covered / b.area
 
 
+#: Labels the detector marks as discardable; tiles don't add them.
+_NOISE = labels_with(NOISE)
+
+
 def reconcile(full: list[Box], fine: list[Box], split: bool = False,
               page_w: int | None = None) -> list[Box]:
     """Combine the full-page boxes with the stitched tile boxes.
@@ -409,7 +414,8 @@ def reconcile(full: list[Box], fine: list[Box], split: bool = False,
     # edge).  It stays in the list; the tile boxes over it stop its rescue.
     for f in [b for b in accepted if b.conf < ACCEPT_CONF]:
         kids = [t for t in fine if id(t) not in have and t.conf >= ACCEPT_CONF
-                and _inter(t, f) >= 0.5 * t.area and not _sliver(t, page_w)]
+                and _inter(t, f) >= 0.5 * t.area and not _sliver(t, page_w)
+                and t.label not in _NOISE]
         if kids and _covered(f, kids) >= REPLACE_MIN_COVER:
             accepted.remove(f)
             for t in kids:
@@ -420,7 +426,9 @@ def reconcile(full: list[Box], fine: list[Box], split: bool = False,
     # Most confident first, and each added box counts as cover for the rest, so
     # two labels on one block (text and abandon) don't both get in.
     for t in sorted(fine, key=lambda b: -b.conf):
-        if id(t) in have or _sliver(t, page_w):
+        # Boxes the detector itself marks as discardable (abandon) were most
+        # of what tiles added that read as junk.
+        if id(t) in have or _sliver(t, page_w) or t.label in _NOISE:
             continue
         if _covered(t, accepted) < ADD_MAX_COVER:
             t.source = "tile"
