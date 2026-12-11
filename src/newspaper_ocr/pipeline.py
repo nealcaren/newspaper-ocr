@@ -270,7 +270,7 @@ class Pipeline:
     #: short, and pictures/containers are skipped by the recognizer anyway.
     RESCUE_SKIP = labels_with(TITLE, FURNITURE, NOISE, PICTURE, FORMULA) | {"list"}
     #: Alternate labels never used as rescue boxes.
-    RESCUE_EXCLUDE = labels_with(PICTURE, NOISE)
+    RESCUE_EXCLUDE = labels_with(PICTURE, NOISE) - {"cartoon_or_advertisement"}
     RESCUE_MIN_AREA = 0.05   # fraction of the page
     RESCUE_MAX_CHARS = 50    # a read this short from a region this big is "empty"
     RESCUE_INSIDE = 0.8      # fraction of an alternate box that must lie inside

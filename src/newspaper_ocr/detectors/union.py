@@ -39,7 +39,7 @@ from PIL import Image
 
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.models import PageLayout, Region
-from newspaper_ocr.labels import PICTURE_LABELS
+from newspaper_ocr.labels import PICTURE_LABELS, UNREAD_PICTURE_LABELS
 
 
 class UnionDetector(Detector):
@@ -85,7 +85,7 @@ class UnionDetector(Detector):
         ink_min: float = 0.012,
         ink_thresh: int | None = 128,
         exclude_labels: Iterable[str] = (),
-        transparent_labels: Iterable[str] = PICTURE_LABELS,
+        transparent_labels: Iterable[str] = UNREAD_PICTURE_LABELS,
         picture_labels: Iterable[str] = PICTURE_LABELS,
         max_picture_frac: float = 0.5,
     ):

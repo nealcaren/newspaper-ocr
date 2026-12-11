@@ -27,10 +27,11 @@ _ROLES: dict[str, str] = {
     "text": BODY, "plain_text": BODY, "article": BODY, "author": BODY,
     "abstract": BODY, "content": BODY, "reference": BODY, "reference_content": BODY,
     "aside_text": BODY, "algorithm": BODY, "list": BODY, "ref_text": BODY,
+    "footnote": BODY, "vision_footnote": BODY,
     # captions
     "figure_caption": CAPTION, "figure_title": CAPTION, "image_caption": CAPTION,
     "table_caption": CAPTION, "table_footnote": CAPTION, "formula_caption": CAPTION,
-    "footnote": CAPTION, "vision_footnote": CAPTION, "chart_title": CAPTION,
+    "chart_title": CAPTION,
     # pictures
     "figure": PICTURE, "image": PICTURE, "image_block": PICTURE,
     "photograph": PICTURE, "chart": PICTURE, "seal": PICTURE,
@@ -60,5 +61,16 @@ def labels_with(*roles: str) -> frozenset[str]:
 TITLE_LABELS = labels_with(TITLE)
 CAPTION_LABELS = labels_with(CAPTION)
 PICTURE_LABELS = labels_with(PICTURE)
+
+#: Pictures the recognizer doesn't read (MinerU skips its picture blocks), so
+#: text boxes inside them are wanted.  DocLayout's ``figure`` *is* read, so a
+#: box inside it would read its text twice.
+UNREAD_PICTURE_LABELS = frozenset({"image", "image_block"})
+#: Ads hold text and can span the page between two rows of columns, so they
+#: keep their place in text flow instead of floating like a photograph.
+FLOAT_LABELS = (PICTURE_LABELS | CAPTION_LABELS) - {"cartoon_or_advertisement"}
+#: Body labels that don't merge with neighbours: MinerU skips ``list`` blocks
+#: whole, so prose merged into one would be lost.
+UNMERGED_BODY_LABELS = frozenset({"list"})
 #: Regions whose text the recognizer reads as prose.
 TEXT_ROLES = frozenset({TITLE, BODY, CAPTION})

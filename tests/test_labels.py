@@ -11,7 +11,7 @@ DOCLAYOUT = {"title": "title", "plain_text": "body", "figure": "picture",
 PADDLEX = {"doc_title": "title", "paragraph_title": "title", "figure_title": "caption",
            "text": "body", "image": "picture", "table": "table", "header": "furniture",
            "footer": "furniture", "number": "furniture", "chart": "picture",
-           "formula": "formula", "footnote": "caption", "seal": "picture"}
+           "formula": "formula", "footnote": "body", "seal": "picture"}
 AS_YOLO = {"article": "body", "author": "body", "cartoon_or_advertisement": "picture",
            "headline": "title", "image_caption": "caption", "masthead": "title",
            "newspaper_header": "furniture", "page_number": "furniture",
