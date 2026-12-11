@@ -422,3 +422,46 @@ def test_process_drops_lineless_text_when_lines_were_detected():
     texts = " ".join(r.text for r in result.regions)
     assert "real" in texts
     assert "false positive" not in texts
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: _fill_column_gaps
+# ---------------------------------------------------------------------------
+
+def test_fill_column_gaps_crops_page_image():
+    """Gap-fill regions carry their crop of the page, not a placeholder (#37)."""
+    w, h = 700, 1000
+    page = np.zeros((h, w, 3), dtype=np.uint8)
+    page[:, :, 0] = (np.arange(w) % 256).astype(np.uint8)[None, :]
+    page[:, :, 1] = (np.arange(h) % 256).astype(np.uint8)[:, None]
+    page_img = Image.fromarray(page)
+    # Three columns; the middle one has a 300 px hole between y=300 and y=600.
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 0, 450, 300),
+        _region(250, 600, 450, 1000),
+        _region(500, 0, 700, 1000),
+    ]
+    lp = LayoutProcessor()
+    out = lp._fill_column_gaps(regions, w, h, page_img)
+    added = [r for r in out if r not in regions]
+    assert added, "expected a gap-fill region"
+    for r in added:
+        assert r.image.size == (r.bbox.x1 - r.bbox.x0, r.bbox.y1 - r.bbox.y0)
+        assert list(r.image.getdata()) == list(page_img.crop(r.bbox.to_tuple()).getdata())
+
+
+def test_fill_column_gaps_skips_gap_under_wide_figure():
+    """A two-column figure is left out of the column scan; the space it
+    covers is not a gap to re-read."""
+    w, h = 700, 1000
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 0, 450, 300),
+        _region(250, 600, 450, 1000),
+        _region(500, 0, 700, 300),
+        _region(500, 600, 700, 1000),
+        _region(250, 300, 700, 600, label="figure"),
+    ]
+    out = LayoutProcessor()._fill_column_gaps(regions, w, h, _img(w, h))
+    assert out == regions

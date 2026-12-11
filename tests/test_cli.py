@@ -173,3 +173,27 @@ def test_cli_log_inside_new_outdir(tmp_path, fake_pipeline):
         main, [str(tmp_path / "issue.pdf"), "--outdir", str(out), "--log", str(out / "log.jsonl")])
     assert result.exit_code == 0, result.output
     assert (out / "log.jsonl").exists()
+
+
+def test_cli_mode_not_forwarded_to_glm_style_mode(tmp_path, fake_pipeline, monkeypatch):
+    """--mode (line/region) reaches Tesseract-style recognizers only; GLM-OCR's
+    `mode` means api/local and keeps its own default (#32)."""
+    from newspaper_ocr.recognizers import RECOGNIZERS
+    built = {}
+
+    class RegionMode:
+        def __init__(self, mode: str = "region"):
+            built["tess"] = mode
+
+    class BackendMode:
+        def __init__(self, mode: str = "api"):
+            built["glm"] = mode
+
+    fakes = {"tess": RegionMode, "glm": BackendMode}
+    monkeypatch.setattr(RECOGNIZERS, "get", lambda name: fakes[name])
+    img = tmp_path / "page.jpg"
+    img.write_bytes(b"")
+    for backend in fakes:
+        result = CliRunner().invoke(main, [str(img), "--backend", backend, "--mode", "line"])
+        assert result.exit_code == 0, result.output
+    assert built == {"tess": "line", "glm": "api"}

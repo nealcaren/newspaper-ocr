@@ -281,7 +281,8 @@ class LayoutProcessor:
         regions = self._filter(regions)
         regions = self._rescue_low_confidence(regions, layout.regions)
         regions = self._deduplicate(regions)
-        regions = self._fill_column_gaps(regions, layout.width, layout.height)
+        regions = self._fill_column_gaps(regions, layout.width, layout.height,
+                                         layout.image)
         regions = self._reading_order(regions)
         regions = self._merge_adjacent(regions, layout.image)
         regions = self._drop_empty_overlaps(regions, layout.lines_detected)
@@ -474,10 +475,16 @@ class LayoutProcessor:
         regions: list[Region],
         img_w: int,
         img_h: int,
+        page_image: Image.Image | None = None,
         min_gap_height: int = 80,
+        max_covered: float = 0.5,
     ) -> list[Region]:
         """Find large vertical gaps within detected columns and add synthetic
         text regions so the reading-order and merge stages don't skip them.
+
+        Each synthetic region carries its crop of *page_image*, so the
+        recognizer reads the page there rather than a blank placeholder. A gap
+        already more than *max_covered* covered by other regions is skipped.
         """
         if len(regions) < 3:
             return regions
@@ -488,8 +495,22 @@ class LayoutProcessor:
             return regions
 
         new_regions = list(regions)
-        # Use a 1x1 transparent placeholder image for synthetic regions.
-        placeholder_img = Image.new("RGB", (1, 1))
+
+        def add_gap(x0, y0, x1, y1) -> None:
+            # Wide boxes (figures, multi-column heads) are left out of the
+            # column scan, so a "gap" can sit under one; don't re-read it.
+            area = (x1 - x0) * (y1 - y0)
+            mask = np.zeros((int(y1 - y0), int(x1 - x0)), dtype=bool)
+            for bx1, by1, bx2, by2 in boxes:
+                ix0, iy0 = max(bx1, x0), max(by1, y0)
+                ix1, iy1 = min(bx2, x1), min(by2, y1)
+                if ix1 > ix0 and iy1 > iy0:
+                    mask[int(iy0 - y0):int(iy1 - y0), int(ix0 - x0):int(ix1 - x0)] = True
+            if area <= 0 or mask.sum() > max_covered * area:
+                return
+            bbox = BBox(int(x0), int(y0), int(x1), int(y1))
+            crop = page_image.crop(bbox.to_tuple()) if page_image is not None else None
+            new_regions.append(Region(bbox=bbox, image=crop, label="text", confidence=0.0))
 
         for center, cl, cr in col_centers:
             col_w = cr - cl
@@ -517,26 +538,12 @@ class LayoutProcessor:
             for y1, y2, _, _ in col_boxes:
                 gap = y1 - prev_bot
                 if gap >= min_gap_height:
-                    new_regions.append(
-                        Region(
-                            bbox=BBox(int(cl), int(prev_bot), int(cr), int(y1)),
-                            image=placeholder_img,
-                            label="text",
-                            confidence=0.0,
-                        )
-                    )
+                    add_gap(cl, prev_bot, cr, y1)
                 prev_bot = max(prev_bot, y2)
 
             content_bot = min(img_h - 20, col_bot + (col_bot - col_top) * 0.15)
             if content_bot - prev_bot >= min_gap_height:
-                new_regions.append(
-                    Region(
-                        bbox=BBox(int(cl), int(prev_bot), int(cr), int(content_bot)),
-                        image=placeholder_img,
-                        label="text",
-                        confidence=0.0,
-                    )
-                )
+                add_gap(cl, prev_bot, cr, content_bot)
 
         return new_regions
 

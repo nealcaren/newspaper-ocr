@@ -100,7 +100,9 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
     rec_cls = RECOGNIZERS.get(backend)
     rec_kwargs = {}
     params = inspect.signature(rec_cls.__init__).parameters
-    if "mode" in params:
+    # --mode is line/region. Only Tesseract-style recognizers take it that
+    # way; GLM-OCR's own `mode` picks api/local, so leave its default alone.
+    if "mode" in params and params["mode"].default in ("line", "region"):
         rec_kwargs["mode"] = mode
     if model:
         # Route model arg to the right param
