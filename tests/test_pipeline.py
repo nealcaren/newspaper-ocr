@@ -543,6 +543,7 @@ def test_photo_noise_is_dropped_but_ad_copy_kept():
     pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
                     output=MockFormatter(), residual_ocr=False, layout_processing=False,
                     picture_text_filter=True)
+    pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 5     # the toy page has ten words
     regions = pipe.analyze(_page_img()).regions
     by_y = {r.bbox.y0: r for r in regions}
     assert by_y[0].text == "" and by_y[0].text_primary.startswith("Ae ee")
@@ -562,3 +563,14 @@ def test_picture_text_filter_auto_is_off_for_region_recognizers():
     pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
                     output=MockFormatter(), residual_ocr=False, layout_processing=False)
     assert not pipe.picture_text_filter
+
+
+def test_picture_text_kept_when_there_is_nothing_to_compare():
+    """Codex repros: too little page text outside pictures, or too few words
+    in the read, means the read isn't judged."""
+    pipe = Pipeline(detector=NoisyPictureDetector(), recognizer=NoisyPictureReader(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False,
+                    picture_text_filter=True)
+    pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 10_000
+    regions = pipe.analyze(_page_img()).regions
+    assert {r.bbox.y0: r for r in regions}[0].text.startswith("Ae ee")

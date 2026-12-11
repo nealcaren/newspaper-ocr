@@ -391,6 +391,11 @@ class Pipeline:
     #: A picture read is kept when at least this share of its words (3+
     #: letters) also occur in the page's other regions.
     PICTURE_TEXT_MIN_SHARED = 0.3
+    #: Too few words to judge: a read with fewer is kept (a short heading, a
+    #: brand name, non-Latin text), and so is every read on a page with too
+    #: little text outside its pictures to compare against.
+    PICTURE_TEXT_MIN_WORDS = 5
+    PICTURE_TEXT_MIN_PAGE_WORDS = 50
     _WORD3 = re.compile(r"[a-z]{3,}")
 
     def _filter_picture_text(self, layout: PageLayout) -> PageLayout:
@@ -409,14 +414,19 @@ class Pipeline:
         pics = [r for r in layout.regions if r.label in PICTURE_LABELS and (r.text or "").strip()]
         if not pics:
             return layout
-        vocab = {w for r in layout.regions if r.label not in PICTURE_LABELS
-                 for w in self._WORD3.findall((r.text or "").lower())}
+        page_words = [w for r in layout.regions if r.label not in PICTURE_LABELS
+                      for w in self._WORD3.findall((r.text or "").lower())]
+        if len(page_words) < self.PICTURE_TEXT_MIN_PAGE_WORDS:
+            return layout
+        vocab = set(page_words)
         for r in pics:
             words = self._WORD3.findall(r.text.lower())
-            shared = sum(w in vocab for w in words) / len(words) if words else 0.0
-            if shared < self.PICTURE_TEXT_MIN_SHARED:
+            if len(words) < self.PICTURE_TEXT_MIN_WORDS:
+                continue
+            if sum(w in vocab for w in words) / len(words) < self.PICTURE_TEXT_MIN_SHARED:
                 r.text_primary = r.text_primary or r.text
                 r.text = ""
+                r.lines = []   # or hOCR would still print the noise
         return layout
 
     #: Context (px) and scale for re-reading a region blanked as a hallucination.
