@@ -66,6 +66,15 @@ def build_pipeline(config: str, args):
 
     if config == "doclayout-tess":
         return Pipeline(detector="doclayout_yolo", recognizer="tesseract", output="text")
+    if config in ("doclayout-tiled-tess", "doclayout-tiled-split-tess"):
+        # Issue #45: full-page pass plus overlapping tiles.
+        from newspaper_ocr.detectors.doclayout import DocLayoutYoloDetector
+        kw = dict(tiled="auto", tile_split=config.endswith("split-tess"))
+        kw.update(json.loads(args.detector_kw or "{}"))
+        if "tile_grid" in kw:
+            kw["tile_grid"] = tuple(kw["tile_grid"])
+        det = DocLayoutYoloDetector(**kw)
+        return Pipeline(detector=det, recognizer="tesseract", output="text")
     if config == "doclayout-glm-mlx":
         from newspaper_ocr.recognizers.glm_ocr import GlmOcrRecognizer
         rec = GlmOcrRecognizer(mode="api", api_url=args.server
@@ -86,7 +95,12 @@ def build_pipeline(config: str, args):
     raise SystemExit(f"unknown config {config!r}; one of {', '.join(CONFIGS)}")
 
 
-CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-dl")
+CONFIGS = ("doclayout-tess", "doclayout-tiled-tess", "doclayout-tiled-split-tess",
+           "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-dl")
+
+#: Configs that read with another config's recognizer share its cached reads.
+CACHE_NAMESPACE = {"doclayout-tiled-tess": "doclayout-tess",
+                   "doclayout-tiled-split-tess": "doclayout-tess"}
 
 
 # --- read cache --------------------------------------------------------------
@@ -260,7 +274,8 @@ def cmd_run(args):
     pipe = build_pipeline(args.config, args)
     stats = None
     if not args.no_cache:
-        stats = install_cache(pipe.recognizer, Path(args.cache), args.config)
+        stats = install_cache(pipe.recognizer, Path(args.cache),
+                              CACHE_NAMESPACE.get(args.config, args.config))
     out = Path(args.out or HERE / "runs" / args.config / args.label)
     old = [f for f in out.glob("*") if f.suffix in (".txt", ".json")] if out.exists() else []
     if old and not args.force:
@@ -286,7 +301,8 @@ def cmd_run(args):
         print(f"[{i}/{len(imgs)}] {img.stem} {seconds[img.stem]:.0f}s "
               f"{len(regions)} regions", flush=True)
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
-                pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats)
+                pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
+                **({"detector_kw": json.loads(args.detector_kw)} if args.detector_kw else {}))
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
@@ -439,6 +455,7 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
+    r.add_argument("--detector-kw", help="JSON DocLayoutYoloDetector kwargs (tiled configs)")
     s = sub.add_parser("score", help="compare runs (first = baseline)")
     s.add_argument("runs", nargs="+")
     s.add_argument("--newsbench", required=True)
