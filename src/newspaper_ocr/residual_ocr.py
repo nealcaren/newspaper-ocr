@@ -89,10 +89,10 @@ class ResidualOcr:
         robust to speckle instead of requiring exactly zero ink.
     ink_thresh:
         Fixed 0-255 threshold for the ink mask, or ``None`` (default) for Otsu
-        computed on the pixels inside the detected boxes, with ink connected to
-        the image edge (a black scan surround) dropped and the mask clipped to
-        the boxes' hull grown by half a column.  A whole-page Otsu splits a
-        black surround from paper instead of ink from paper (#42).
+        computed on the pixels inside the detected boxes, with large ink
+        components connected to the image edge (a black scan surround) dropped.
+        A whole-page Otsu splits a black surround from paper instead of ink from
+        paper (#42).
     run_if_uncovered_ink:
         Optional page-level gate: the pass runs only when at least this
         fraction of the printed ink lies outside every box.  Default 0: each
@@ -176,7 +176,7 @@ class ResidualOcr:
         self.actions: list[tuple] = []      # (kind, ...) log of what was done
 
     # -- per-page scale ---------------------------------------------------------
-    def _resolve_scale(self, regions: list[Region]) -> None:
+    def _resolve_scale(self, regions: list[Region], page_w: int | None = None) -> None:
         """Set each un-pinned geometry knob from this page's column width.
 
         The column width is the single measured scale everything derives from
@@ -188,7 +188,15 @@ class ResidualOcr:
         import numpy as np
         from newspaper_ocr.layout_processor import _bbox_tuple, _find_columns
 
+        # Too few boxes to measure columns: the tuned 665 px, but no wider than
+        # the boxes there are (or, with none, a third of the page), so a small
+        # or low-resolution page isn't held to a broadsheet's scale.
         colW = float(self._COLW_FALLBACK)
+        widths = [r.bbox.x1 - r.bbox.x0 for r in regions if r.bbox.x1 > r.bbox.x0]
+        if widths:
+            colW = min(colW, float(np.median(widths)))
+        elif page_w:
+            colW = min(colW, page_w / 3)
         if len(regions) >= 3:
             boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=int)
             cols, median_w = _find_columns(boxes)
@@ -211,7 +219,7 @@ class ResidualOcr:
         self.actions = []
         base = list(layout.regions)
         regions = list(base)
-        self._resolve_scale(regions)
+        self._resolve_scale(regions, layout.image.width)
         ink = self._ink_mask(layout.image, regions)
         total_ink = int(ink.sum())
         if total_ink == 0:
@@ -254,37 +262,54 @@ class ResidualOcr:
     def _ink_mask(self, page_img, regions: list[Region] | None = None) -> np.ndarray:
         """Boolean mask (H, W): True where the printed page has ink.
 
-        With a fixed ``ink_thresh``, or no regions to measure from, every pixel
-        darker than the threshold (Otsu over the whole page) counts.  Otherwise
-        the threshold is Otsu over the pixels inside the regions, ink connected
-        to the image edge (a scan surround) is dropped, and the mask is clipped
-        to the regions' hull grown by half a column.
+        With a fixed ``ink_thresh``, every pixel at or below it counts.
+        Otherwise the threshold is Otsu over the pixels inside the regions,
+        which separates ink from paper even when a black scan surround would
+        dominate a whole-page threshold; if the regions hold too little or too
+        much ink for that to be meaningful (blank boxes, a box full of a dark
+        picture), the whole-page Otsu is used instead.  Large ink components
+        connected to the image edge (the surround itself) are then dropped;
+        glyphs that merely touch the edge of a tightly cropped scan are kept.
         """
         gray = cv2.cvtColor(np.asarray(page_img.convert("RGB")), cv2.COLOR_RGB2GRAY)
         h, w = gray.shape
-        boxes = [r.bbox for r in regions or []
-                 if r.bbox.x1 > r.bbox.x0 and r.bbox.y1 > r.bbox.y0]
         if self.ink_thresh is not None:
             return gray <= self.ink_thresh
-        if not boxes:
-            _, binv = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-            return binv.astype(bool)
-        inside = np.zeros((h, w), dtype=bool)
-        for b in boxes:
-            inside[max(0, b.y0):min(h, b.y1), max(0, b.x0):min(w, b.x1)] = True
-        t, _ = cv2.threshold(gray[inside].reshape(-1, 1), 0, 255,
-                             cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        t_page, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        t = t_page
+        boxes = [r.bbox for r in regions or []
+                 if r.bbox.x1 > r.bbox.x0 and r.bbox.y1 > r.bbox.y0]
+        if boxes:
+            inside = np.zeros((h, w), dtype=bool)
+            for b in boxes:
+                inside[max(0, b.y0):min(h, b.y1), max(0, b.x0):min(w, b.x1)] = True
+            vals = gray[inside]
+            if vals.size:
+                t_box, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255,
+                                         cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+                if 0.005 <= (vals <= t_box).mean() <= 0.5:
+                    t = t_box
         ink = gray <= t
-        _, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+        return ink & ~self._edge_surround(ink)
+
+    def _edge_surround(self, ink: np.ndarray, scale: int = 4) -> np.ndarray:
+        """Ink connected to the image edge in components at least half a column
+        long: a black scan surround or border, not type.  Found on a mask
+        downsampled *scale* times, to keep the label array small on large scans.
+        """
+        h, w = ink.shape
+        small = cv2.resize(ink.astype(np.uint8), (max(1, w // scale), max(1, h // scale)),
+                           interpolation=cv2.INTER_AREA) > 0
+        n, lab, st, _ = cv2.connectedComponentsWithStats(small.astype(np.uint8), connectivity=8)
         edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
         edge = edge[edge > 0]
-        if len(edge):
-            ink &= ~np.isin(lab, edge)
-        m = int(0.5 * self.colW)
-        hull = np.zeros_like(ink)
-        hull[max(0, min(b.y0 for b in boxes) - m):min(h, max(b.y1 for b in boxes) + m),
-             max(0, min(b.x0 for b in boxes) - m):min(w, max(b.x1 for b in boxes) + m)] = True
-        return ink & hull
+        span = np.maximum(st[edge, cv2.CC_STAT_WIDTH], st[edge, cv2.CC_STAT_HEIGHT]) * scale
+        big = edge[span >= 0.5 * self.colW]
+        if not len(big):
+            return np.zeros_like(ink)
+        drop = np.isin(lab, big).astype(np.uint8)
+        drop = cv2.resize(drop, (w, h), interpolation=cv2.INTER_NEAREST)
+        return cv2.dilate(drop, np.ones((scale + 1, scale + 1), np.uint8)).astype(bool)
 
     def _remove_rules(self, uncovered: np.ndarray) -> np.ndarray:
         """Drop horizontal and vertical rules (lines at least 0.35 colW long)."""

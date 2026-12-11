@@ -314,3 +314,41 @@ def test_missed_stanza_is_recovered_without_a_page_gate():
     rec = FakeRecognizer(text="STANZA")
     out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
     assert [r.text for r in out.regions if r.engine == "residual"] == ["STANZA"]
+
+
+def test_blank_boxes_fall_back_to_the_page_threshold():
+    """Codex repro: boxes with no ink give a useless box-only threshold; gray
+    text outside them must still count as ink."""
+    arr = _page(800, 600)
+    arr[300:420, 60:740] = 255
+    for y in range(300, 408, 20):
+        for x in range(60, 732, 12):
+            arr[y:y + 12, x:x + 8] = 110          # gray type, unboxed
+    layout = _layout(arr, [_region((60, 40, 740, 200))])   # a blank box
+    rec = FakeRecognizer(text="GRAY")
+    out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
+    assert [r.text for r in out.regions if r.engine == "residual"] == ["GRAY"]
+
+
+def test_missed_column_far_from_the_boxes_is_kept():
+    """Codex repro: a whole missed column well beyond the detected boxes."""
+    arr = _page(1200, 700)
+    _ink(arr, (60, 40, 360, 660))
+    _ink(arr, (420, 40, 720, 660))
+    _ink(arr, (840, 40, 1140, 660))      # missed column, no box
+    layout = _layout(arr, [_region((60, 40, 360, 660)), _region((420, 40, 720, 660)),
+                           _region((60, 680, 720, 690))])
+    rec = FakeRecognizer(text="COLUMN")
+    out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
+    assert [r.text for r in out.regions if r.engine == "residual"] == ["COLUMN"]
+
+
+def test_type_touching_the_frame_is_not_a_scan_border():
+    """Codex repro: a tightly cropped scan where unboxed type touches the edge."""
+    arr = _page(800, 600)
+    _ink(arr, (60, 40, 740, 300))
+    _ink(arr, (0, 340, 400, 460))        # flush against the left edge, unboxed
+    layout = _layout(arr, [_region((60, 40, 740, 300))])
+    rec = FakeRecognizer(text="EDGE")
+    out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
+    assert [r.text for r in out.regions if r.engine == "residual"] == ["EDGE"]
