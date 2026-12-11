@@ -33,22 +33,18 @@ import numpy as np
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr.labels import (BODY, CAPTION_LABELS, FLOAT_LABELS, TITLE_LABELS,
+                                  UNMERGED_BODY_LABELS, UNREAD_PICTURE_LABELS, role)
 
 #: Revision of dangerouspress-ocr/ocr_pipeline.py this module was ported from.
 PIPELINE_REFERENCE_TAG = "2025-03-07-col-fix"
 
-# Labels treated as "text content" regions.
-_OCR_LABELS = {"text", "paragraph_title", "doc_title", "figure_title"}
 
-# Picture labels of an ordered (MinerU) layout.  Hole fill already lets text
-# boxes inside them through (see detectors.union), so they don't block the
-# low-confidence rescue either.
-_PICTURE_LABELS = frozenset({"image", "image_block"})
-
-# Title labels across detectors: PaddleX doc_title/paragraph_title, DocLayout-YOLO
-# and MinerU title, AS-YOLO headline/masthead (issue #39).
-_TITLE_LABELS = frozenset({"doc_title", "paragraph_title", "title", "headline",
-                           "masthead"})
+# Picture regions don't block the low-confidence rescue on an ordered (MinerU)
+# layout: hole fill already lets text boxes inside them through (see
+# detectors.union).
+_PICTURE_LABELS = UNREAD_PICTURE_LABELS
+_TITLE_LABELS = TITLE_LABELS
 
 
 # ---------------------------------------------------------------------------
@@ -169,12 +165,8 @@ Y_ROW = 0.5
 
 #: Pictures and their captions don't take part in text flow: they're placed
 #: after the column they start in (see :func:`reading_order`).
-FLOAT_LABELS = frozenset({"figure", "figure_caption", "figure_title", "image",
-                          "image_block", "image_caption", "photograph", "chart",
-                          "table_caption", "table_footnote", "formula_caption"})
-#: Floats that go with the float above them (a caption under its picture).
-CAPTION_LABELS = frozenset({"figure_caption", "figure_title", "image_caption",
-                            "table_caption", "table_footnote", "formula_caption"})
+#: FLOAT_LABELS and CAPTION_LABELS (floats that go with the float above them,
+#: a caption under its picture) come from newspaper_ocr.labels.
 
 
 def _geometry(boxes: np.ndarray):
@@ -658,7 +650,9 @@ class LayoutProcessor:
         """
         if not lines_detected:
             return regions
-        return [r for r in regions if len(r.lines) > 0 or r.label not in _OCR_LABELS]
+        # Body text only: AS-YOLO runs line detection on articles, not on
+        # mastheads or headlines, which have no lines but aren't empty.
+        return [r for r in regions if len(r.lines) > 0 or role(r.label) != BODY]
 
     # ------------------------------------------------------------------
     # Stage 4 – Fill column gaps
@@ -765,6 +759,7 @@ class LayoutProcessor:
         x_overlap_thresh: float = 0.5,
         y_gap_max: int = 30,
         max_height: int = 600,
+        width_ratio: float = 0.7,
     ) -> list[Region]:
         """Merge vertically adjacent, horizontally aligned text blocks.
 
@@ -809,8 +804,21 @@ class LayoutProcessor:
             y_gap = y1 - cy2
             merged_height = max(cy2, y2) - cy1
 
+            # Only like with like (#39): body text with body text (not a
+            # figure or table into prose), both with lines or both without (a
+            # line recognizer reads a box with lines and skips the rest), and
+            # similar widths (a 2-column block and a 1-column block would make
+            # an L-shaped crop that takes in the neighbouring column).
+            compatible = (
+                role(current.label) == BODY and role(label) == BODY
+                and current.label not in UNMERGED_BODY_LABELS
+                and label not in UNMERGED_BODY_LABELS
+                and bool(current.lines) == bool(region.lines)
+                and min(cur_w, new_w) >= width_ratio * max(cur_w, new_w)
+            )
             if (
-                overlap_ratio >= x_overlap_thresh
+                compatible
+                and overlap_ratio >= x_overlap_thresh
                 and 0 <= y_gap <= y_gap_max
                 and merged_height <= max_height
             ):

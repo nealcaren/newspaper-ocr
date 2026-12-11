@@ -671,3 +671,57 @@ def test_insert_in_order_without_a_base_reads_columns():
               "RT": (340, 40, 540, 140), "RB": (340, 280, 540, 380)}
     regions = [_region(*b, text=k) for k, b in blocks.items()]
     assert [r.text for r in insert_in_order([], regions)] == ["LT", "LB", "RT", "RB"]
+
+
+def test_empty_text_region_dropped_with_as_yolo_labels():
+    """The empty-overlap filter applies to AS-YOLO's 'article' (it matched
+    none of AS-YOLO's labels before, #39)."""
+    lp = LayoutProcessor()
+    full = _with_lines(_region(0, 0, 100, 100, label="article"))
+    empty = _region(0, 200, 100, 300, label="article")
+    photo = _region(0, 400, 100, 500, label="photograph")
+    out = lp._drop_empty_overlaps([full, empty, photo], lines_detected=True)
+    assert out == [full, photo]
+
+
+def test_merge_adjacent_only_merges_like_with_like():
+    """No figure into prose, no 2-column block into a 1-column one, no
+    line-detected region with a lineless one (#39)."""
+    lp = LayoutProcessor()
+    page = _img(800, 800)
+    text = _region(0, 0, 200, 100, label="plain_text", text="a")
+    fig = _region(0, 110, 200, 300, label="figure", text="b")
+    assert len(lp._merge_adjacent([text, fig], page)) == 2
+    wide = _region(0, 110, 420, 300, label="plain_text", text="c")
+    assert len(lp._merge_adjacent([text, wide], page)) == 2
+    lined = _with_lines(_region(0, 110, 200, 300, label="plain_text", text="d"))
+    assert len(lp._merge_adjacent([text, lined], page)) == 2
+    body = _region(0, 110, 200, 300, label="text", text="e")
+    assert len(lp._merge_adjacent([text, body], page)) == 1
+
+
+def test_as_yolo_masthead_without_lines_is_kept():
+    """Codex repro: AS-YOLO doesn't line-detect mastheads; they aren't empty."""
+    lp = LayoutProcessor()
+    mast = _region(0, 0, 400, 80, label="masthead")
+    assert lp._drop_empty_overlaps([mast], lines_detected=True) == [mast]
+
+
+def test_list_block_does_not_merge_with_prose():
+    """Codex repro: MinerU skips list blocks, so prose merged into one is lost."""
+    lp = LayoutProcessor()
+    lst = _region(0, 0, 200, 100, label="list", text="a")
+    prose = _region(0, 110, 200, 300, label="plain_text", text="b")
+    assert len(lp._merge_adjacent([lst, prose], _img(800, 800))) == 2
+
+
+def test_page_wide_ad_keeps_its_place_between_sections():
+    """Codex repro: an ad spanning the page between two rows of columns is a
+    section barrier, not a float."""
+    from newspaper_ocr.layout_processor import LayoutProcessor as LP
+    regions = [_region(0, 0, 300, 400, label="article", text="UL"),
+               _region(350, 0, 650, 400, label="article", text="UR"),
+               _region(0, 450, 650, 600, label="cartoon_or_advertisement", text="AD"),
+               _region(0, 650, 300, 1000, label="article", text="LL"),
+               _region(350, 650, 650, 1000, label="article", text="LR")]
+    assert [r.text for r in LP()._reading_order(regions)] == ["UL", "UR", "AD", "LL", "LR"]

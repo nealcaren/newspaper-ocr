@@ -5,6 +5,7 @@ from typing import Callable
 from PIL import Image
 from newspaper_ocr import chunking
 from newspaper_ocr.models import BBox, Region, PageLayout
+from newspaper_ocr.labels import FORMULA, FURNITURE, NOISE, PICTURE, TITLE, labels_with
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.recognizers.base import LineRecognizer, RegionRecognizer
 from newspaper_ocr.formatters.base import Formatter
@@ -267,11 +268,9 @@ class Pipeline:
 
     #: Labels never rescued: headlines and running heads are legitimately
     #: short, and pictures/containers are skipped by the recognizer anyway.
-    RESCUE_SKIP = frozenset({"title", "header", "footer", "page_number", "abandon",
-                             "image", "image_block", "figure", "chart", "list",
-                             "equation_block"})
+    RESCUE_SKIP = labels_with(TITLE, FURNITURE, NOISE, PICTURE, FORMULA) | {"list"}
     #: Alternate labels never used as rescue boxes.
-    RESCUE_EXCLUDE = frozenset({"figure", "image", "abandon"})
+    RESCUE_EXCLUDE = labels_with(PICTURE, NOISE) - {"cartoon_or_advertisement"}
     RESCUE_MIN_AREA = 0.05   # fraction of the page
     RESCUE_MAX_CHARS = 50    # a read this short from a region this big is "empty"
     RESCUE_INSIDE = 0.8      # fraction of an alternate box that must lie inside
@@ -328,7 +327,7 @@ class Pipeline:
         return layout
 
     #: Labels of the picture regions _read_pictures reads.
-    PICTURE_LABELS = frozenset({"image", "image_block"})
+    PICTURE_LABELS = labels_with(PICTURE)
     #: A picture read needs this many words (2+ letters) to be kept.
     PICTURE_MIN_WORDS = 3
     _MATH = re.compile(r"\\\(|\\\[|\\frac|\$\$")
