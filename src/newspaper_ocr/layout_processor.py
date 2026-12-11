@@ -16,7 +16,7 @@ Pipeline stages (in order):
   2. _rescue_low_confidence – re-admit low-conf regions that don't overlap accepted ones
   3. _deduplicate      – remove overlapping / contained duplicates
   4. _fill_column_gaps – add synthetic text regions for large vertical gaps in columns
-  5. _reading_order    – sort regions in newspaper column order (top-to-bottom per column)
+  5. _reading_order    – sort regions in reading order (section-aware, see reading_order)
   6. _merge_adjacent   – merge vertically adjacent same-column text blocks
   7. _drop_empty_overlaps – drop OCR-label regions the line detector found
      nothing in (skipped when no line detection ran — see PageLayout.lines_detected)
@@ -153,6 +153,70 @@ def _left_in_row(b: Region, e: Region, frac: float = 0.3) -> bool:
     tol = frac * min(b.bbox.width, e.bbox.width)
     return (b.bbox.x1 <= e.bbox.x0 + tol
             and v_overlap > frac * min(b.bbox.height, e.bbox.height))
+
+
+#: Two boxes share a column when their horizontal overlap is more than this
+#: share of the narrower box's width.
+X_OVERLAP = 0.3
+
+
+def reading_order(boxes: np.ndarray) -> list[int]:
+    """Reading order of page regions, as indices into *boxes* (x0, y0, x1, y1).
+
+    Box *a* precedes box *b* when (Breuel 2003, "High performance document
+    layout analysis"):
+
+    1. they share a column (overlap horizontally) and *a* is above *b*; or
+    2. *a* lies left of *b* and no third box both lies vertically between them
+       and shares a column with each.
+
+    The third box in rule 2 is a banner, a multi-column headline or ad: it
+    closes the section above it, so columns above it are read before anything
+    below it, and the columns below it start a new section, which may have a
+    different number of columns.  No page-wide column grid is assumed (#41).
+
+    The precedence is resolved by a topological sort that takes the topmost,
+    then leftmost, available box; overlapping boxes can make a cycle, which is
+    broken the same way.
+    """
+    n = len(boxes)
+    if n <= 1:
+        return list(range(n))
+    x0, y0, x1, y1 = (boxes[:, k] for k in range(4))
+    w = np.maximum(x1 - x0, 1.0)
+    yc = (y0 + y1) / 2
+    xc = (x0 + x1) / 2
+    overlap = np.minimum(x1[:, None], x1[None, :]) - np.maximum(x0[:, None], x0[None, :])
+    share = overlap > X_OVERLAP * np.minimum(w[:, None], w[None, :])
+    np.fill_diagonal(share, False)
+
+    before = share & (yc[:, None] < yc[None, :])                  # rule 1
+    left = ~share & (xc[:, None] < xc[None, :])
+    np.fill_diagonal(left, False)
+    for a in range(n):
+        bs = np.flatnonzero(left[a])
+        if not len(bs):
+            continue
+        lo = np.minimum(yc[a], yc[bs])
+        hi = np.maximum(yc[a], yc[bs])
+        # barrier[c, j]: box c shares a column with a and with bs[j] and lies
+        # vertically between them
+        barrier = (share[:, a][:, None] & share[:, bs]
+                   & (yc[:, None] > lo[None, :]) & (yc[:, None] < hi[None, :]))
+        before[a, bs[~barrier.any(axis=0)]] = True                # rule 2
+
+    indeg = before.sum(axis=0)
+    done = np.zeros(n, dtype=bool)
+    order: list[int] = []
+    key = sorted(range(n), key=lambda i: (y0[i], x0[i]))
+    for _ in range(n):
+        free = [i for i in key if not done[i] and indeg[i] == 0]
+        i = free[0] if free else next(i for i in key if not done[i])
+        done[i] = True
+        order.append(i)
+        indeg -= before[i].astype(int)
+        indeg[done] = 0
+    return order
 
 
 def insert_in_order(base: list[Region], extras: list[Region]) -> list[Region]:
@@ -552,73 +616,11 @@ class LayoutProcessor:
     # ------------------------------------------------------------------
 
     def _reading_order(self, regions: list[Region]) -> list[Region]:
-        """Sort regions in newspaper column order (left column top-to-bottom,
-        then right column, etc.) with full-width banners first.
-        """
-        if not regions:
-            return regions
-
-        bboxes = [_bbox_tuple(r) for r in regions]
-        boxes = np.asarray(bboxes, dtype=int)
-        n = len(boxes)
-        if n <= 1:
-            return regions
-
-        col_centers, median_w = _find_columns(boxes)
-        if not col_centers:
-            # Fallback: simple top-to-bottom sort
-            order = boxes[:, 1].argsort().tolist()
-            return [regions[i] for i in order]
-
-        num_cols = len(col_centers)
-
-        assignments = []
-        for i in range(n):
-            x1, y1, x2, y2 = boxes[i]
-            cols = _overlapping_cols(x1, x2, col_centers)
-            assignments.append((i, cols, int(y1)))
-
-        col_buckets: list[list[tuple[int, int]]] = [[] for _ in range(num_cols)]
-        multi_col: list[tuple[int, int, int, int]] = []
-
-        for idx, cols, y1 in assignments:
-            if len(cols) == 1:
-                col_buckets[cols[0]].append((y1, idx))
-            else:
-                multi_col.append((min(cols), max(cols), y1, idx))
-
-        for bucket in col_buckets:
-            bucket.sort()
-
-        outputted: set[int] = set()
-        result: list[int] = []
-
-        # Full-width banners first, by Y position
-        for first_c, last_c, y1, idx in sorted(multi_col, key=lambda x: x[2]):
-            if last_c - first_c + 1 >= num_cols - 1:
-                result.append(idx)
-                outputted.add(idx)
-
-        # Then column by column
-        for c in range(num_cols):
-            mc_for_col = [
-                (y1, idx)
-                for first_c, last_c, y1, idx in multi_col
-                if first_c == c and idx not in outputted
-            ]
-            mc_for_col.sort()
-            for _, idx in mc_for_col:
-                result.append(idx)
-                outputted.add(idx)
-            for y1, idx in col_buckets[c]:
-                result.append(idx)
-
-        # Any remaining multi-column regions not yet output
-        for first_c, last_c, y1, idx in sorted(multi_col, key=lambda x: x[2]):
-            if idx not in outputted:
-                result.append(idx)
-
-        return [regions[i] for i in result]
+        """Sort regions in newspaper reading order (see :func:`reading_order`)."""
+        if len(regions) <= 1:
+            return list(regions)
+        boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=float)
+        return [regions[i] for i in reading_order(boxes)]
 
     # ------------------------------------------------------------------
     # Stage 6 – Merge adjacent blocks

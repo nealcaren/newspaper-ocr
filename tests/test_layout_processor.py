@@ -465,3 +465,61 @@ def test_fill_column_gaps_skips_gap_under_wide_figure():
     ]
     out = LayoutProcessor()._fill_column_gaps(regions, w, h, _img(w, h))
     assert out == regions
+
+
+# ---------------------------------------------------------------------------
+# reading_order (#41)
+# ---------------------------------------------------------------------------
+
+def _order(named):
+    """Reading order of {name: (x0, y0, x1, y1)} as a list of names."""
+    from newspaper_ocr.layout_processor import reading_order
+    names = list(named)
+    return [names[i] for i in reading_order(np.asarray([named[k] for k in names], float))]
+
+
+def test_mid_page_banner_closes_the_section_above_it():
+    """Both upper columns come before a mid-page banner, then the lower ones."""
+    assert _order({
+        "lower-1": (0, 1200, 300, 2000), "upper-2": (350, 0, 650, 900),
+        "banner": (0, 1000, 650, 1100), "upper-1": (0, 0, 300, 900),
+        "lower-2": (350, 1200, 650, 2000),
+    }) == ["upper-1", "upper-2", "banner", "lower-1", "lower-2"]
+
+
+def test_bottom_full_width_ad_is_read_last():
+    assert _order({
+        "ad": (0, 1800, 1000, 2000), "c1": (0, 0, 300, 1700),
+        "c2": (350, 0, 650, 1700), "c3": (700, 0, 1000, 1700),
+    }) == ["c1", "c2", "c3", "ad"]
+
+
+def test_two_column_headline_mid_page():
+    """Columns 2-3 above a 2-column headline are read before it and the story
+    under it; column 1 runs the full height and comes first."""
+    assert _order({
+        "story-3": (700, 1100, 1000, 2000), "c1": (0, 0, 300, 2000),
+        "head": (350, 1000, 1000, 1080), "c2-top": (350, 0, 650, 950),
+        "c3-top": (700, 0, 1000, 950), "story-2": (350, 1100, 650, 2000),
+    }) == ["c1", "c2-top", "c3-top", "head", "story-2", "story-3"]
+
+
+def test_sections_with_different_column_counts():
+    """Three columns above a banner, four below it."""
+    order = _order({
+        "u1": (0, 0, 330, 900), "u2": (340, 0, 660, 900), "u3": (670, 0, 1000, 900),
+        "banner": (0, 950, 1000, 1000),
+        "l1": (0, 1050, 240, 2000), "l2": (250, 1050, 490, 2000),
+        "l3": (500, 1050, 740, 2000), "l4": (750, 1050, 1000, 2000),
+    })
+    assert order == ["u1", "u2", "u3", "banner", "l1", "l2", "l3", "l4"]
+
+
+def test_wide_box_in_the_last_column_stays_after_earlier_columns():
+    """A box wider than its column (an ad slightly overhanging the gutter, as
+    on NewsBench page mss3413201417-29) doesn't jump ahead of the column to
+    its left."""
+    assert _order({
+        "ad": (4551, 1941, 5739, 2045), "c4-top": (3721, 115, 4518, 549),
+        "c4-low": (3729, 552, 4522, 1074), "c5": (4551, 131, 5332, 201),
+    }) == ["c4-top", "c4-low", "c5", "ad"]
