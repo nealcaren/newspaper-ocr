@@ -100,3 +100,13 @@ def test_misread_words_are_not_a_miss():
     gold = "the council met on tuesday evening to debate the new road".split()
     hyp = "the c0uncil met on tuesday evenlng to debate the new road".split()
     assert bench._uncovered_runs(gold, Counter(bench._ngrams(hyp, 2))) == 0
+
+
+def test_server_address_is_not_in_the_key(tmp_path):
+    a, b = Plain(), Plain()
+    a.base_url, b.base_url = "http://127.0.0.1:21001/v1", "http://127.0.0.1:34567/v1"
+    bench.install_cache(a, tmp_path / "c.sqlite", "cfg")
+    a.recognize(_region(1))
+    bench.install_cache(b, tmp_path / "c.sqlite", "cfg")
+    b.recognize(_region(1))
+    assert b.calls == 0

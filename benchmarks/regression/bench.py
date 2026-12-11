@@ -110,13 +110,22 @@ def _settings(obj) -> dict:
                 pass
     for k in ("usage_totals", "last_usage"):   # running counters, not settings
         out.pop(k, None)
+    # Where the server listens isn't what it reads with: Longleaf jobs pick a
+    # port per job, and the served model name stays in the key.
+    for k in ("base_url", "endpoint", "api_url", "api_key"):
+        out.pop(k, None)
     return out
 
 
 def fingerprint(recognizer) -> dict:
     """What a cached read depends on besides the crop: the recognizer's class,
     settings, and the source of the recognizer package and the shared text
-    post-processing (plus Tesseract's version for the Tesseract recognizers)."""
+    post-processing (plus Tesseract's version for the Tesseract recognizers).
+
+    Settings the recognizer doesn't keep as plain attributes (MinerU's model,
+    held inside its client) come from defaults in the hashed source, so they
+    change the key when that source changes; a config that passes a different
+    model explicitly must use a different config name."""
     import newspaper_ocr
     root = Path(newspaper_ocr.__file__).resolve().parent
     h = hashlib.sha1()
@@ -338,7 +347,9 @@ def expected_pages(nb) -> set[str]:
 
 def summarize(nb, run: Path) -> dict:
     meta_file = run / "_run.json"
-    listed = json.loads(meta_file.read_text()).get("pages") if meta_file.exists() else None
+    if not meta_file.exists():   # written last, so a crashed run has none
+        raise SystemExit(f"{run}: no _run.json; the run didn't finish")
+    listed = json.loads(meta_file.read_text()).get("pages")
     pages, statuses, regions = {}, Counter(), 0
     for ref in sorted(nb.REF.glob("*.txt")):
         hyp = run / ref.name

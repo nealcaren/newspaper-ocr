@@ -46,7 +46,9 @@ trap cleanup EXIT
 EXTRA=()
 case "$CONFIG" in
   doclayout-glm-vllm)
-    set +eu; conda activate "${GLM_ENV:-$W/envs/as-reocr-glm}"; set -eu
+    ENV=${GLM_ENV:-$W/envs/as-reocr-glm}
+    set +eu; conda activate "$ENV"; set -eu
+    [ "${CONDA_PREFIX:-}" = "$ENV" ] || { echo "conda activate $ENV failed"; exit 1; }
     PORT=$((20000 + SLURM_JOB_ID % 20000))
     setsid vllm serve zai-org/GLM-OCR --served-model-name glm-ocr --port "$PORT" \
       --speculative-config '{"method": "mtp", "num_speculative_tokens": 1}' \
@@ -62,7 +64,9 @@ case "$CONFIG" in
     [[ ${models:-} == *'"glm-ocr"'* ]] || { echo "vLLM never came up"; exit 1; }
     EXTRA=(--server "http://127.0.0.1:$PORT/v1" --served-name glm-ocr) ;;
   mineru-dl)
-    set +eu; conda activate "${MINERU_ENV:-$W/envs/as-reocr}"; set -eu ;;
+    ENV=${MINERU_ENV:-$W/envs/as-reocr}
+    set +eu; conda activate "$ENV"; set -eu
+    [ "${CONDA_PREFIX:-}" = "$ENV" ] || { echo "conda activate $ENV failed"; exit 1; } ;;
   *) echo "unknown CONFIG=$CONFIG"; exit 2 ;;
 esac
 python -c "import newspaper_ocr, vllm; print(newspaper_ocr.__file__, 'vllm', vllm.__version__)"
