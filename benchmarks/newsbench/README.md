@@ -15,7 +15,7 @@ folder holds the runners; they write raw outputs to `results/` (not committed ye
 | `dots-mocr` | rednote-hilab/dots.mocr | 3B | page VLM → layout JSON (bbox, category, text) in reading order | vLLM ≥ 0.11 |
 | `chandra2` | datalab-to/chandra-ocr-2 | 5B | page VLM → layout HTML | vLLM 0.17.0 + `chandra-ocr` |
 | `paddleocr-vl-1.8` | PaddleOCR-VL-1.8 | 0.9B | **pipeline**: PP-DocLayoutV4 layout + reading order, then region VLM | `paddleocr` ≥ 3.8 (paddle-native) |
-| `minicpm-ocr` | openbmb/MiniCPM-OCR-1.0 | 1.3B | **pipeline**: PP-DocLayoutV4 layout, then region VLM | `minicpm-ocr` SDK + source-built vLLM |
+| `minicpm-ocr` | openbmb/MiniCPM-OCR-1.0 | 1.3B | **pipeline**: PP-DocLayoutV4 layout, then region VLM | `minicpm-ocr` SDK + vLLM 0.35.0 |
 
 Chandra 2's weights use a modified OpenRAIL-M license (research and personal use are fine);
 the others are Apache-2.0 or MIT.
@@ -24,7 +24,8 @@ the others are Apache-2.0 or MIT.
 
 ```bash
 cd benchmarks/newsbench
-bash setup_envs.sh all                    # ovis, dots, chandra, paddle envs under envs/
+mkdir -p logs                             # SLURM opens --output before the script runs
+sbatch --export=ALL,TARGET=all setup_envs.sbatch   # CPU job: per-model envs under envs/
 sbatch --export=ALL,MODEL=ovisocr3,NEWSBENCH=$HOME/newsbench newsbench_e2e.sbatch
 # smoke test first: add LIMIT=1 to --export
 ```
@@ -33,9 +34,9 @@ sbatch --export=ALL,MODEL=ovisocr3,NEWSBENCH=$HOME/newsbench newsbench_e2e.sbatc
 `run_e2e.py`, then shuts the server down. Pages already in `results/` are skipped, so a job
 that timed out can be resubmitted. Failed pages are left missing and retried on the next run.
 
-**MiniCPM-OCR** needs the vLLM fork that its repo builds from source (`scripts/install.sh vllm`,
-about 1 h, gcc-13, NVIDIA driver ≥ 580). Run `bash setup_envs.sh minicpm-ocr` inside an
-interactive compute-node session, not on a login node.
+**MiniCPM-OCR**'s own installer source-builds a pinned vLLM commit. Stock vLLM 0.35.0
+already contains that commit and registers the model, so `setup_envs.sh` installs it from
+PyPI into a separate env (`envs/minicpm-vllm`) next to the SDK env.
 
 ## Outputs
 
@@ -59,6 +60,8 @@ python scoresheet.py --results /path/to/newspaper-ocr/benchmarks/newsbench/resul
 - **No Docker.** Chandra's `chandra_vllm` launcher runs the `vllm/vllm-openai:v0.17.0`
   container. Longleaf has no Docker, so the sbatch calls `vllm serve` directly with the same
   flags, apart from the larger `--max-model-len`.
+- **No FlashInfer sampler for Ovis.** vLLM 0.22.1 JIT-compiles it with `nvcc`, which the
+  GPU nodes don't have; `VLLM_USE_FLASHINFER_SAMPLER=0` (decoding is greedy either way).
 - **No DSpark for MiniCPM.** The tutorial's speculative-decoding draft model is left off;
   it only affects speed.
 - **Headers and footers are kept** (Chandra `include_headers_footers=True`; dots.mocr

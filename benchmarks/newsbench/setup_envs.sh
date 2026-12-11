@@ -3,8 +3,7 @@
 # The models pin incompatible vLLM versions, so they can't share one env.
 #
 #   bash setup_envs.sh ovisocr3          # one model
-#   bash setup_envs.sh all               # everything except minicpm-ocr
-#   bash setup_envs.sh minicpm-ocr       # source-builds vLLM: run on a compute node, ~1h
+#   bash setup_envs.sh all               # every model
 #
 # Needs uv (UV=/path/to/uv if it isn't on PATH). Run on Linux in a CPU job with
 # network access (Longleaf: setup_envs.sbatch on the general partition). PyPI's
@@ -39,22 +38,23 @@ setup() {
       # importing paddle needs libcuda, which CPU setup nodes lack; just confirm the GPU wheel
       "$UV" pip show -q --python envs/paddle/bin/python paddlepaddle-gpu paddleocr
       touch envs/paddle/.ok ;;
-    minicpm-ocr)             # SDK env + the repo's source-built vLLM (scripts/install.sh)
-      [ -f envs/minicpm/.ok ] && return
+    minicpm-ocr)             # SDK (PP-DocLayoutV4 layout, paddle) + a separate vLLM env for the server.
+      # MiniCPM's install.sh source-builds a pinned vLLM commit; stock vLLM 0.35.0
+      # already contains that commit and registers MiniCPMOcrForConditionalGeneration.
+      # keyed to the server env, so a setup from before it existed is redone
+      [ -f envs/minicpm-vllm/.ok ] && return
       mk minicpm
-      pipin minicpm "minicpm-ocr[all]"
+      pipin minicpm "minicpm-ocr[all]==1.0.6"
       pipin minicpm "paddlepaddle-gpu==3.3.0" \
         --index-url https://www.paddlepaddle.org.cn/packages/stable/cu129/
-      [ -d envs/MiniCPM-OCR ] || git clone --depth 1 https://github.com/OpenBMB/MiniCPM-OCR envs/MiniCPM-OCR
-      # needs gcc-13 (module load gcc/13.x on Longleaf) and NVIDIA driver >= 580
-      (cd envs/MiniCPM-OCR && MAX_JOBS=${MAX_JOBS:-16} bash scripts/install.sh vllm)
-      touch envs/minicpm/.ok ;;
+      mk minicpm-vllm; pipin minicpm-vllm "vllm==0.35.0"; check_cuda minicpm-vllm
+      touch envs/minicpm-vllm/.ok ;;
     *) echo "unknown model: $1" >&2; exit 2 ;;
   esac
 }
 
 if [ "${1:-}" = all ]; then
-  for m in ovisocr3 dots-mocr chandra2 paddleocr-vl-1.8; do setup "$m"; done
+  for m in ovisocr3 dots-mocr chandra2 paddleocr-vl-1.8 minicpm-ocr; do setup "$m"; done
 else
   setup "${1:?usage: setup_envs.sh <model>|all}"
 fi

@@ -23,6 +23,7 @@ The vLLM-backed models expect a server already listening on ``--server``
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -243,7 +244,11 @@ def main():
             print(f"ERROR {img.name}: {type(e).__name__}: {e}", flush=True)
         (raw_dir / f"{img.stem}.md").write_text(raw, encoding="utf-8")
         if txt:   # leave failed pages missing so a rerun retries them
-            (out / f"{img.stem}.txt").write_text(txt, encoding="utf-8")
+            # write-then-rename: a job killed mid-write must not leave a partial
+            # page that the resume check would count as done
+            tmp = out / f".{img.stem}.{os.getpid()}.txt.tmp"
+            tmp.write_text(txt, encoding="utf-8")
+            tmp.replace(out / f"{img.stem}.txt")
         timing[img.stem] = round(time.time() - t, 1)
         print(f"[{i}/{len(imgs)}] {img.name} {timing[img.stem]:.0f}s {len(txt)}c "
               f"head={txt[:70]!r}", flush=True)
