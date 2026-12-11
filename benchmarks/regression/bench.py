@@ -35,8 +35,10 @@ Read cache
 ----------
 Region reads are cached in ``cache/reads.sqlite``, keyed by the crop's pixels
 and a hash of the recognizer's source files. A layout change re-reads only the
-crops it changed; a change to recognizer code invalidates its reads. Pass
-``--no-cache`` to read everything fresh.
+crops it changed; a change to recognizer code invalidates its reads. MinerU's
+own page layouts are cached the same way (its vLLM layout isn't deterministic;
+see :func:`install_layout_cache`). Pass ``--no-cache`` to read and detect
+everything fresh.
 """
 from __future__ import annotations
 
@@ -240,6 +242,65 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
     return stats
 
 
+def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
+    """Cache MinerU's own page layouts, the way reads are cached.
+
+    MinerU's layout model runs on vLLM and isn't deterministic: on some pages
+    it lands in one of two layouts from run to run, which moved the overall
+    score by about 0.005 with no code change.  With the layout cached, a
+    branch run reuses main's MinerU layout unless the MinerU detector code
+    changed.  Only MinerU's own detector is cached, not the DocLayout hole
+    fill wrapped around it, so changes there still take effect.  Returns the
+    hit/miss counters, or None when the pipeline has no MinerU detector.
+    """
+    import newspaper_ocr
+    from newspaper_ocr.detectors.mineru import MineruDetector
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    target = getattr(detector, "primary", detector)
+    if not isinstance(target, MineruDetector):
+        return None
+    root = Path(newspaper_ocr.__file__).resolve().parent
+    h = hashlib.sha1(type(target).__qualname__.encode())
+    # Not layout_processor.py, though MinerU's tile join calls insert_in_order:
+    # a branch changing layout processing would otherwise always re-detect.
+    for f in (root / "detectors" / "mineru.py", root / "_mineru.py"):
+        h.update(f.read_bytes())
+    ns = f"{namespace}|layout|{h.hexdigest()[:16]}|{json.dumps(_settings(target), sort_keys=True)}"
+    db = sqlite3.connect(path, check_same_thread=False)
+    db.execute("CREATE TABLE IF NOT EXISTS layouts (k TEXT PRIMARY KEY, v TEXT)")
+    stats = {"hit": 0, "miss": 0}
+    detect = target.detect
+
+    def cached(image):
+        k = hashlib.sha1(f"{ns}|{image.mode}|{image.size}".encode() + image.tobytes()).hexdigest()
+        row = db.execute("SELECT v FROM layouts WHERE k=?", (k,)).fetchone()
+        if row:
+            stats["hit"] += 1
+            v = json.loads(row[0])
+            regions = [Region(bbox=BBox(*r["bbox"]), image=image.crop(tuple(r["bbox"])),
+                              label=r["label"], confidence=r["confidence"],
+                              source=r.get("source", ""))
+                       for r in v["regions"]]
+            target.last_tiles = v.get("last_tiles", 1)
+            return PageLayout(image=image, regions=regions, width=v["width"],
+                              height=v["height"], lines_detected=v["lines_detected"],
+                              ordered=v["ordered"])
+        stats["miss"] += 1
+        layout = detect(image)
+        v = dict(width=layout.width, height=layout.height, ordered=layout.ordered,
+                 lines_detected=layout.lines_detected,
+                 last_tiles=getattr(target, "last_tiles", 1),
+                 regions=[dict(bbox=list(r.bbox.to_tuple()), label=r.label,
+                               confidence=r.confidence, source=r.source)
+                          for r in layout.regions])
+        db.execute("INSERT OR REPLACE INTO layouts VALUES (?, ?)", (k, json.dumps(v)))
+        db.commit()
+        return layout
+
+    target.detect = cached
+    return stats
+
+
 # --- run ---------------------------------------------------------------------
 
 def _git_rev() -> str:
@@ -258,9 +319,10 @@ def _git_rev() -> str:
 
 def cmd_run(args):
     pipe = build_pipeline(args.config, args)
-    stats = None
+    stats = layout_stats = None
     if not args.no_cache:
         stats = install_cache(pipe.recognizer, Path(args.cache), args.config)
+        layout_stats = install_layout_cache(pipe.detector, Path(args.cache), args.config)
     out = Path(args.out or HERE / "runs" / args.config / args.label)
     old = [f for f in out.glob("*") if f.suffix in (".txt", ".json")] if out.exists() else []
     if old and not args.force:
@@ -286,7 +348,8 @@ def cmd_run(args):
         print(f"[{i}/{len(imgs)}] {img.stem} {seconds[img.stem]:.0f}s "
               f"{len(regions)} regions", flush=True)
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
-                pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats)
+                pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
+                layout_cache=layout_stats)
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
