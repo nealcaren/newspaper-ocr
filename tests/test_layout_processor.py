@@ -443,7 +443,8 @@ def test_fill_column_gaps_crops_page_image():
         _region(500, 0, 700, 1000),
     ]
     lp = LayoutProcessor()
-    out = lp._fill_column_gaps(regions, w, h, page_img)
+    # A gradient isn't text; this test is about the crop, so skip the ink check.
+    out = lp._fill_column_gaps(regions, w, h, page_img, min_ink=0)
     added = [r for r in out if r not in regions]
     assert added, "expected a gap-fill region"
     for r in added:
@@ -465,6 +466,82 @@ def test_fill_column_gaps_skips_gap_under_wide_figure():
     ]
     out = LayoutProcessor()._fill_column_gaps(regions, w, h, _img(w, h))
     assert out == regions
+
+
+def _page(w: int, h: int, inked: list[tuple[int, int, int, int]]) -> Image.Image:
+    """White page with text-like stripes (lines of dark 'letters') in each
+    (x0, y0, x1, y1) of *inked*."""
+    page = np.full((h, w, 3), 245, dtype=np.uint8)
+    ys, xs = np.mgrid[0:h, 0:w]
+    letters = ((ys // 12) % 2 == 0) & ((xs // 8) % 3 != 0)
+    for x0, y0, x1, y1 in inked:
+        box = (xs >= x0) & (xs < x1) & (ys >= y0) & (ys < y1)
+        page[box & letters] = 20
+    return Image.fromarray(page)
+
+
+def _gaps(regions, w, h, page):
+    out = LayoutProcessor()._fill_column_gaps(regions, w, h, page)
+    return [r.bbox.to_tuple() for r in out if r not in regions]
+
+
+def test_fill_column_gaps_reads_inked_column_top():
+    """A column whose first block was missed is scanned from where its
+    neighbours start, not from its own first box."""
+    w, h = 700, 1000
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 300, 450, 1000),
+        _region(500, 0, 700, 1000),
+    ]
+    added = _gaps(regions, w, h, _page(w, h, [(260, 20, 440, 280)]))
+    assert len(added) == 1
+    x0, y0, x1, y1 = added[0]
+    assert y0 <= 20 and y1 >= 280 and x0 <= 260 and x1 >= 440
+
+
+def test_fill_column_gaps_skips_blank_column_end():
+    """A column ending short of its neighbours above blank paper gets no
+    gap region; with text there, it does."""
+    w, h = 700, 1000
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 0, 450, 600),
+        _region(500, 0, 700, 1000),
+    ]
+    assert _gaps(regions, w, h, _page(w, h, [])) == []
+    added = _gaps(regions, w, h, _page(w, h, [(260, 650, 440, 950)]))
+    assert len(added) == 1 and added[0][1] <= 650 and added[0][3] >= 950
+
+
+def test_fill_column_gaps_reads_gap_in_mostly_covered_column():
+    """A mid-column gap is read even when boxes cover over 85% of the column
+    (the old early exit skipped the whole column)."""
+    w, h = 700, 1000
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 0, 450, 450),
+        _region(250, 550, 450, 1000),
+        _region(500, 0, 700, 1000),
+    ]
+    added = _gaps(regions, w, h, _page(w, h, [(260, 460, 440, 540)]))
+    assert added == [(250, 450, 450, 550)]
+
+
+def test_fill_column_gaps_bounds_stop_at_wide_box():
+    """A neighbour running on above a banner doesn't stretch the column under
+    the banner up past it."""
+    w, h = 700, 1000
+    regions = [
+        _region(0, 0, 200, 1000),
+        _region(250, 0, 700, 200, label="title"),   # banner over columns 2-3
+        _region(250, 400, 450, 1000),
+        _region(500, 200, 700, 1000),
+    ]
+    # Ink above the banner (in column 1's span) must not pull column 2 up.
+    added = _gaps(regions, w, h, _page(w, h, [(260, 20, 440, 180), (260, 220, 440, 380)]))
+    assert len(added) == 1
+    assert added[0][1] >= 200 and added[0][3] >= 380
 
 
 # ---------------------------------------------------------------------------
@@ -725,3 +802,31 @@ def test_page_wide_ad_keeps_its_place_between_sections():
                _region(0, 650, 300, 1000, label="article", text="LL"),
                _region(350, 650, 650, 1000, label="article", text="LR")]
     assert [r.text for r in LP()._reading_order(regions)] == ["UL", "UR", "AD", "LL", "LR"]
+
+
+def test_gap_region_survives_line_detection():
+    """Codex repro: gap regions have no lines but aren't empty."""
+    lp = LayoutProcessor()
+    gap = _region(0, 0, 100, 100, label="text")
+    gap.source = "gap"
+    assert lp._drop_empty_overlaps([gap], lines_detected=True) == [gap]
+
+
+def test_gap_crop_hides_a_region_it_partly_covers():
+    """Codex repro: a gap running across a title doesn't read the title again."""
+    w, h = 700, 1000
+    page = np.full((h, w, 3), 255, dtype=np.uint8)
+    for y in range(260, 640, 20):                 # type in the gap
+        for x in range(255, 445, 12):
+            page[y:y + 12, x:x + 8] = 0
+    page_img = Image.fromarray(page)
+    regions = [_region(0, 0, 200, 1000), _region(250, 0, 450, 250),
+               _region(250, 650, 450, 1000), _region(500, 0, 700, 1000),
+               _region(250, 350, 700, 450, label="title")]
+    out = LayoutProcessor()._fill_column_gaps(regions, w, h, page_img)
+    added = [r for r in out if r not in regions]
+    assert added and all(r.source == "gap" for r in added)
+    for r in added:
+        crop = np.asarray(r.image)
+        ty0, ty1 = max(0, 350 - r.bbox.y0), max(0, 450 - r.bbox.y0)
+        assert (crop[ty0:ty1] == 255).all()       # the title's rows are blank
