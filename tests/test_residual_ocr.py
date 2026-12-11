@@ -375,3 +375,16 @@ def test_type_next_to_a_thin_border_survives():
     ink = r._ink_mask(Image.fromarray(arr), [_region((200, 40, 700, 200))])
     assert ink[300:312, 9:17].all()      # the first glyph is still ink
     assert not ink[:, :8].any()          # the border is gone
+
+
+def test_double_line_border_starts_no_read():
+    """Codex repro: the inner stroke of a split border survives the edge
+    removal, but rule removal drops it before any block is read."""
+    arr = _page(800, 600)
+    arr[0:400, 0:3] = 0
+    arr[4:400, 4:7] = 0
+    _ink(arr, (60, 40, 740, 500))
+    layout = _layout(arr, [_region((60, 40, 740, 500))])
+    rec = FakeRecognizer()
+    ResidualOcr(rec).recover(layout)
+    assert rec.seen == []
