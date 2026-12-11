@@ -50,6 +50,8 @@ MIN_WORDS = 20
 MAX_RATIO = 0.7
 #: Read boxes (10+ words) needed for a page median of words per pixel.
 MIN_BASELINE = 3
+#: Without a median, at most this many leaf boxes (largest first) are checked.
+MAX_UNBASED = 12
 #: A re-read replaces the original when its recall of Tesseract's words is at
 #: least this much higher.
 MIN_GAIN = 0.15
@@ -115,8 +117,9 @@ def candidates(regions: list[Region]) -> list[Region]:
     Only leaf boxes count: a box with other regions inside it (a list whose
     items were read as their own regions) isn't a candidate, so re-reading it
     can't duplicate their text.  On a page with too few read boxes for a
-    median (:data:`MIN_BASELINE`), every leaf text box is a candidate and the
-    Tesseract evidence alone decides.  (A page where every box was read
+    median (:data:`MIN_BASELINE`), the largest leaf text boxes (at most
+    :data:`MAX_UNBASED`) are candidates and the Tesseract evidence alone
+    decides.  (A page where every box was read
     equally short has no sparse box and isn't caught.)
     """
     text = [r for r in regions if role(r.label) in _ROLES and r.image is not None
@@ -124,7 +127,7 @@ def candidates(regions: list[Region]) -> list[Region]:
             and not any(q is not r and _inside(q.bbox, r.bbox) for q in regions)]
     dens = [n / _area(r.bbox) for r in text if (n := sum(_tokens(r.text).values())) >= 10]
     if len(dens) < MIN_BASELINE:
-        return text
+        return sorted(text, key=lambda r: -_area(r.bbox))[:MAX_UNBASED]
     median = statistics.median(dens)
     return [r for r in text if _area(r.bbox) * median >= MIN_WORDS
             and sum(_tokens(r.text).values()) < MAX_RATIO * median * _area(r.bbox)]
@@ -162,12 +165,17 @@ def _variants(region: Region, page: Image.Image) -> list[tuple[str, list[Image.I
         band_h = max(200, h // 2 + 20)
     bands = [crop.crop((0, y0, w, y1))
              for y0, y1 in chunking.chunk_spans(h, band_h, int(0.1 * band_h))]
-    return [
+    out = [
         ("pad", [ImageOps.expand(crop, border=PAD, fill="white")]),
         ("context", [ctx.convert("RGB")]),
         ("upscale", [crop.resize((2 * w, 2 * h), Image.LANCZOS)]),
         ("bands", bands),
     ]
+    # Residual and gap crops have other regions painted out; page context
+    # would bring their text back in.
+    if region.engine == "residual" or region.source == "gap":
+        out = [v for v in out if v[0] != "context"]
+    return out
 
 
 def repair(layout: PageLayout, recognizer,

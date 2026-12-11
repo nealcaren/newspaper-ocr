@@ -136,3 +136,16 @@ def test_list_boxes_are_reread_as_text():
     short = _region((0, 400, 400, 700), 8, label="list")
     short_reads.repair(_layout(_page(short)), Labels(), _evidence(40))
     assert seen and set(seen) == {"text"}
+
+
+def test_a_sparse_page_checks_a_bounded_number_of_boxes():
+    boxes = [_region((x * 20, y * 20, x * 20 + 18, y * 20 + 18), 0)
+             for x in range(10) for y in range(10)]
+    assert len(short_reads.candidates(boxes)) == short_reads.MAX_UNBASED
+
+
+def test_masked_crops_get_no_page_context():
+    r = _region((0, 400, 400, 700), 8)
+    r.engine = "residual"
+    names = [n for n, _ in short_reads._variants(r, PAGE)]
+    assert "context" not in names and "pad" in names
