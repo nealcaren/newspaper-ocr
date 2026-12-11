@@ -671,3 +671,14 @@ def test_insert_in_order_without_a_base_reads_columns():
               "RT": (340, 40, 540, 140), "RB": (340, 280, 540, 380)}
     regions = [_region(*b, text=k) for k, b in blocks.items()]
     assert [r.text for r in insert_in_order([], regions)] == ["LT", "LB", "RT", "RB"]
+
+
+def test_empty_text_region_dropped_with_as_yolo_labels():
+    """The empty-overlap filter applies to AS-YOLO's 'article' (it matched
+    none of AS-YOLO's labels before, #39)."""
+    lp = LayoutProcessor()
+    full = _with_lines(_region(0, 0, 100, 100, label="article"))
+    empty = _region(0, 200, 100, 300, label="article")
+    photo = _region(0, 400, 100, 500, label="photograph")
+    out = lp._drop_empty_overlaps([full, empty, photo], lines_detected=True)
+    assert out == [full, photo]

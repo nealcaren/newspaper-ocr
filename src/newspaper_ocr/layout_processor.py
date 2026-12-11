@@ -33,22 +33,18 @@ import numpy as np
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr.labels import (CAPTION_LABELS, PICTURE_LABELS, TEXT_ROLES,
+                                  TITLE_LABELS, role)
 
 #: Revision of dangerouspress-ocr/ocr_pipeline.py this module was ported from.
 PIPELINE_REFERENCE_TAG = "2025-03-07-col-fix"
 
-# Labels treated as "text content" regions.
-_OCR_LABELS = {"text", "paragraph_title", "doc_title", "figure_title"}
 
-# Picture labels of an ordered (MinerU) layout.  Hole fill already lets text
-# boxes inside them through (see detectors.union), so they don't block the
-# low-confidence rescue either.
-_PICTURE_LABELS = frozenset({"image", "image_block"})
-
-# Title labels across detectors: PaddleX doc_title/paragraph_title, DocLayout-YOLO
-# and MinerU title, AS-YOLO headline/masthead (issue #39).
-_TITLE_LABELS = frozenset({"doc_title", "paragraph_title", "title", "headline",
-                           "masthead"})
+# Picture regions don't block the low-confidence rescue on an ordered (MinerU)
+# layout: hole fill already lets text boxes inside them through (see
+# detectors.union).
+_PICTURE_LABELS = PICTURE_LABELS
+_TITLE_LABELS = TITLE_LABELS
 
 
 # ---------------------------------------------------------------------------
@@ -169,12 +165,9 @@ Y_ROW = 0.5
 
 #: Pictures and their captions don't take part in text flow: they're placed
 #: after the column they start in (see :func:`reading_order`).
-FLOAT_LABELS = frozenset({"figure", "figure_caption", "figure_title", "image",
-                          "image_block", "image_caption", "photograph", "chart",
-                          "table_caption", "table_footnote", "formula_caption"})
-#: Floats that go with the float above them (a caption under its picture).
-CAPTION_LABELS = frozenset({"figure_caption", "figure_title", "image_caption",
-                            "table_caption", "table_footnote", "formula_caption"})
+FLOAT_LABELS = PICTURE_LABELS | CAPTION_LABELS
+#: Floats that go with the float above them (a caption under its picture):
+#: CAPTION_LABELS, from newspaper_ocr.labels.
 
 
 def _geometry(boxes: np.ndarray):
@@ -658,7 +651,7 @@ class LayoutProcessor:
         """
         if not lines_detected:
             return regions
-        return [r for r in regions if len(r.lines) > 0 or r.label not in _OCR_LABELS]
+        return [r for r in regions if len(r.lines) > 0 or role(r.label) not in TEXT_ROLES]
 
     # ------------------------------------------------------------------
     # Stage 4 – Fill column gaps
