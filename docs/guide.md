@@ -538,9 +538,12 @@ page context, a 2× upscale and in bands. The re-read that agrees best with
 Tesseract's words replaces the original (kept in `text_primary`) if it's clearly
 better; the words still come from the recognizer.
 
-It costs about 0.3 s of Tesseract per page plus a few re-reads of flagged boxes.
-On NewsBench it cut MinerU's missed text from 1.26% to 0.24% and flagged nothing
-for GLM-OCR. Turn it off with `short_read_check=False`.
+It costs about 0.3 s of Tesseract per page (more on a page with too few read
+boxes to compare, where up to 12 boxes are checked), plus about five recognizer
+reads per flagged box. On the 19 NewsBench pages it flagged 9 boxes with MinerU
+and none with GLM-OCR, and cut MinerU's missed text from 1.26% to 0.24%. With a
+hosted API those extra reads are billed. Turn it off with
+`short_read_check=False` (CLI: `--no-short-read-check`).
 
 ### Photo noise (Tesseract)
 
