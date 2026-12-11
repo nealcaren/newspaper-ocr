@@ -49,6 +49,7 @@ class Pipeline:
         region_dedup: bool | str = "auto",
         rescue_empty_reads: bool = True,
         cjk_filter: bool = True,
+        picture_text_filter: bool | str = "auto",
         read_pictures: bool | str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
@@ -159,6 +160,15 @@ class Pipeline:
         # Blank CJK text a VLM invented on a Latin-script page (see
         # newspaper_ocr.script_filter).
         self.cjk_filter = cjk_filter
+
+        # Drop picture reads that don't look like the page's text (see
+        # _filter_picture_text).  "auto" runs it for line recognizers such as
+        # Tesseract, which read photos as letter noise; VLMs don't, and their
+        # reads of an illustrated ad are real copy with words found nowhere
+        # else on the page.
+        if picture_text_filter == "auto":
+            picture_text_filter = isinstance(self.recognizer, LineRecognizer)
+        self.picture_text_filter = bool(picture_text_filter)
 
         # Read the text in picture regions (see _read_pictures).  "auto" runs
         # it for recognizers that flag themselves safe for it (MinerU).
@@ -376,6 +386,37 @@ class Pipeline:
             if (read.status == "ok" and not self._MATH.search(text)
                     and len(self._WORD.findall(text)) >= self.PICTURE_MIN_WORDS):
                 pic.text = text
+        return layout
+
+    #: A picture read is kept when at least this share of its words (3+
+    #: letters) also occur in the page's other regions.
+    PICTURE_TEXT_MIN_SHARED = 0.3
+    _WORD3 = re.compile(r"[a-z]{3,}")
+
+    def _filter_picture_text(self, layout: PageLayout) -> PageLayout:
+        """Blank picture reads that don't look like the page's text.
+
+        Every region is read, pictures included, and Tesseract reads a photo
+        or engraving as strings of letter-like noise ("Ae ee a a Maes ae aie").
+        Real text inside a picture (an ad's copy, a ship line's name) mostly
+        uses words that occur elsewhere on the page; the noise doesn't.  On
+        the NewsBench pages the noise reads shared at most 20% of their words
+        with the rest of the page and the real ones at least 33%, and dropping
+        the noise was worth +0.0056 overall with DocLayout + Tesseract
+        (issue #55).  The original read is kept in ``text_primary``.
+        """
+        from newspaper_ocr.labels import PICTURE_LABELS
+        pics = [r for r in layout.regions if r.label in PICTURE_LABELS and (r.text or "").strip()]
+        if not pics:
+            return layout
+        vocab = {w for r in layout.regions if r.label not in PICTURE_LABELS
+                 for w in self._WORD3.findall((r.text or "").lower())}
+        for r in pics:
+            words = self._WORD3.findall(r.text.lower())
+            shared = sum(w in vocab for w in words) / len(words) if words else 0.0
+            if shared < self.PICTURE_TEXT_MIN_SHARED:
+                r.text_primary = r.text_primary or r.text
+                r.text = ""
         return layout
 
     #: Context (px) and scale for re-reading a region blanked as a hallucination.
@@ -609,6 +650,9 @@ class Pipeline:
             from newspaper_ocr.markup import to_plain
             for region in layout.regions:
                 region.text = to_plain(region.text)
+
+        if self.picture_text_filter:
+            layout = self._filter_picture_text(layout)
 
         if self.cjk_filter:
             from newspaper_ocr.script_filter import drop_cjk_hallucinations
