@@ -285,7 +285,8 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
     Boxes flagged in *floats* (pictures and captions) are left out of that and
     placed afterwards, the way the NewsBench gold reads them: after the lowest
     text box above them in the column they start in, or, with nothing above
-    them, just before the first text box below them in that column.
+    them, just before the first text box below them in that column.  Only text
+    boxes lying mostly within the float's horizontal span count.
     """
     n = len(boxes)
     if n <= 1:
@@ -302,7 +303,9 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
     pos = {b: k for k, b in enumerate(order)}
     slots: list[tuple[float, float, float, int]] = []
     for f in np.flatnonzero(floats):
-        cols = [b for b in order if share[b, f]]
+        # text boxes mostly within the float's span: a headline that merely
+        # overhangs it isn't in its columns
+        cols = [b for b in order if xov[b, f] >= 0.5 * w[b]]
         up = [b for b in cols if above[b, f]]
         if up:
             # the column it starts in: of the boxes above it, the leftmost,

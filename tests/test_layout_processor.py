@@ -569,3 +569,16 @@ def test_top_picture_precedes_the_column_below_it():
     order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
                                              [n == "fig" for n in names])]
     assert order == ["c2", "fig", "c3", "c4"]
+
+
+def test_picture_under_a_wide_headline_still_follows_its_own_column():
+    """A headline overhanging a picture isn't the picture's column: the
+    picture goes before the column below it, not right after the headline."""
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"head": (390, 729, 3039, 955), "c1": (366, 1020, 1014, 3043),
+             "c2": (1035, 1022, 1698, 3052), "fig": (1748, 996, 3000, 1963),
+             "c3": (1711, 2159, 2357, 3500)}
+    names = list(named)
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             [n == "fig" for n in names])]
+    assert order == ["head", "c1", "c2", "fig", "c3"]
