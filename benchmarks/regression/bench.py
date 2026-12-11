@@ -64,7 +64,10 @@ DUP_N = 8
 
 def build_pipeline(config: str, args):
     """Return the Pipeline for a named config."""
+    import functools
     from newspaper_ocr import Pipeline
+    # --pipeline-kw: extra Pipeline options to measure (e.g. an opt-in check).
+    Pipeline = functools.partial(Pipeline, **json.loads(args.pipeline_kw or "{}"))
 
     if config == "doclayout-tess":
         return Pipeline(detector="doclayout_yolo", recognizer="tesseract", output="text")
@@ -360,7 +363,7 @@ def cmd_run(args):
               f"{len(regions)} regions", flush=True)
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
                 pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
-                layout_cache=layout_stats)
+                layout_cache=layout_stats, pipeline_kw=args.pipeline_kw)
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
@@ -513,6 +516,7 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
+    r.add_argument("--pipeline-kw", help='extra Pipeline options as JSON, e.g. \'{"short_read_check": true}\'')
     s = sub.add_parser("score", help="compare runs (first = baseline)")
     s.add_argument("runs", nargs="+")
     s.add_argument("--newsbench", required=True)

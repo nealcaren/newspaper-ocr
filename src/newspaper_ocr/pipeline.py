@@ -50,6 +50,7 @@ class Pipeline:
         rescue_empty_reads: bool = True,
         cjk_filter: bool = True,
         picture_text_filter: bool | str = "auto",
+        short_read_check: bool = False,
         read_pictures: bool | str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
@@ -169,6 +170,10 @@ class Pipeline:
         if picture_text_filter == "auto":
             picture_text_filter = isinstance(self.recognizer, LineRecognizer)
         self.picture_text_filter = bool(picture_text_filter)
+
+        # Re-read boxes a region recognizer read short, judged by Tesseract
+        # reads of the few sparse boxes (see short_reads; issue #54).
+        self.short_read_check = short_read_check
 
         # Read the text in picture regions (see _read_pictures).  "auto" runs
         # it for recognizers that flag themselves safe for it (MinerU).
@@ -650,6 +655,11 @@ class Pipeline:
         # no-op when little ink is uncovered.
         if self.residual is not None and not (self._residual_auto and layout.ordered):
             layout = self.residual.recover(layout)
+
+        # After rescue and the residual pass, so boxes they added are checked.
+        if self.short_read_check and isinstance(self.recognizer, RegionRecognizer):
+            from newspaper_ocr import short_reads
+            layout = short_reads.repair(layout, self.recognizer)
 
         # Text cleaning (dehyphenation, line joining) only for line-level recognizers.
         # Region-level recognizers (GLM-OCR, VLMs) already return clean text.
