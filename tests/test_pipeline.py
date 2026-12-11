@@ -415,6 +415,31 @@ def test_cjk_hallucination_is_blanked_by_default():
     assert regions[1].text == "" and regions[1].status == "hallucination"
 
 
+def test_cjk_hallucination_is_reread_from_a_bigger_crop():
+    """A blanked region gets one more read from a padded, upscaled crop (#35)."""
+    seen = []
+
+    class ReadsWhenBig(RegionRecognizer):
+        def recognize(self, region):
+            seen.append(region.image.size)
+            if not region.bbox.y0:
+                region.text = "The council met on Tuesday evening."
+            elif region.image.size[1] > 200:  # the re-read crop is upscaled
+                region.text = "CITY NEWS"
+            else:
+                region.text = "信"
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=ReadsWhenBig(),
+                    output=MockFormatter(), residual_ocr=False, layout_processing=False)
+    page = _page_img()
+    regions = pipe.analyze(page).regions
+    assert regions[1].text == "CITY NEWS" and regions[1].status == "ok"
+    assert regions[1].text_primary == "信"
+    w, h = page.size
+    assert seen[-1] == (2 * w, 2 * (h - h // 2 + Pipeline.REREAD_PAD))
+
+
 def test_cjk_filter_can_be_turned_off():
     regions = _cjk_pipeline(cjk_filter=False).analyze(_page_img()).regions
     assert regions[1].text == "信"

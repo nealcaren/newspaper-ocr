@@ -34,6 +34,17 @@ def _counts(text: str) -> tuple[int, int]:
     return len(_CJK.findall(text)), len(_LATIN.findall(text))
 
 
+def is_mostly_cjk(text: str, region_cjk_max: float = REGION_CJK_MAX) -> bool:
+    """True if CJK makes up at least *region_cjk_max* of the letters in *text*."""
+    c, l = _counts(text or "")
+    return c > 0 and c >= region_cjk_max * (c + l)
+
+
+def strip_cjk(text: str) -> str:
+    """Remove CJK characters, collapsing the gaps they leave."""
+    return re.sub(r"[ \t]{2,}", " ", _CJK.sub("", text)).strip()
+
+
 def drop_cjk_hallucinations(layout: PageLayout,
                             region_cjk_max: float = REGION_CJK_MAX) -> PageLayout:
     """Blank mostly-CJK regions and strip stray CJK on a Latin-script page."""
@@ -50,8 +61,8 @@ def drop_cjk_hallucinations(layout: PageLayout,
         if c == 0:
             continue
         r.text_primary = r.text
-        if c >= region_cjk_max * (c + l):
+        if is_mostly_cjk(r.text, region_cjk_max):
             r.text, r.status = "", "hallucination"
         else:
-            r.text = re.sub(r"[ \t]{2,}", " ", _CJK.sub("", r.text)).strip()
+            r.text = strip_cjk(r.text)
     return layout

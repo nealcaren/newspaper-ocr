@@ -18,6 +18,14 @@ from newspaper_ocr.markup import strip_html
 MIN_LEN = 20
 MIN_REPS = 5
 
+# A runaway loop is one that runs to the end of the read: a unit of at most
+# LOOP_MAX_UNIT characters repeated at least LOOP_MIN_REPS times, spanning at
+# least LOOP_MIN_CHARS.  Repeated phrases earlier in the text (tax-sale lists,
+# timetables) are real content and don't count (issue #35).
+LOOP_MAX_UNIT = 200
+LOOP_MIN_REPS = 6
+LOOP_MIN_CHARS = 120
+
 
 def _most_repeated(text: str, min_len: int) -> tuple[str | None, int]:
     """Return the most frequently occurring ``min_len``-char window and its count.
@@ -80,3 +88,55 @@ def truncate_repetition(text: str, min_len: int = MIN_LEN) -> str:
     if second == -1:
         return text.strip()
     return text[: second + len(phrase)].strip()
+
+
+def tail_loop(text: str) -> tuple[int, int] | None:
+    """Return ``(start, period)`` of a loop that runs to the end of *text*.
+
+    The tail is periodic when it equals itself shifted by one unit, which also
+    holds when generation stopped partway through a unit.  The shortest period
+    wins, and *start* is where the periodic run begins.
+    """
+    t = text.rstrip()
+    if len(t) < LOOP_MIN_CHARS:
+        return None
+    for period in range(1, LOOP_MAX_UNIT + 1):
+        n = max(period * LOOP_MIN_REPS, LOOP_MIN_CHARS)
+        if n > len(t):
+            break
+        tail = t[-n:]
+        if tail[period:] == tail[:-period]:
+            start = len(t) - n
+            while start > 0 and t[start - 1] == t[start - 1 + period]:
+                start -= 1
+            return start, period
+    return None
+
+
+def is_runaway(
+    text: str, min_len: int = MIN_LEN, min_reps: int = MIN_REPS,
+    *, hit_limit: bool = False,
+) -> bool:
+    """True if the model looped instead of stopping.
+
+    Either the read ends in a loop (see :func:`tail_loop`; HTML is stripped
+    first, so empty table cells don't count), or generation hit the token
+    limit (*hit_limit*) and some ``min_len``-char phrase occurs ``min_reps``
+    times.
+    """
+    if tail_loop(strip_html(text)) is not None:
+        return True
+    return hit_limit and has_repetition(text, min_len, min_reps)
+
+
+def truncate_runaway(text: str, min_len: int = MIN_LEN) -> str:
+    """Cut a looping read after two units of its tail loop.
+
+    Falls back to :func:`truncate_repetition` when the loop isn't at the end
+    of the raw text (a read flagged for hitting the token limit).
+    """
+    loop = tail_loop(text)
+    if loop is None:
+        return truncate_repetition(text, min_len)
+    start, period = loop
+    return text[: start + 2 * period].strip()

@@ -230,3 +230,54 @@ def test_drop_duplicate_regions_keeps_distinct_overlapping_text():
     layout = _layout([_r(0, 0, 400, 600, "A headline about the honor council."),
                       _r(10, 10, 390, 200, "Classified: room for rent, call 929-0000.")])
     assert len(drop_duplicate_regions(layout).regions) == 2
+
+
+# ---------------------------------------------------------------------------
+# drop_repeated_lines
+# ---------------------------------------------------------------------------
+
+COLUMN = ("The council met on Tuesday evening to debate the new road.\n"
+          "Mr. Smith rose to speak against the bond issue at length.\n"
+          "The vote was put off until the next regular meeting.")
+
+
+def test_repeated_lines_dropped_from_partly_overlapping_box():
+    """A paragraph box half inside a column box re-reads two of its lines,
+    with an OCR variant; those lines go and its own line stays (#35)."""
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    column = _r(0, 0, 400, 900, COLUMN)
+    para = _r(0, 500, 400, 1100,
+              "Mr. Smith rose to speak against the bond issne at length.\n"
+              "The vote was put off until the next regular meeting.\n"
+              "Church notices will be found on the fourth page today.")
+    out = drop_repeated_lines([column, para])
+    assert out[0].text == COLUMN
+    assert out[1].text == "Church notices will be found on the fourth page today."
+    assert out[1].text_primary.startswith("Mr. Smith")
+
+
+def test_fully_repeated_box_is_removed():
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
+                               _r(0, 0, 400, 300, COLUMN.split("\n")[0])])
+    assert [r.text for r in out] == [COLUMN]
+
+
+def test_short_lines_and_separate_boxes_are_kept():
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    regions = [_r(0, 0, 400, 900, COLUMN),
+               _r(0, 0, 400, 300, "THE COUNCIL"),            # under three words
+               _r(500, 0, 900, 900, COLUMN.split("\n")[1])]  # no overlap: an ad printed twice
+    out = drop_repeated_lines(regions)
+    assert len(out) == 3
+
+
+def test_text_less_regions_are_kept():
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
+                               _r(0, 0, 400, 300, "", label="image")])
+    assert len(out) == 2

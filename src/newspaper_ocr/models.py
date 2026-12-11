@@ -34,7 +34,7 @@ class Line:
 # Per-region OCR outcomes recorded in Region.status.
 #   ok              — clean read
 #   timeout         — recognizer exceeded its wall-clock budget
-#   repetition      — model looped; text was truncated
+#   repetition      — model looped; text was truncated (raw read in text_primary)
 #   error           — recognition raised
 #   chunked_partial — a tall region was split into vertical chunks and at least
 #                     one chunk timed out, so the merged text is real but incomplete

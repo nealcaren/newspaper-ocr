@@ -374,6 +374,44 @@ class Pipeline:
                 pic.text = text
         return layout
 
+    #: Context (px) and scale for re-reading a region blanked as a hallucination.
+    REREAD_PAD = 20
+    REREAD_SCALE = 2
+
+    def _reread_hallucinations(self, layout: PageLayout) -> PageLayout:
+        """Re-read regions blanked as CJK hallucinations, once, from a bigger crop.
+
+        The blanked regions are mostly tiny headings (median 65 x 14 px on a
+        2,800 px page), and the model answers a crop that small in Chinese.
+        Each is read again from a crop padded by ``REREAD_PAD`` and scaled up
+        ``REREAD_SCALE`` times; a clean read that isn't mostly CJK replaces
+        the blank (issue #35).  The original read stays in ``text_primary``.
+        """
+        from newspaper_ocr.script_filter import is_mostly_cjk, strip_cjk
+        blanked = [r for r in layout.regions if r.status == "hallucination"]
+        if not blanked or layout.image is None:
+            return layout
+        page_w, page_h = layout.image.size
+        pad, scale = self.REREAD_PAD, self.REREAD_SCALE
+        crops = []
+        for r in blanked:
+            b = r.bbox
+            box = (max(0, b.x0 - pad), max(0, b.y0 - pad),
+                   min(page_w, b.x1 + pad), min(page_h, b.y1 + pad))
+            crop = layout.image.crop(box)
+            crop = crop.resize((crop.width * scale, crop.height * scale),
+                               Image.LANCZOS)
+            crops.append(Region(bbox=BBox(*box), image=crop, label=r.label))
+        for r, read in zip(blanked, self._read_regions(layout.image, crops)):
+            text = read.text or ""
+            if self.markup == "plain":
+                from newspaper_ocr.markup import to_plain
+                text = to_plain(text)
+            text = strip_cjk(text) if not is_mostly_cjk(text) else ""
+            if read.status == "ok" and self._WORD.search(text):
+                r.text, r.status = text, "ok"
+        return layout
+
     def _read_regions(self, page_image, regions: list[Region]) -> list[Region]:
         """Read *regions* with whatever region-level entry point the recognizer has."""
         batch = getattr(self.recognizer, "recognize_regions", None)
@@ -390,12 +428,13 @@ class Pipeline:
     def _chunk_region(self, region: Region) -> Region:
         """Re-OCR a tall region by splitting it into vertical bands.
 
-        Called when the primary recognizer timed out on a region taller than
-        ``chunk_height``. Each band is OCR'd with the same recognizer and the
-        texts are stitched back together. Status becomes ``ok`` only if every
-        band was a clean read, ``chunked_partial`` if any band failed (timed out,
-        errored, or looped) but others produced text, or ``timeout`` if nothing
-        came back.
+        Called when the primary recognizer timed out or looped on a region
+        taller than ``chunk_height`` (a loop cuts the read short; the bands
+        recover the text after the loop point). Each band is OCR'd with the
+        same recognizer and the texts are stitched back together. Status
+        becomes ``ok`` only if every band was a clean read, ``chunked_partial``
+        if any band failed (timed out, errored, or looped) but others produced
+        text; if nothing came back the primary's read is kept.
         """
         width, height = region.image.size
         spans = chunking.chunk_spans(height, self.chunk_height, self.chunk_overlap)
@@ -418,7 +457,7 @@ class Pipeline:
                 texts.append(band.text)
 
         if not texts:
-            return region  # keep the primary's timeout text/status
+            return region  # keep the primary's text/status
         region.text = chunking.merge_chunk_texts(texts)
         region.status = "chunked_partial" if any_incomplete else "ok"
         return region
@@ -443,7 +482,8 @@ class Pipeline:
 
         accept = result.status in ("ok", "repetition") if no_loss else result.status == "ok"
         if accept:
-            region.text_primary = region.text
+            # Keep an untruncated read the recognizer already stashed there.
+            region.text_primary = region.text_primary or region.text
             region.text = result.text
             region.status = result.status
             region.engine = type(self.fallback).__name__
@@ -516,10 +556,10 @@ class Pipeline:
                 if batch is None:
                     region = self.recognizer.recognize(region)
                 # Escalation ladder: primary -> chunked re-OCR (same model, for
-                # a tall region that timed out) -> fallback recognizer.
+                # a tall region that timed out or looped) -> fallback recognizer.
                 if (
                     self.chunk_tall_regions
-                    and region.status == "timeout"
+                    and region.status in ("timeout", "repetition")
                     and region.image is not None
                     and region.image.size[1] > self.chunk_height
                 ):
@@ -569,6 +609,7 @@ class Pipeline:
         if self.cjk_filter:
             from newspaper_ocr.script_filter import drop_cjk_hallucinations
             layout = drop_cjk_hallucinations(layout)
+            layout = self._reread_hallucinations(layout)
 
         # After markup cleanup, so text containment compares clean text.
         if self.region_dedup is True or (

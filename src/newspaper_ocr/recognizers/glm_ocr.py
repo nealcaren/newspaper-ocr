@@ -94,6 +94,7 @@ class GlmOcrRecognizer(RegionRecognizer):
         self.max_new_tokens = max_new_tokens
         self.repetition_min_len = repetition_min_len
         self.repetition_min_reps = repetition_min_reps
+        self._hit_limit = False  # last API response stopped at max_tokens
 
         # Lazy-loaded for local mode
         self._model = None
@@ -155,7 +156,9 @@ class GlmOcrRecognizer(RegionRecognizer):
             },
         )
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        choice = resp.json()["choices"][0]
+        self._hit_limit = choice.get("finish_reason") == "length"
+        return choice["message"]["content"].strip()
 
     def _load_model(self):
         """Lazy-load the transformers model."""
@@ -282,6 +285,7 @@ class GlmOcrRecognizer(RegionRecognizer):
 
     def recognize(self, region: Region) -> Region:
         for attempt in range(self.max_retries + 1):
+            self._hit_limit = False
             try:
                 if self.mode == "api":
                     text = self._recognize_api(region.image)
@@ -296,15 +300,17 @@ class GlmOcrRecognizer(RegionRecognizer):
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not repetition.has_repetition(
-                text, self.repetition_min_len, self.repetition_min_reps
+            if not repetition.is_runaway(
+                text, self.repetition_min_len, self.repetition_min_reps,
+                hit_limit=self._hit_limit,
             ):
                 region.text = text
                 region.status = "ok"
                 return region
             if attempt < self.max_retries:
                 continue
-            region.text = repetition.truncate_repetition(
+            region.text_primary = text  # the untruncated read, for auditing
+            region.text = repetition.truncate_runaway(
                 text, self.repetition_min_len
             )
             region.status = "repetition"

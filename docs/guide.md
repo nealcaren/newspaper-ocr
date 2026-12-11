@@ -158,9 +158,23 @@ five photographs…"), which the gate doesn't catch. `False` turns it off.
 **CJK hallucinations.** Given a tiny crop, MinerU often answers in Chinese.
 On a page whose Latin letters outnumber its CJK characters, a region that is at
 least 30% CJK is blanked (status `hallucination`, original text in
-`text_primary`) and stray CJK characters elsewhere are removed. A real CJK page
+`text_primary`) and stray CJK characters elsewhere are removed. Before a region
+is left blank it is read once more from a crop padded by 20 px and scaled up 2×,
+and a clean read that isn't mostly CJK replaces the blank: the blanked regions
+are mostly tiny headings (median 65 × 14 px on a 2,800 px page). A real CJK page
 is left alone. On by default for every recognizer; `Pipeline(cjk_filter=False)`
 turns it off.
+
+**Text read twice.** Overlapping boxes (a column box and a paragraph box inside
+it, or two boxes overlapping partway) are each read, so passages can come out
+twice. For region recognizers, `region_dedup="auto"` (default) drops a box that
+nearly matches another or whose text is contained in it, then drops each line
+of the smaller of two overlapping boxes (overlap above 20% of the smaller box)
+when at least 60% of the line's word 3-grams are in the larger box's text. Lines
+under three words are kept. On 149 American Stories front pages read with
+DocLayout-YOLO + GLM-OCR, repeated 8-word passages went from 6.7% of the text to
+1.5%. A trimmed region keeps its original read in `text_primary`;
+`Pipeline(region_dedup=False)` turns this off.
 
 ### Layout Processing
 
@@ -321,7 +335,11 @@ pipe = Pipeline(
 ```
 
 Requires: `pip install "newspaper-ocr[api]"`. It inherits the same retry,
-timeout, and repetition-loop handling as the other region recognizers. The
+timeout, and repetition-loop handling as the other region recognizers.
+`concurrency=` sets how many of a page's regions are in flight at once (default
+1). With one `vllm serve` instance and 4 client worker processes, each sending a
+page's regions concurrently, GLM-OCR ran at 4.2 s/page on an L40S (8 workers:
+3.4 s), against 10.7 s for one in-process engine, with identical output. The
 token-limit field is auto-detected — it sends `max_tokens` and transparently
 switches to `max_completion_tokens` for models that require it (o1 / gpt-5
 family).
@@ -379,19 +397,20 @@ primary model fails on:
 pipe = Pipeline(
     recognizer="glm-ocr",         # primary
     fallback="paddleocr-vl",      # backup model for regions the primary failed on
-    chunk_tall_regions=True,      # split tall regions that time out and re-OCR the bands
+    chunk_tall_regions=True,      # split tall regions that time out or loop, re-OCR the bands
 )
 ```
 
 The ladder runs **primary → chunked re-OCR (same model) → fallback (different
 model)**:
 
-- **`chunk_tall_regions`** — when the primary times out on a region taller than
-  `chunk_height` (default 500px), the crop is split into overlapping vertical
+- **`chunk_tall_regions`** — when the primary times out or loops on a region
+  taller than `chunk_height` (default 500px), the crop is split into overlapping vertical
   bands (`chunk_overlap`, default 50px), each band is re-OCR'd with the *same*
   recognizer, and the texts are stitched back together (overlap de-duplicated).
   The region becomes `ok` if every band read, or `chunked_partial` if some band
-  still timed out.
+  still timed out or looped. For a loop this recovers the text after the point
+  where the model got stuck, which truncation alone throws away.
 - **`fallback`** — any region left in a failure state is re-OCR'd by the fallback
   recognizer, **do-no-harm**: for `timeout`/`error` regions any usable read is
   taken; for partial regions (`repetition`/`chunked_partial`) the fallback text
@@ -411,12 +430,17 @@ generation still stops at the budget, but a call that hangs *inside* a single
 forward pass is reported as a timeout only once it returns. Run batches on the
 main thread if you need hangs bounded rather than just detected.
 
-The loop detector slides windows across the whole region text and counts
-occurrences; on a hit the text is cut just after the second occurrence of the
-repeated phrase and the region is marked `status="repetition"`. Defaults match
-the production pipeline (`2025-03-07-col-fix`); lower `repetition_min_reps` to
-catch loops sooner, raise `repetition_min_len` if legitimately repeated short
-phrases are being clipped.
+The loop detector looks for a read that *ends* in a loop: a unit of up to 200
+characters repeated at least 6 times (and over at least 120 characters) through
+to the end. On a hit the text is cut after two units of the loop, the region is
+marked `status="repetition"`, and the untruncated read is kept in
+`region.text_primary`. Phrases repeated earlier in a read are left alone: tax-sale
+lists ("Square 765, lot 13 … lot 14 …"), timetables and legal notices repeat
+for real, and the older any-phrase-five-times rule clipped them (issue #35).
+When the endpoint reports that generation stopped at `max_tokens`
+(`openai_compat`, and `glm-ocr` in API mode), a read where any
+`repetition_min_len`-character phrase occurs `repetition_min_reps` times also
+counts as a loop.
 
 Requires: `pip install "newspaper-ocr[glm-ocr]"`
 

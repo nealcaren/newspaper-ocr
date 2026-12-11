@@ -70,20 +70,70 @@ def _toks(s: str) -> set[str]:
     return set(re.findall(r"[a-z]{4,}", (s or "").lower()))
 
 
-def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
-    """Remove regions that re-read text another region already has.
+def _trigrams(text: str) -> set[tuple[str, ...]]:
+    w = re.findall(r"[a-z]{2,}", text.lower())
+    return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
-    Runs only :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
+
+def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
+                        min_shared: float = 0.6) -> list[Region]:
+    """Drop lines the smaller of two overlapping boxes shares with the larger.
+
+    For each pair of boxes overlapping by more than *min_overlap* of the
+    smaller one, a line of the smaller box goes when at least *min_shared* of
+    its word 3-grams occur in the larger box's text.  Typically a column box
+    and a paragraph box inside it were both read, or two boxes overlap
+    partway.  Lines under three words are kept, and so is a line whose
+    3-grams only partly match: single words would make any line look
+    duplicated.  A region left with no text is removed; the original read of
+    a trimmed region is kept in ``text_primary``.
+
+    On 189 American Stories front pages (DocLayout-YOLO + GLM-OCR), this took
+    the share of 8-word passages printed twice on a page from 3.0% to 0.7%
+    (issue #35).  Mutates and returns *regions*.
+    """
+    grams = [_trigrams(r.text or "") for r in regions]
+    trimmed = set()
+    for i, small in enumerate(regions):
+        a = _area(small.bbox)
+        if not small.text or not a:
+            continue
+        larger = [j for j, big in enumerate(regions)
+                  if j != i and grams[j]
+                  and (_area(big.bbox), -j) > (a, -i)
+                  and _inter(small.bbox, big.bbox) > min_overlap * a]
+        if not larger:
+            continue
+        lines = small.text.split("\n")
+        keep = []
+        for line in lines:
+            g = _trigrams(line)
+            if g and any(len(g & grams[j]) >= min_shared * len(g) for j in larger):
+                continue
+            keep.append(line)
+        if len(keep) < len(lines):
+            small.text_primary = small.text_primary or small.text
+            small.text = "\n".join(keep).strip()
+            trimmed.add(i)
+    return [r for i, r in enumerate(regions) if r.text or i not in trimmed]
+
+
+def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
+    """Remove text another region already has.
+
+    First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
     goes when its box nearly matches another's (IoU >= 0.6; any words unique to
     it are folded into the kept read) or when it sits inside another region
     and its text is a substring of that region's.  MinerU2.5 occasionally emits
     a page's layout as overlapping boxes over the same text — which pages tip
     into it depends on the GPU — and every overlapping box is then read; this
     is what keeps those pages from coming out with paragraphs printed twice.
+    Then :func:`drop_repeated_lines` catches what those rules miss: partial
+    overlaps, and reads that differ by a character.
     Returns a new layout; *layout* is untouched.
     """
     regions = [dataclasses.replace(r) for r in layout.regions]
-    kept = RegionRepair()._dedup(regions)
+    kept = drop_repeated_lines(RegionRepair()._dedup(regions))
     return dataclasses.replace(layout, regions=kept)
 
 
