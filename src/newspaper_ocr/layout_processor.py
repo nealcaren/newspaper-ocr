@@ -140,6 +140,87 @@ def _overlapping_cols(
     ]
 
 
+def _column_bounds(
+    c: int,
+    col_centers: list[tuple[float, float, float]],
+    col_spans: list[list[tuple[int, int]]],
+    boxes: np.ndarray,
+    median_w: float,
+    img_h: int,
+    slack: float,
+) -> tuple[int, int]:
+    """Expected vertical extent of column *c*: its own boxes, stretched to
+    where the neighbouring columns' boxes start and end within the same
+    section.
+
+    The section is bounded by the nearest wide boxes (multi-column heads,
+    figures) across the column above its first box and below its last, so a
+    neighbour running on past a banner doesn't stretch the column under it.
+    *col_spans* holds each column's (y1, y2) boxes, sorted.
+    """
+    _, cl, cr = col_centers[c]
+    col_w = cr - cl
+    top = col_spans[c][0][0]
+    bot = max(y2 for _, y2 in col_spans[c])
+    ceiling, floor = 0, img_h
+    for x1, y1, x2, y2 in boxes:
+        if x2 - x1 <= median_w * 1.3 or min(x2, cr) - max(x1, cl) <= col_w * 0.3:
+            continue
+        if y2 <= top + slack:
+            ceiling = max(ceiling, y2)
+        elif y1 >= bot - slack:
+            floor = min(floor, y1)
+    for n in (c - 1, c + 1):
+        if 0 <= n < len(col_spans):
+            inside = [(y1, y2) for y1, y2 in col_spans[n]
+                      if y1 >= ceiling and y2 <= floor]
+            if inside:
+                top = min(top, min(y1 for y1, _ in inside))
+                bot = max(bot, max(y2 for _, y2 in inside))
+    return top, min(bot, img_h)
+
+
+def _otsu(values: np.ndarray) -> int:
+    """Otsu threshold of 8-bit gray levels: the split maximising the
+    between-class variance."""
+    p = np.bincount(values, minlength=256).astype(float)
+    p /= p.sum()
+    omega = np.cumsum(p)
+    mu = np.cumsum(p * np.arange(256))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (mu[-1] * omega - mu) ** 2 / (omega * (1 - omega))
+    return int(np.argmax(np.nan_to_num(between)))
+
+
+def _ink_share(crop: np.ndarray, free: np.ndarray, min_contrast: float = 40,
+               border: float = 0.03, rule: float = 0.7) -> float:
+    """Share of dark pixels in a gray *crop*, by an Otsu threshold of the crop.
+
+    Only *free* pixels (those no region covers) count, and a thin border is
+    ignored, where a column rule or a neighbouring box's descenders can sit.
+    Otsu splits even blank paper in two, so when the two classes' mean gray
+    levels are less than *min_contrast* apart there is no ink: 0.
+    """
+    h, w = crop.shape
+    b = max(2, int(border * min(h, w)))
+    crop, free = crop[b:h - b, b:w - b], free[b:h - b, b:w - b].copy()
+    if not free.any():
+        return 0.0
+    # Rules and scanner borders run solid across the crop; text doesn't.
+    # Drop those rows and columns, then threshold what's left.
+    ink = (crop <= _otsu(crop[free])) & free
+    free[ink.sum(1) > rule * np.maximum(free.sum(1), 1)] = False
+    free[:, ink.sum(0) > rule * np.maximum(free.sum(0), 1)] = False
+    values = crop[free]
+    if values.size == 0:
+        return 0.0
+    dark = values <= _otsu(values)
+    if dark.all() or not dark.any() or \
+            values[~dark].mean() - values[dark].mean() < min_contrast:
+        return 0.0
+    return float(dark.mean())
+
+
 def _x_overlaps(a: Region, b: Region, frac: float = 0.2) -> bool:
     """Whether a and b share more than *frac* of the narrower one's width."""
     overlap = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
@@ -670,15 +751,24 @@ class LayoutProcessor:
         img_w: int,
         img_h: int,
         page_image: Image.Image | None = None,
-        min_gap_height: int = 80,
+        min_gap_frac: float = 0.1,
         max_covered: float = 0.5,
+        min_ink: float = 0.08,
     ) -> list[Region]:
         """Find large vertical gaps within detected columns and add synthetic
         text regions so the reading-order and merge stages don't skip them.
 
+        Each column is scanned over its expected extent (see
+        :func:`_column_bounds`): from where its neighbours in the same section
+        start to where they end, so a missed first or last block is a gap too.
+        A gap must be at least *min_gap_frac* of the median column width tall
+        (the page's scale; a wide ad column has lines no taller than the rest).
+
         Each synthetic region carries its crop of *page_image*, so the
         recognizer reads the page there rather than a blank placeholder. A gap
-        already more than *max_covered* covered by other regions is skipped.
+        already more than *max_covered* covered by other regions is skipped, and
+        so is one whose uncovered part has less than *min_ink* dark pixels
+        (blank space under a short column, a rule between stories).
         """
         if len(regions) < 3:
             return regions
@@ -689,55 +779,56 @@ class LayoutProcessor:
             return regions
 
         new_regions = list(regions)
+        gray = None if page_image is None else np.asarray(page_image.convert("L"))
 
         def add_gap(x0, y0, x1, y1) -> None:
+            x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+            area = (x1 - x0) * (y1 - y0)
+            if area <= 0:
+                return
             # Wide boxes (figures, multi-column heads) are left out of the
             # column scan, so a "gap" can sit under one; don't re-read it.
-            area = (x1 - x0) * (y1 - y0)
-            mask = np.zeros((int(y1 - y0), int(x1 - x0)), dtype=bool)
+            mask = np.zeros((y1 - y0, x1 - x0), dtype=bool)
             for bx1, by1, bx2, by2 in boxes:
                 ix0, iy0 = max(bx1, x0), max(by1, y0)
                 ix1, iy1 = min(bx2, x1), min(by2, y1)
                 if ix1 > ix0 and iy1 > iy0:
-                    mask[int(iy0 - y0):int(iy1 - y0), int(ix0 - x0):int(ix1 - x0)] = True
-            if area <= 0 or mask.sum() > max_covered * area:
+                    mask[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0] = True
+            if mask.sum() > max_covered * area:
                 return
-            bbox = BBox(int(x0), int(y0), int(x1), int(y1))
+            if gray is not None and _ink_share(gray[y0:y1, x0:x1], ~mask) < min_ink:
+                return
+            bbox = BBox(x0, y0, x1, y1)
             crop = page_image.crop(bbox.to_tuple()) if page_image is not None else None
             new_regions.append(Region(bbox=bbox, image=crop, label="text", confidence=0.0))
 
+        col_spans = []
         for center, cl, cr in col_centers:
             col_w = cr - cl
-            col_boxes: list[tuple[int, int, int, int]] = []
-            for r in regions:
-                x1, y1, x2, y2 = _bbox_tuple(r)
-                bw = x2 - x1
-                if bw <= median_w * 1.3:
+            col_boxes: list[tuple[int, int]] = []
+            for x1, y1, x2, y2 in boxes:
+                if x2 - x1 <= median_w * 1.3:
                     overlap = min(x2, cr) - max(x1, cl)
                     if col_w > 0 and overlap > col_w * 0.3:
-                        col_boxes.append((y1, y2, x1, x2))
+                        col_boxes.append((y1, y2))
+            col_spans.append(sorted(col_boxes))
+
+        col_width = float(np.median([cr - cl for _, cl, cr in col_centers]))
+        for c, (center, cl, cr) in enumerate(col_centers):
+            col_boxes = col_spans[c]
             if not col_boxes:
                 continue
-            col_boxes.sort()
+            min_gap = min_gap_frac * col_width
+            top, bot = _column_bounds(c, col_centers, col_spans, boxes, median_w,
+                                      img_h, min_gap)
 
-            col_top = min(y1 for y1, y2, _, _ in col_boxes)
-            col_bot = max(y2 for _, y2, _, _ in col_boxes)
-            col_detected = sum(y2 - y1 for y1, y2, _, _ in col_boxes)
-            col_span = col_bot - col_top
-            col_coverage = col_detected / col_span if col_span > 0 else 1.0
-            if col_coverage > 0.85:
-                continue
-
-            prev_bot = col_top
-            for y1, y2, _, _ in col_boxes:
-                gap = y1 - prev_bot
-                if gap >= min_gap_height:
+            prev_bot = top
+            for y1, y2 in col_boxes:
+                if y1 - prev_bot >= min_gap:
                     add_gap(cl, prev_bot, cr, y1)
                 prev_bot = max(prev_bot, y2)
-
-            content_bot = min(img_h - 20, col_bot + (col_bot - col_top) * 0.15)
-            if content_bot - prev_bot >= min_gap_height:
-                add_gap(cl, prev_bot, cr, content_bot)
+            if bot - prev_bot >= min_gap:
+                add_gap(cl, prev_bot, cr, bot)
 
         return new_regions
 
