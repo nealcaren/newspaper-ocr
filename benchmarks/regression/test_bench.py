@@ -1,0 +1,112 @@
+"""Tests for bench.py's read cache and span measures.
+
+    PYTHONPATH=src python -m pytest benchmarks/regression/test_bench.py
+"""
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).parent))
+import bench  # noqa: E402
+from newspaper_ocr.models import BBox, Region  # noqa: E402
+from newspaper_ocr.recognizers.base import RegionRecognizer  # noqa: E402
+
+
+def _region(shade):
+    return Region(bbox=BBox(0, 0, 10, 10), image=Image.new("RGB", (10, 10), (shade,) * 3),
+                  label="text")
+
+
+class Plain(RegionRecognizer):
+    def __init__(self, prompt="read", status="ok"):
+        self.prompt, self.status, self.calls = prompt, status, 0
+
+    def recognize(self, region):
+        self.calls += 1
+        region.text, region.status = f"{self.prompt}-{region.image.getpixel((0, 0))[0]}", self.status
+        return region
+
+
+class BatchCallsRecognize(Plain):
+    """Like OpenAiCompatRecognizer: the batch reads each region via recognize()."""
+
+    def recognize_regions(self, page_image, regions):
+        with ThreadPoolExecutor(4) as pool:
+            return list(pool.map(self.recognize, regions))
+
+
+class RecognizeCallsBatch(Plain):
+    """Like MineruRecognizer: recognize() goes through the batch."""
+
+    def recognize_regions(self, page_image, regions):
+        for r in regions:
+            Plain.recognize(self, r)
+        return regions
+
+    def recognize(self, region):
+        return self.recognize_regions(None, [region])[0]
+
+
+def test_second_read_is_a_hit(tmp_path):
+    rec = Plain()
+    stats = bench.install_cache(rec, tmp_path / "c.sqlite", "cfg")
+    assert rec.recognize(_region(1)).text == "read-1"
+    assert rec.recognize(_region(1)).text == "read-1"
+    assert rec.calls == 1 and (stats["hit"], stats["miss"]) == (1, 1)
+
+
+def test_settings_change_misses(tmp_path):
+    bench.install_cache(a := Plain(prompt="read"), tmp_path / "c.sqlite", "cfg")
+    a.recognize(_region(1))
+    bench.install_cache(b := Plain(prompt="other"), tmp_path / "c.sqlite", "cfg")
+    assert b.recognize(_region(1)).text == "other-1" and b.calls == 1
+
+
+def test_failures_are_not_cached(tmp_path):
+    bench.install_cache(a := Plain(status="timeout"), tmp_path / "c.sqlite", "cfg")
+    a.recognize(_region(1))
+    a.recognize(_region(1))
+    assert a.calls == 2
+
+
+def test_batch_that_calls_recognize_counts_once(tmp_path):
+    rec = BatchCallsRecognize()
+    stats = bench.install_cache(rec, tmp_path / "c.sqlite", "cfg")
+    rec.recognize_regions(None, [_region(i) for i in range(6)])
+    assert rec.calls == 6 and (stats["hit"], stats["miss"]) == (0, 6)
+    rec.recognize_regions(None, [_region(i) for i in range(6)])
+    assert rec.calls == 6 and stats["hit"] == 6
+
+
+def test_recognize_that_calls_batch_counts_once(tmp_path):
+    rec = RecognizeCallsBatch()
+    stats = bench.install_cache(rec, tmp_path / "c.sqlite", "cfg")
+    rec.recognize(_region(3))
+    assert rec.calls == 1 and (stats["hit"], stats["miss"]) == (0, 1)
+    assert rec.recognize(_region(3)).text == "read-3" and stats["hit"] == 1
+
+
+def test_repeated_passage_read_once_is_a_miss():
+    passage = "the council met on tuesday evening to debate the road".split()
+    gold = passage + ["and"] + passage
+    hyp = passage
+    assert bench._uncovered_runs(gold, Counter(bench._ngrams(hyp, 2))) >= len(passage) - 1
+
+
+def test_misread_words_are_not_a_miss():
+    gold = "the council met on tuesday evening to debate the new road".split()
+    hyp = "the c0uncil met on tuesday evenlng to debate the new road".split()
+    assert bench._uncovered_runs(gold, Counter(bench._ngrams(hyp, 2))) == 0
+
+
+def test_server_address_is_not_in_the_key(tmp_path):
+    a, b = Plain(), Plain()
+    a.base_url, b.base_url = "http://127.0.0.1:21001/v1", "http://127.0.0.1:34567/v1"
+    bench.install_cache(a, tmp_path / "c.sqlite", "cfg")
+    a.recognize(_region(1))
+    bench.install_cache(b, tmp_path / "c.sqlite", "cfg")
+    b.recognize(_region(1))
+    assert b.calls == 0
