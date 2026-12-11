@@ -110,3 +110,35 @@ def test_server_address_is_not_in_the_key(tmp_path):
     bench.install_cache(b, tmp_path / "c.sqlite", "cfg")
     b.recognize(_region(1))
     assert b.calls == 0
+
+
+def test_mineru_layout_is_cached(tmp_path):
+    """A MinerU layout is detected once and rebuilt from the cache, with crops
+    re-cut from the page; the hole-fill wrapper's own detector isn't cached."""
+    from types import SimpleNamespace
+    from newspaper_ocr.detectors.mineru import MineruDetector
+    from newspaper_ocr.models import PageLayout
+
+    calls = []
+    det = object.__new__(MineruDetector)
+    det.backend, det.device, det.split_retry, det.last_tiles = "vllm", "cuda", True, 1
+
+    def detect(image):
+        calls.append(1)
+        r = Region(bbox=BBox(2, 2, 8, 8), image=image.crop((2, 2, 8, 8)), label="text",
+                   confidence=0.9)
+        return PageLayout(image=image, regions=[r], width=10, height=10, ordered=True)
+
+    det.detect = detect
+    union = SimpleNamespace(primary=det)
+    page = Image.new("RGB", (10, 10), (7, 7, 7))
+    stats = bench.install_layout_cache(union, tmp_path / "c.sqlite", "mineru-dl")
+    first = det.detect(page)
+    again = det.detect(page)
+    assert calls == [1] and (stats["hit"], stats["miss"]) == (1, 1)
+    assert again.ordered and again.regions[0].label == "text"
+    assert again.regions[0].image.tobytes() == first.regions[0].image.tobytes()
+
+
+def test_layout_cache_ignores_other_detectors(tmp_path):
+    assert bench.install_layout_cache(object(), tmp_path / "c.sqlite", "x") is None

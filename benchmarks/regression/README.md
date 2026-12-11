@@ -52,6 +52,13 @@ layout detection, which also varies run to run; a MinerU branch run reuses only
 the reads of crops whose boxes came out the same (about half on a layout-only
 change).
 
+MinerU's *layout* isn't deterministic either: on two pages (mss3413201417-29,
+mss3413201776-3) each run lands in one of two layouts, 0.9662 overall with 2,162
+regions or 0.9708 with 2,134, which a change was twice wrongly credited with.
+`bench.py` therefore caches MinerU's own layouts too (keyed by page and the MinerU
+detector code); the DocLayout hole fill around it isn't cached, so changes there
+still show.
+
 The read cache takes the read noise out of layout-only comparisons: a branch reuses
 `main`'s reads for every crop it didn't change, so the delta reflects the change,
 not the sampler. When a PR changes recognizer code, the cache key changes with it
