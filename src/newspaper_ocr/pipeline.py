@@ -167,9 +167,10 @@ class Pipeline:
         self.read_pictures = bool(read_pictures)
 
         # Residual second-pass recovery (mask detected boxes -> re-OCR leftover
-        # ink). "auto" (default) enables it for region-level recognizers, where
-        # it's validated and do-no-harm-gated; it stays off for line recognizers
-        # (e.g. Tesseract), and "auto" also skips pages whose detector supplied
+        # ink). "auto" (default) enables it for recognizers that read whole
+        # regions (region-level VLMs, and Tesseract in its default region mode),
+        # gated block by block on text-likeness; it stays off for recognizers
+        # reading detected lines, and "auto" also skips pages whose detector supplied
         # its own reading order (e.g. MinerU): its fine boxes leave little real
         # residue, and on NewsBench the pass only added duplicates there
         # (MinerU + DocLayout holes: 0.974 without, 0.966 with). True forces it
@@ -179,7 +180,11 @@ class Pipeline:
         self._residual_auto = residual_ocr == "auto"
         if residual_ocr:
             is_region = isinstance(self.recognizer, RegionRecognizer)
-            enable = is_region if residual_ocr == "auto" else True
+            # A line recognizer reading whole regions (Tesseract's default
+            # mode="region") reads residual blocks the same way (#42).
+            reads_regions = (getattr(self.recognizer, "mode", None) == "region"
+                             and hasattr(self.recognizer, "recognize_region"))
+            enable = (is_region or reads_regions) if residual_ocr == "auto" else True
             if enable:
                 if not (is_region or hasattr(self.recognizer, "recognize_region")):
                     raise ValueError(

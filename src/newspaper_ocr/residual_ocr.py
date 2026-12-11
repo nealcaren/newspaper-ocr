@@ -32,8 +32,11 @@ Algorithm (per pass)
    detector supplied native order (``PageLayout.ordered``), the pass-1 order is
    kept and the residual regions are inserted into it instead.
 
-Because covered ink is erased before step 3, recovered crops **cannot** duplicate
-already-captured text, so no lossy dedup is needed and precision is preserved.
+Covered ink is erased before step 3, and each block is cropped from a copy of the
+page with the covered boxes painted white, so recovered crops **cannot** duplicate
+already-captured text even when a block's rectangle spans read regions (a column
+whose uncovered ink runs top to bottom XY-cuts into one page-tall block). No lossy
+dedup is needed and precision is preserved.
 
 The pass repeats until no meaningful uncovered ink remains (a natural convergence
 criterion), bounded by ``max_passes``.
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
@@ -84,10 +88,17 @@ class ResidualOcr:
         fraction of the sub-region's cross length — makes gutter/gap detection
         robust to speckle instead of requiring exactly zero ink.
     ink_thresh:
-        Fixed 0-255 threshold for the ink mask, or ``None`` for Otsu (default).
+        Fixed 0-255 threshold for the ink mask, or ``None`` (default) for Otsu
+        computed on the pixels inside the detected boxes, with large ink
+        components connected to the image edge (a black scan surround) dropped.
+        A whole-page Otsu splits a black surround from paper instead of ink from
+        paper (#42).
     run_if_uncovered_ink:
-        Gate.  The pass runs only when at least this fraction of the page's ink
-        lies outside every current box; otherwise it returns the layout unchanged.
+        Optional page-level gate: the pass runs only when at least this
+        fraction of the printed ink lies outside every box.  Default 0: each
+        block is gated on its own by :meth:`_text_like` instead, which catches
+        a missed stanza (about 1% of a page's ink) and makes no recognizer
+        calls on a clean page.
     max_passes:
         Convergence cap on the mask -> recover -> re-mask loop.
     min_gain_ink:
@@ -126,7 +137,7 @@ class ResidualOcr:
         proj_frac_eps: float = 0.01,
         max_cut_depth: int = 16,
         ink_thresh: int | None = None,
-        run_if_uncovered_ink: float = 0.10,
+        run_if_uncovered_ink: float = 0.0,
         max_passes: int = 2,
         min_gain_ink: float = 0.02,
         label: str = "text",
@@ -165,7 +176,7 @@ class ResidualOcr:
         self.actions: list[tuple] = []      # (kind, ...) log of what was done
 
     # -- per-page scale ---------------------------------------------------------
-    def _resolve_scale(self, regions: list[Region]) -> None:
+    def _resolve_scale(self, regions: list[Region], page_w: int | None = None) -> None:
         """Set each un-pinned geometry knob from this page's column width.
 
         The column width is the single measured scale everything derives from
@@ -177,7 +188,18 @@ class ResidualOcr:
         import numpy as np
         from newspaper_ocr.layout_processor import _bbox_tuple, _find_columns
 
+        # Too few boxes to measure columns: the tuned 665 px, but no wider than
+        # the boxes there are (or, with none, a third of the page), so a small
+        # or low-resolution page isn't held to a broadsheet's scale.
         colW = float(self._COLW_FALLBACK)
+        widths = [r.bbox.x1 - r.bbox.x0 for r in regions if r.bbox.x1 > r.bbox.x0]
+        if widths:
+            # one odd narrow box mustn't shrink the scale below an eighth of
+            # the page
+            floor = page_w / 8 if page_w else 0.0
+            colW = min(colW, max(float(np.median(widths)), floor))
+        elif page_w:
+            colW = min(colW, page_w / 3)
         if len(regions) >= 3:
             boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=int)
             cols, median_w = _find_columns(boxes)
@@ -200,8 +222,8 @@ class ResidualOcr:
         self.actions = []
         base = list(layout.regions)
         regions = list(base)
-        self._resolve_scale(regions)
-        ink = self._ink_mask(layout.image)
+        self._resolve_scale(regions, layout.image.width)
+        ink = self._ink_mask(layout.image, regions)
         total_ink = int(ink.sum())
         if total_ink == 0:
             return self._rebuild(layout, regions)
@@ -214,12 +236,13 @@ class ResidualOcr:
                 self.actions.append(("skip", round(float(frac), 4)))
                 break
 
-            blocks = self._blocks(uncovered)
+            textish = self._remove_rules(uncovered)
+            blocks = [b for b in self._blocks(textish) if self._text_like(textish, b)]
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
-            recovered = self._recognize_blocks(layout.image, blocks)
+            recovered = self._recognize_blocks(layout.image, blocks, covered)
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
             if not recovered:
                 break
@@ -239,15 +262,117 @@ class ResidualOcr:
         return self._rebuild(layout, regions)
 
     # -- ink / coverage masks ---------------------------------------------------
-    def _ink_mask(self, page_img) -> np.ndarray:
-        """Boolean mask (H, W): True where the page has ink (dark pixels)."""
-        gray = cv2.cvtColor(np.asarray(page_img), cv2.COLOR_RGB2GRAY)
-        if self.ink_thresh is None:
-            _, binv = cv2.threshold(gray, 0, 255,
-                                    cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-        else:
-            _, binv = cv2.threshold(gray, self.ink_thresh, 255, cv2.THRESH_BINARY_INV)
-        return binv.astype(bool)
+    def _ink_mask(self, page_img, regions: list[Region] | None = None) -> np.ndarray:
+        """Boolean mask (H, W): True where the printed page has ink.
+
+        With a fixed ``ink_thresh``, every pixel at or below it counts.
+        Otherwise the threshold is Otsu over the pixels inside the regions,
+        which separates ink from paper even when a black scan surround would
+        dominate a whole-page threshold; if the regions hold too little or too
+        much ink for that to be meaningful (blank boxes, a box full of a dark
+        picture), the whole-page Otsu is used instead.  Large ink components
+        connected to the image edge (the surround itself) are then dropped;
+        glyphs that merely touch the edge of a tightly cropped scan are kept.
+        """
+        gray = cv2.cvtColor(np.asarray(page_img.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        h, w = gray.shape
+        if self.ink_thresh is not None:
+            return gray <= self.ink_thresh
+        t_page, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        t = t_page
+        boxes = [r.bbox for r in regions or []
+                 if r.bbox.x1 > r.bbox.x0 and r.bbox.y1 > r.bbox.y0]
+        if boxes:
+            inside = np.zeros((h, w), dtype=bool)
+            for b in boxes:
+                inside[max(0, b.y0):min(h, b.y1), max(0, b.x0):min(w, b.x1)] = True
+            vals = gray[inside]
+            if vals.size:
+                t_box, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255,
+                                         cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+                if 0.005 <= (vals <= t_box).mean() <= 0.5:
+                    t = t_box
+        ink = gray <= t
+        return ink & ~self._edge_surround(ink)
+
+    def _edge_surround(self, ink: np.ndarray, scale: int = 4) -> np.ndarray:
+        """Ink connected to the image edge in components at least half a column
+        long: a black scan surround or border, not type.
+
+        The long edge components are found on a mask downsampled *scale* times
+        (to keep the label array small on large scans); the pixels to drop are
+        then flood-filled at full resolution from their edge pixels, so type
+        separated from a border by a pixel or two isn't swept up with it.
+        """
+        h, w = ink.shape
+        small = cv2.resize(ink.astype(np.uint8), (max(1, w // scale), max(1, h // scale)),
+                           interpolation=cv2.INTER_AREA) > 0
+        _, lab, st, _ = cv2.connectedComponentsWithStats(small.astype(np.uint8), connectivity=8)
+        edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+        edge = edge[edge > 0]
+        span = np.maximum(st[edge, cv2.CC_STAT_WIDTH], st[edge, cv2.CC_STAT_HEIGHT]) * scale
+        big = edge[span >= 0.5 * self.colW]
+        if not len(big):
+            return np.zeros_like(ink)
+        near = cv2.resize(np.isin(lab, big).astype(np.uint8), (w, h),
+                          interpolation=cv2.INTER_NEAREST).astype(bool)
+        fill = ink.astype(np.uint8)
+        mask = np.zeros((h + 2, w + 2), np.uint8)
+        border = ([(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)]
+                  + [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)])
+        for x, y in border:
+            if fill[y, x] == 1 and near[y, x]:
+                cv2.floodFill(fill, mask, (x, y), 2, flags=8)
+        return fill == 2
+
+    def _remove_rules(self, uncovered: np.ndarray) -> np.ndarray:
+        """Drop horizontal and vertical rules (lines at least 0.35 colW long)."""
+        n = max(15, int(0.35 * self.colW))
+        u8 = uncovered.astype(np.uint8)
+        hz = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (n, 1)))
+        vt = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, n)))
+        rules = cv2.dilate((hz | vt), np.ones((3, 3), np.uint8)).astype(bool)
+        return uncovered & ~rules
+
+    #: Text-likeness gate for a residual block (see :meth:`_text_like`), as
+    #: fractions of the column width colW where they are sizes.
+    GATE_MIN_W = 0.35          # narrower strips are clipped line ends
+    GATE_MIN_H = 0.03
+    GATE_DENSITY = (0.02, 0.5)
+    GATE_GLYPH_INK = 0.5       # share of the block's ink in glyph-sized components
+    GATE_MIN_GLYPHS = 15
+    GLYPH_H = (0.012, 0.09)    # glyph component height range
+    GLYPH_MAX_W = 0.15
+    GLYPH_MIN_AREA = 12        # px
+
+    def _text_like(self, mask: np.ndarray, b: BBox) -> bool:
+        """Whether a residual block looks like type rather than a rule, a
+        border sliver, an ornament or speckle.
+
+        Most of its ink must be in glyph-sized connected components, there must
+        be enough of them, and the block must be at least a third of a column
+        wide (narrower strips are line starts or ends a slightly tight box left
+        outside).  On the NewsBench pages this passed every block of missed
+        text, including a stanza at about 1% of the page's ink, and no junk.
+        """
+        cw = self.colW
+        sub = mask[b.y0:b.y1, b.x0:b.x1]
+        h, w = sub.shape
+        if w < self.GATE_MIN_W * cw or h < self.GATE_MIN_H * cw or not sub.any():
+            return False
+        n_ink = int(sub.sum())
+        lo, hi = self.GATE_DENSITY
+        if not lo <= n_ink / (h * w) <= hi:
+            return False
+        _, _, st, _ = cv2.connectedComponentsWithStats(sub.astype(np.uint8), connectivity=8)
+        st = st[1:]
+        ch = st[:, cv2.CC_STAT_HEIGHT] / cw
+        cwid = st[:, cv2.CC_STAT_WIDTH] / cw
+        area = st[:, cv2.CC_STAT_AREA]
+        glyph = ((ch >= self.GLYPH_H[0]) & (ch <= self.GLYPH_H[1])
+                 & (cwid <= self.GLYPH_MAX_W) & (area >= self.GLYPH_MIN_AREA))
+        return (glyph.sum() >= self.GATE_MIN_GLYPHS
+                and area[glyph].sum() >= self.GATE_GLYPH_INK * n_ink)
 
     def _covered_mask(self, shape: tuple[int, int],
                       regions: list[Region]) -> np.ndarray:
@@ -385,8 +510,14 @@ class ResidualOcr:
             return None
         return BBox(bx0, by0, bx1, by1)
 
-    def _recognize_blocks(self, page_img, blocks: list[BBox]) -> list[Region]:
+    def _recognize_blocks(self, page_img, blocks: list[BBox],
+                          covered: np.ndarray | None = None) -> list[Region]:
         """Re-OCR each residual block; keep only the ones that yield text.
+
+        When *covered* is given, crops come from a copy of the page with the
+        covered area painted white, so the recognizer sees only the ink no box
+        read.  Without it, a block whose rectangle spans already-read regions
+        (common: a page-tall column strip) would be read again whole.
 
         A residual block is a whole region (a column strip), so it is OCR'd with
         ``recognize_region`` when the recognizer offers it (line recognizers such
@@ -394,6 +525,10 @@ class ResidualOcr:
         GLM-OCR).  This lets the pass improve line- and region-level engines alike.
         """
         region_ocr = getattr(self.recognizer, "recognize_region", None)
+        if covered is not None:
+            arr = np.array(page_img.convert("RGB"))
+            arr[covered] = 255
+            page_img = Image.fromarray(arr)
         out: list[Region] = []
         for b in blocks:
             crop = page_img.crop(b.to_tuple())
