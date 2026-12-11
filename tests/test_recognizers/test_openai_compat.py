@@ -275,3 +275,80 @@ class TestRecognize:
         reg = r.recognize(_region())
         assert reg.text == "recovered"
         assert reg.status == "ok"
+
+
+class _FinishResp(_FakeResp):
+    def __init__(self, content, finish_reason):
+        super().__init__(content)
+        self.finish_reason = finish_reason
+
+    def json(self):
+        body = super().json()
+        body["choices"][0]["finish_reason"] = self.finish_reason
+        return body
+
+
+class TestLoops:
+    TAX_LIST = "\n".join(
+        f"Square 765, lot {i}, Rose M. Taylor, ${i}.00" for i in range(13, 40)
+    )
+
+    def _rec(self, content, finish_reason="stop"):
+        r = OpenAiCompatRecognizer(api_key="k", max_retries=0)
+
+        class Client:
+            def post(self, url, headers, json):
+                return _FinishResp(content, finish_reason)
+
+        r._client = Client()
+        return r
+
+    def test_repeated_content_kept_whole(self):
+        out = self._rec(self.TAX_LIST).recognize(_region())
+        assert out.status == "ok"
+        assert out.text == self.TAX_LIST
+
+    def test_token_limit_with_repeats_is_a_loop(self):
+        out = self._rec(self.TAX_LIST, "length").recognize(_region())
+        assert out.status == "repetition"
+        assert out.text_primary == self.TAX_LIST
+        assert len(out.text) < len(self.TAX_LIST)
+
+    def test_tail_loop_keeps_raw_read(self):
+        raw = "Real text. " + "loop loop loop! " * 40
+        out = self._rec(raw).recognize(_region())
+        assert out.status == "repetition"
+        assert out.text_primary == raw.strip()
+
+
+class TestConcurrency:
+    def test_rejects_zero(self):
+        with pytest.raises(ValueError):
+            OpenAiCompatRecognizer(api_key="k", concurrency=0)
+
+    def test_regions_read_concurrently_in_order(self):
+        import threading
+        import time
+
+        r = OpenAiCompatRecognizer(api_key="k", concurrency=4)
+        active = {"now": 0, "peak": 0}
+        lock = threading.Lock()
+
+        class SlowClient:
+            def post(self, url, headers, json):
+                with lock:
+                    active["now"] += 1
+                    active["peak"] = max(active["peak"], active["now"])
+                time.sleep(0.05)
+                with lock:
+                    active["now"] -= 1
+                return _FakeResp("ok", usage={"prompt_tokens": 1, "completion_tokens": 1,
+                                             "total_tokens": 2})
+
+        r._client = SlowClient()
+        regions = [_region() for _ in range(8)]
+        out = r.recognize_regions(None, regions)
+        assert out == regions
+        assert all(o.status == "ok" for o in out)
+        assert active["peak"] > 1
+        assert r.usage_totals["requests"] == 8

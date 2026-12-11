@@ -185,3 +185,29 @@ class TestAnalyzeIntegration:
         assert r.status == "ok"
         assert r.text == "fallback recovered"
         assert r.engine == "_Fixed"
+
+    def test_looping_tall_region_is_reread_in_bands(self):
+        """A tall region that looped is re-read in bands, so the text after the
+        loop point isn't lost; the raw read stays in text_primary (#35)."""
+
+        class LoopsWhenTall(_HeightSensitive):
+            def recognize(self, region):
+                h = region.image.size[1]
+                self.seen_heights.append(h)
+                if h > self.tall_px:
+                    region.text_primary = "start loop loop loop loop"
+                    region.text, region.status = "start loop loop", "repetition"
+                else:
+                    region.text, region.status = f"band{h}", "ok"
+                return region
+
+        pipe = _pipe(LoopsWhenTall(tall_px=500), chunk_tall_regions=True,
+                     layout_processing=False, residual_ocr=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 1200)),
+                            regions=[_region(1200, status="ok", text="")],
+                            width=300, height=1200)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        r = pipe.analyze(Image.new("RGB", (300, 1200))).regions[0]
+        assert r.status == "ok"
+        assert "band" in r.text and "loop" not in r.text
+        assert r.text_primary == "start loop loop loop loop"

@@ -96,10 +96,11 @@ class MineruRecognizer(RegionRecognizer):
                 r.text, r.status = "", "error"
                 continue
             text = (str(res) if res is not None else "").strip()
-            if repetition.has_repetition(
+            if repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps
             ):
-                r.text = repetition.truncate_repetition(text, self.repetition_min_len)
+                r.text_primary = text  # the untruncated read, for auditing
+                r.text = repetition.truncate_runaway(text, self.repetition_min_len)
                 r.status = "repetition"
             else:
                 r.text, r.status = text, "ok"

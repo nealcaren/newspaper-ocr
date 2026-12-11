@@ -84,7 +84,7 @@ class CallableRegionRecognizer(RegionRecognizer):
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not repetition.has_repetition(
+            if not repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps
             ):
                 region.text = text
@@ -92,7 +92,8 @@ class CallableRegionRecognizer(RegionRecognizer):
                 return region
             if attempt < self.max_retries:
                 continue
-            region.text = repetition.truncate_repetition(
+            region.text_primary = text  # the untruncated read, for auditing
+            region.text = repetition.truncate_runaway(
                 text, self.repetition_min_len
             )
             region.status = "repetition"

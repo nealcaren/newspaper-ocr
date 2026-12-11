@@ -29,6 +29,8 @@ from __future__ import annotations
 import base64
 import io
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
@@ -88,7 +90,15 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         Additional HTTP headers merged into every request — handy for
         OpenRouter's optional ``HTTP-Referer`` / ``X-Title`` attribution.
     repetition_min_len / repetition_min_reps:
-        Loop-detector thresholds, shared with the other VLM backends.
+        Loop-detector thresholds, shared with the other VLM backends. A read
+        that stopped at ``max_tokens`` with a repeated phrase also counts as a
+        loop.
+    concurrency:
+        How many of a page's regions to send at once. The pipeline reads a
+        page through :meth:`recognize_regions`, which keeps that many requests
+        in flight, e.g. against one ``vllm serve`` (issue #35: 4
+        client workers sending regions concurrently took GLM-OCR from 10.7 to
+        4.2 s/page on an L40S).
 
     Attributes
     ----------
@@ -115,6 +125,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         extra_body: dict | None = None,
         repetition_min_len: int = repetition.MIN_LEN,
         repetition_min_reps: int = repetition.MIN_REPS,
+        concurrency: int = 1,
     ):
         try:
             import httpx
@@ -148,6 +159,13 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         self.extra_body = dict(extra_body or {})
         self.repetition_min_len = repetition_min_len
         self.repetition_min_reps = repetition_min_reps
+        if concurrency < 1:
+            raise ValueError(f"concurrency must be at least 1; got {concurrency}")
+        self.concurrency = concurrency
+        # Per-thread finish flag from the last response, and a lock for the
+        # usage totals, so concurrent requests don't trample each other.
+        self._local = threading.local()
+        self._usage_lock = threading.Lock()
 
         #: The ``usage`` block from the most recent response (or ``None``).
         self.last_usage: dict | None = None
@@ -226,9 +244,11 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         resp.raise_for_status()
         data = resp.json()
         self._record_usage(data.get("usage"))
+        choice = data["choices"][0]
+        self._local.hit_limit = choice.get("finish_reason") == "length"
         # Some providers/models return content: null (empty completion) with a
         # 200; treat that as empty text rather than crashing on .strip().
-        content = data["choices"][0]["message"].get("content")
+        content = choice["message"].get("content")
         return (content or "").strip()
 
     def _record_usage(self, usage: dict | None) -> None:
@@ -241,6 +261,10 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         """
         if not usage:
             return
+        with self._usage_lock:
+            self._add_usage(usage)
+
+    def _add_usage(self, usage: dict) -> None:
         self.last_usage = usage
         self.usage_totals["requests"] += 1
         self.usage_totals["prompt_tokens"] += usage.get("prompt_tokens", 0) or 0
@@ -269,8 +293,16 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         rate_out = totals["completion_tokens"] / 1_000_000 * output_per_mtok
         return rate_in + rate_cached + rate_out
 
+    def recognize_regions(self, page_image, regions: list[Region]) -> list[Region]:
+        """Read a page's regions, ``concurrency`` requests at a time."""
+        if self.concurrency == 1 or len(regions) < 2:
+            return [self.recognize(r) for r in regions]
+        with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
+            return list(pool.map(self.recognize, regions))
+
     def recognize(self, region: Region) -> Region:
         for attempt in range(self.max_retries + 1):
+            self._local.hit_limit = False
             try:
                 text = self._recognize_api(region.image)
             except Exception as exc:
@@ -281,15 +313,17 @@ class OpenAiCompatRecognizer(RegionRecognizer):
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not repetition.has_repetition(
-                text, self.repetition_min_len, self.repetition_min_reps
+            if not repetition.is_runaway(
+                text, self.repetition_min_len, self.repetition_min_reps,
+                hit_limit=self._local.hit_limit,
             ):
                 region.text = text
                 region.status = "ok"
                 return region
             if attempt < self.max_retries:
                 continue
-            region.text = repetition.truncate_repetition(
+            region.text_primary = text  # the untruncated read, for auditing
+            region.text = repetition.truncate_runaway(
                 text, self.repetition_min_len
             )
             region.status = "repetition"
