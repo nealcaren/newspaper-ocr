@@ -73,4 +73,4 @@ python -c "import newspaper_ocr, vllm; print(newspaper_ocr.__file__, 'vllm', vll
 BENCH=${BENCH:-$REPO/benchmarks/regression/bench.py}
 python "$BENCH" run "$CONFIG" --label "$LABEL" \
   --newsbench "$NEWSBENCH" --cache "$CACHE" --out "$OUT" ${NO_CACHE:+--no-cache} \
-  ${FORCE:+--force} "${EXTRA[@]}"
+  ${FORCE:+--force} ${PIPELINE_KW:+--pipeline-kw "$PIPELINE_KW"} "${EXTRA[@]}"
