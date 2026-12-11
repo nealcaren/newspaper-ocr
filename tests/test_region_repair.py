@@ -281,3 +281,23 @@ def test_text_less_regions_are_kept():
     out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
                                _r(0, 0, 400, 300, "", label="image")])
     assert len(out) == 2
+
+
+def test_near_duplicate_reread_with_a_misread_word_is_not_printed_twice():
+    """Two reads of one paragraph that differ by a misread word fold to one
+    copy, not both concatenated (#40)."""
+    a = ("The council met on Tuesday evening to debate the new road.\n"
+         "Mr. Smith rose to speak against the bond issue at length.\n"
+         "The vote was put off until the next regular meeting.")
+    b = a.replace("bond issue", "bond issne")
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, a),
+                                         _r(2, 2, 400, 300, b)]))
+    assert _texts(out) == [a]
+
+
+def test_near_duplicate_keeps_a_line_only_the_dropped_read_has():
+    a = "The council met on Tuesday evening to debate the new road."
+    b = a + "\nChurch notices will be found on the fourth page today."
+    out = RegionRepair().repair(_layout([_r(0, 0, 400, 300, b, status="error"),
+                                         _r(2, 2, 400, 300, a)]))
+    assert _texts(out) == [b]

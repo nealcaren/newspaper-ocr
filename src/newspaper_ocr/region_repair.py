@@ -75,6 +75,28 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
+def fold_new_lines(kept: str, dropped: str, min_shared: float = 0.6) -> str:
+    """Append to *kept* the lines of *dropped* it doesn't already have.
+
+    A line counts as present when at least *min_shared* of its word 3-grams
+    occur in *kept* (lines under three words: when its text occurs in *kept*),
+    so a re-read of the same paragraph that differs by a misread word adds
+    nothing, while a line only *dropped* has is kept (issue #40).
+    """
+    grams = _trigrams(kept)
+    flat = _norm(kept)
+    new = []
+    for line in (dropped or "").split("\n"):
+        g = _trigrams(line)
+        if g:
+            if len(g & grams) >= min_shared * len(g):
+                continue
+        elif not _norm(line) or _norm(line) in flat:
+            continue
+        new.append(line)
+    return "\n".join([kept] + new).strip() if new else (kept or "")
+
+
 def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
                         min_shared: float = 0.6) -> list[Region]:
     """Drop lines the smaller of two overlapping boxes shares with the larger.
@@ -122,7 +144,7 @@ def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
     """Remove text another region already has.
 
     First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
-    goes when its box nearly matches another's (IoU >= 0.6; any words unique to
+    goes when its box nearly matches another's (IoU >= 0.6; any lines unique to
     it are folded into the kept read) or when it sits inside another region
     and its text is a substring of that region's.  MinerU2.5 occasionally emits
     a page's layout as overlapping boxes over the same text — which pages tip
@@ -211,9 +233,9 @@ class RegionRepair:
                              (b.status == "ok", len(b.text or ""), _area(bj))
                     v = j if keep_i else i
                     u = i if keep_i else j
-                    if self.lossless and _toks(regions[v].text) - _toks(regions[u].text):
-                        regions[u].text = ((regions[u].text or "") + "\n"
-                                           + (regions[v].text or "")).strip()
+                    if self.lossless:
+                        regions[u].text = fold_new_lines(regions[u].text or "",
+                                                         regions[v].text or "")
                     drop[v] = True
                     self.actions.append(("dup", v))
                     if v == i:
