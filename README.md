@@ -187,7 +187,7 @@ capable VLMs go to fail on multi-column layouts.
 | TeleOCR (~7B) | −0.322 | bare OCR VLM (repetition collapse) |
 
 _Runners for the next batch (OvisOCR2/3, dots.mocr, Chandra 2, PaddleOCR-VL-1.8,
-MiniCPM-OCR-1.0) and their raw outputs are in [`benchmarks/newsbench/`](benchmarks/newsbench/)._
+MiniCPM-OCR-1.0) are in [`benchmarks/newsbench/`](benchmarks/newsbench/)._
 
 The bare OCR VLMs — however high they rank on clean-document benchmarks — collapse
 on newspapers (0.53 down to *negative*, where per-page edit distance exceeds the

@@ -6,7 +6,7 @@ handling it has built in. The question is how far a model gets on a dense multi-
 on its own, compared with the detect → region → reading-order harness.
 
 Scoring and the corpus live in [NewsBench](https://github.com/nealcaren/newsbench); this
-folder holds the runners and their raw outputs.
+folder holds the runners; they write raw outputs to `results/` (not committed yet).
 
 | `--model` | Checkpoint | Params | What it is | Runtime |
 |:---|:---|:---:|:---|:---|
