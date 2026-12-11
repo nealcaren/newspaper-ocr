@@ -352,3 +352,26 @@ def test_type_touching_the_frame_is_not_a_scan_border():
     rec = FakeRecognizer(text="EDGE")
     out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
     assert [r.text for r in out.regions if r.engine == "residual"] == ["EDGE"]
+
+
+def test_one_narrow_box_does_not_shrink_the_scale():
+    """Codex repro: a single 30 px box mustn't make a 300 px block too wide."""
+    arr = _page(1600, 600)
+    _ink(arr, (60, 40, 90, 500))         # boxed narrow strip
+    _ink(arr, (300, 60, 900, 300))       # missed block
+    layout = _layout(arr, [_region((60, 40, 90, 500))])
+    rec = FakeRecognizer(text="BLOCK")
+    out = ResidualOcr(rec, min_gain_ink=1.0).recover(layout)
+    assert "BLOCK" in [r.text for r in out.regions if r.engine == "residual"]
+
+
+def test_type_next_to_a_thin_border_survives():
+    """Codex repro: an 8 px border, a 1 px gap, then type at x=9."""
+    arr = _page(800, 600)
+    arr[:, :8] = 0
+    _ink(arr, (9, 300, 400, 420))
+    r = ResidualOcr(FakeRecognizer())
+    r._resolve_scale([], 800)
+    ink = r._ink_mask(Image.fromarray(arr), [_region((200, 40, 700, 200))])
+    assert ink[300:312, 9:17].all()      # the first glyph is still ink
+    assert not ink[:, :8].any()          # the border is gone

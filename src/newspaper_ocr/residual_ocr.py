@@ -194,7 +194,10 @@ class ResidualOcr:
         colW = float(self._COLW_FALLBACK)
         widths = [r.bbox.x1 - r.bbox.x0 for r in regions if r.bbox.x1 > r.bbox.x0]
         if widths:
-            colW = min(colW, float(np.median(widths)))
+            # one odd narrow box mustn't shrink the scale below an eighth of
+            # the page
+            floor = page_w / 8 if page_w else 0.0
+            colW = min(colW, max(float(np.median(widths)), floor))
         elif page_w:
             colW = min(colW, page_w / 3)
         if len(regions) >= 3:
@@ -294,22 +297,33 @@ class ResidualOcr:
 
     def _edge_surround(self, ink: np.ndarray, scale: int = 4) -> np.ndarray:
         """Ink connected to the image edge in components at least half a column
-        long: a black scan surround or border, not type.  Found on a mask
-        downsampled *scale* times, to keep the label array small on large scans.
+        long: a black scan surround or border, not type.
+
+        The long edge components are found on a mask downsampled *scale* times
+        (to keep the label array small on large scans); the pixels to drop are
+        then flood-filled at full resolution from their edge pixels, so type
+        separated from a border by a pixel or two isn't swept up with it.
         """
         h, w = ink.shape
         small = cv2.resize(ink.astype(np.uint8), (max(1, w // scale), max(1, h // scale)),
                            interpolation=cv2.INTER_AREA) > 0
-        n, lab, st, _ = cv2.connectedComponentsWithStats(small.astype(np.uint8), connectivity=8)
+        _, lab, st, _ = cv2.connectedComponentsWithStats(small.astype(np.uint8), connectivity=8)
         edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
         edge = edge[edge > 0]
         span = np.maximum(st[edge, cv2.CC_STAT_WIDTH], st[edge, cv2.CC_STAT_HEIGHT]) * scale
         big = edge[span >= 0.5 * self.colW]
         if not len(big):
             return np.zeros_like(ink)
-        drop = np.isin(lab, big).astype(np.uint8)
-        drop = cv2.resize(drop, (w, h), interpolation=cv2.INTER_NEAREST)
-        return cv2.dilate(drop, np.ones((scale + 1, scale + 1), np.uint8)).astype(bool)
+        near = cv2.resize(np.isin(lab, big).astype(np.uint8), (w, h),
+                          interpolation=cv2.INTER_NEAREST).astype(bool)
+        fill = ink.astype(np.uint8)
+        mask = np.zeros((h + 2, w + 2), np.uint8)
+        border = ([(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)]
+                  + [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)])
+        for x, y in border:
+            if fill[y, x] == 1 and near[y, x]:
+                cv2.floodFill(fill, mask, (x, y), 2, flags=8)
+        return fill == 2
 
     def _remove_rules(self, uncovered: np.ndarray) -> np.ndarray:
         """Drop horizontal and vertical rules (lines at least 0.35 colW long)."""
