@@ -628,10 +628,6 @@ class Pipeline:
                     region = self._apply_region_fallback(region)
                 layout.regions[i] = region
 
-        if self.short_read_check and isinstance(self.recognizer, RegionRecognizer):
-            from newspaper_ocr import short_reads
-            layout = short_reads.repair(layout, self.recognizer)
-
         if self.rescue_empty_reads and layout.alternates:
             layout = self._rescue_empty_reads(layout)
 
@@ -659,6 +655,11 @@ class Pipeline:
         # no-op when little ink is uncovered.
         if self.residual is not None and not (self._residual_auto and layout.ordered):
             layout = self.residual.recover(layout)
+
+        # After rescue and the residual pass, so boxes they added are checked.
+        if self.short_read_check and isinstance(self.recognizer, RegionRecognizer):
+            from newspaper_ocr import short_reads
+            layout = short_reads.repair(layout, self.recognizer)
 
         # Text cleaning (dehyphenation, line joining) only for line-level recognizers.
         # Region-level recognizers (GLM-OCR, VLMs) already return clean text.

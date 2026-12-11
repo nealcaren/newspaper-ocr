@@ -101,3 +101,38 @@ def test_missing_tesseract_returns_none(monkeypatch):
         raise FileNotFoundError
     monkeypatch.setattr(subprocess, "run", boom)
     assert short_reads.tesseract_words(Image.new("RGB", (50, 50), "white")) is None
+
+
+def test_a_page_too_sparse_for_a_median_is_still_checked():
+    """Codex repro: one short box and nothing else read."""
+    short = _region((0, 400, 400, 700), 8)
+    assert short_reads.candidates([short]) == [short]
+
+
+def test_an_empty_container_is_not_reread_over_its_items():
+    outer = _region((0, 400, 400, 1000), 0, label="list")
+    items = [_region((0, y, 400, y + 150), 0) for y in (400, 550, 700, 850)]
+    assert outer not in short_reads.candidates(_page(outer, *items))
+
+
+def test_a_repaired_read_is_ok():
+    short = _region((0, 400, 400, 700), 8)
+    short.status = "repetition"
+    full = " ".join((WORDS * 50)[:40])
+    rec = VariantReader(full, (400 + 2 * short_reads.PAD, 300 + 2 * short_reads.PAD))
+    short_reads.repair(_layout(_page(short)), rec, _evidence(40))
+    assert short.text == full and short.status == "ok"
+
+
+def test_list_boxes_are_reread_as_text():
+    seen = []
+
+    class Labels(RegionRecognizer):
+        def recognize(self, region):
+            seen.append(region.label)
+            region.text, region.status = "the quick", "ok"
+            return region
+
+    short = _region((0, 400, 400, 700), 8, label="list")
+    short_reads.repair(_layout(_page(short)), Labels(), _evidence(40))
+    assert seen and set(seen) == {"text"}

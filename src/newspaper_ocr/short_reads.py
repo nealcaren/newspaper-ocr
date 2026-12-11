@@ -48,6 +48,8 @@ MIN_WORDS = 20
 #: box is a candidate when its words per pixel are under this share of the
 #: page median.
 MAX_RATIO = 0.7
+#: Read boxes (10+ words) needed for a page median of words per pixel.
+MIN_BASELINE = 3
 #: A re-read replaces the original when its recall of Tesseract's words is at
 #: least this much higher.
 MIN_GAIN = 0.15
@@ -110,27 +112,22 @@ def candidates(regions: list[Region]) -> list[Region]:
     :data:`MAX_RATIO` of the page median, in a box big enough to hold
     :data:`MIN_WORDS` words at that median.
 
-    The read counted for a box is its own text plus that of the regions
-    inside it, so a container box (a list whose items were read as their own
-    regions) isn't a candidate; and a box holding other read regions isn't
-    one either, so re-reading it can't duplicate their text.
+    Only leaf boxes count: a box with other regions inside it (a list whose
+    items were read as their own regions) isn't a candidate, so re-reading it
+    can't duplicate their text.  On a page with too few read boxes for a
+    median (:data:`MIN_BASELINE`), every leaf text box is a candidate and the
+    Tesseract evidence alone decides.  (A page where every box was read
+    equally short has no sparse box and isn't caught.)
     """
-    text = [r for r in regions if role(r.label) in _ROLES and r.image is not None]
-    dens = [n / _area(r.bbox) for r in text
-            if _area(r.bbox) and (n := sum(_tokens(r.text).values())) >= 10]
-    if not dens:
-        return []
+    text = [r for r in regions if role(r.label) in _ROLES and r.image is not None
+            and _area(r.bbox)
+            and not any(q is not r and _inside(q.bbox, r.bbox) for q in regions)]
+    dens = [n / _area(r.bbox) for r in text if (n := sum(_tokens(r.text).values())) >= 10]
+    if len(dens) < MIN_BASELINE:
+        return text
     median = statistics.median(dens)
-    out = []
-    for r in text:
-        if _area(r.bbox) * median < MIN_WORDS:
-            continue
-        inner = [q for q in regions if q is not r and _inside(q.bbox, r.bbox)]
-        if any((q.text or "").strip() for q in inner):
-            continue
-        if sum(_tokens(r.text).values()) < MAX_RATIO * median * _area(r.bbox):
-            out.append(r)
-    return out
+    return [r for r in text if _area(r.bbox) * median >= MIN_WORDS
+            and sum(_tokens(r.text).values()) < MAX_RATIO * median * _area(r.bbox)]
 
 
 def find_short(regions: list[Region],
@@ -190,7 +187,10 @@ def repair(layout: PageLayout, recognizer,
         for name, images in _variants(r, layout.image):
             for img in images:
                 jobs.append((id(r), name))
-                reads.append(Region(bbox=BBox(0, 0, *img.size), image=img, label=r.label))
+                # Body boxes are read as plain text: a recognizer may skip a
+                # label like MinerU's "list".
+                label = "text" if role(r.label) == BODY else r.label
+                reads.append(Region(bbox=BBox(0, 0, *img.size), image=img, label=label))
     batch = getattr(recognizer, "recognize_regions", None)
     if batch is not None:
         reads = batch(layout.image, reads)
@@ -209,6 +209,7 @@ def repair(layout: PageLayout, recognizer,
             if key not in texts or not clean[key]:
                 continue
             parts = [t for t in texts[key] if t.strip()]
+            # The same overlap merge as the pipeline's chunked re-read.
             text = chunking.merge_chunk_texts(parts) if len(parts) > 1 else "".join(parts)
             rc = _recall(text, ref)
             if rc > best_recall:
@@ -216,4 +217,5 @@ def repair(layout: PageLayout, recognizer,
         if best is not None and best_recall >= base + MIN_GAIN:
             r.text_primary = r.text_primary or r.text
             r.text = best
+            r.status = "ok"         # only clean re-reads are taken
     return layout
