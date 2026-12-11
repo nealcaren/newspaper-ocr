@@ -16,14 +16,18 @@
 #SBATCH --mem=40G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/%x-%j.out
-set -uo pipefail
+set -euo pipefail
 W=${WORK:-/work/users/${USER:0:1}/${USER:1:1}/$USER}
 : "${CONFIG:?set CONFIG}" "${LABEL:?set LABEL}" "${REPO:?set REPO to the checkout under test}"
 NEWSBENCH=${NEWSBENCH:-$W/nocr-test/newsbench}
 # Shared across checkouts, so a branch reuses main's cached reads.
 CACHE=${CACHE:-$W/nocr-test/bench/cache/reads.sqlite}
 OUT=${OUT:-$W/nocr-test/bench/runs/$CONFIG/$LABEL}
+# module and conda's activate scripts trip -e/-u on harmless things; the env
+# is checked explicitly after activation instead
+set +eu
 module purge 2>/dev/null; module load anaconda/2024.02; eval "$(conda shell.bash hook)"
+set -eu
 export PYTHONNOUSERSITE=1 HF_HOME=${HF_HOME:-$W/hf_cache} HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export TMPDIR=$W/tmp VLLM_CACHE_ROOT=$W/vllm_cache VLLM_USE_FLASHINFER_SAMPLER=0
 export PYTHONPATH=$REPO/src
@@ -41,7 +45,7 @@ trap cleanup EXIT
 EXTRA=()
 case "$CONFIG" in
   doclayout-glm-vllm)
-    conda activate "${GLM_ENV:-$W/envs/as-reocr-glm}"
+    set +eu; conda activate "${GLM_ENV:-$W/envs/as-reocr-glm}"; set -eu
     PORT=$((20000 + SLURM_JOB_ID % 20000))
     setsid vllm serve zai-org/GLM-OCR --served-model-name glm-ocr --port "$PORT" \
       --speculative-config '{"method": "mtp", "num_speculative_tokens": 1}' \
@@ -57,9 +61,10 @@ case "$CONFIG" in
     [[ ${models:-} == *'"glm-ocr"'* ]] || { echo "vLLM never came up"; exit 1; }
     EXTRA=(--server "http://127.0.0.1:$PORT/v1" --served-name glm-ocr) ;;
   mineru-dl)
-    conda activate "${MINERU_ENV:-$W/envs/as-reocr}" ;;
+    set +eu; conda activate "${MINERU_ENV:-$W/envs/as-reocr}"; set -eu ;;
   *) echo "unknown CONFIG=$CONFIG"; exit 2 ;;
 esac
 python -c "import newspaper_ocr, vllm; print(newspaper_ocr.__file__, 'vllm', vllm.__version__)"
 python "$REPO/benchmarks/regression/bench.py" run "$CONFIG" --label "$LABEL" \
-  --newsbench "$NEWSBENCH" --cache "$CACHE" --out "$OUT" ${NO_CACHE:+--no-cache} "${EXTRA[@]}"
+  --newsbench "$NEWSBENCH" --cache "$CACHE" --out "$OUT" ${NO_CACHE:+--no-cache} \
+  ${FORCE:+--force} "${EXTRA[@]}"

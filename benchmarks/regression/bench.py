@@ -43,7 +43,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
-import inspect
 import json
 import re
 import sqlite3
@@ -92,29 +91,69 @@ CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-
 
 # --- read cache --------------------------------------------------------------
 
-def _source_hash(recognizer) -> str:
-    """Hash of the recognizer's module plus the shared post-processing it uses."""
-    import newspaper_ocr.markup
-    import newspaper_ocr.repetition
-    h = hashlib.sha1(type(recognizer).__qualname__.encode())
-    for mod in (inspect.getmodule(type(recognizer)), newspaper_ocr.repetition,
-                newspaper_ocr.markup):
-        h.update(Path(inspect.getfile(mod)).read_bytes())
-    return h.hexdigest()[:16]
+#: Statuses worth caching; a timeout or error may not recur, so it's re-read.
+_CACHEABLE = {"ok", "repetition"}
+
+
+def _settings(obj) -> dict:
+    """The recognizer's plain settings (model, prompt, server, limits, ...)."""
+    out = {}
+    for k, v in sorted(vars(obj).items()):
+        if k.startswith("_") and k not in ("_token_param",):
+            continue
+        if isinstance(v, (str, int, float, bool, type(None))):
+            out[k] = v
+        elif isinstance(v, (list, tuple, dict)):
+            try:
+                out[k] = json.loads(json.dumps(v))
+            except (TypeError, ValueError):
+                pass
+    for k in ("usage_totals", "last_usage"):   # running counters, not settings
+        out.pop(k, None)
+    return out
+
+
+def fingerprint(recognizer) -> dict:
+    """What a cached read depends on besides the crop: the recognizer's class,
+    settings, and the source of the recognizer package and the shared text
+    post-processing (plus Tesseract's version for the Tesseract recognizers)."""
+    import newspaper_ocr
+    root = Path(newspaper_ocr.__file__).resolve().parent
+    h = hashlib.sha1()
+    files = sorted((root / "recognizers").glob("*.py")) + [
+        root / name for name in ("_mineru.py", "repetition.py", "markup.py", "errors.py")]
+    for f in files:
+        if f.exists():
+            h.update(f.name.encode() + f.read_bytes())
+    fp = dict(cls=f"{type(recognizer).__module__}.{type(recognizer).__qualname__}",
+              settings=_settings(recognizer), source=h.hexdigest()[:16])
+    if "tess" in fp["cls"].lower():
+        try:
+            fp["tesseract"] = subprocess.run(["tesseract", "--version"], capture_output=True,
+                                             text=True).stdout.split("\n")[0]
+        except OSError:
+            pass
+    return fp
 
 
 def install_cache(recognizer, path: Path, namespace: str) -> dict:
     """Patch *recognizer*'s read methods (on the instance) to go through a cache.
 
     The class is left alone, so the pipeline's isinstance checks still hold.
-    Returns a dict of hit/miss counters.
+    Returns the fingerprint plus hit/miss counters (updated in place).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, check_same_thread=False)
     db.execute("CREATE TABLE IF NOT EXISTS reads (k TEXT PRIMARY KEY, v TEXT)")
     lock = threading.Lock()
-    stats = {"hit": 0, "miss": 0}
-    ns = f"{namespace}:{_source_hash(recognizer)}"
+    fp = fingerprint(recognizer)
+    stats = {"hit": 0, "miss": 0, "fingerprint": fp}
+    ns = namespace + "|" + json.dumps(fp, sort_keys=True)
+    # Regions a cached call is already reading. When one entry point reads
+    # through the other (OpenAiCompatRecognizer's batch calls recognize();
+    # MineruRecognizer's recognize calls its batch), the inner call passes
+    # through instead of counting and storing the read a second time.
+    in_flight: set[int] = set()
 
     def key(region):
         im = region.image
@@ -125,32 +164,42 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
     def get(region):
         if region.image is None:
             return None
+        k = key(region)
         with lock:
-            row = db.execute("SELECT v FROM reads WHERE k=?", (key(region),)).fetchone()
+            row = db.execute("SELECT v FROM reads WHERE k=?", (k,)).fetchone()
+            stats["hit" if row else "miss"] += 1
         if row is None:
-            stats["miss"] += 1
             return None
-        stats["hit"] += 1
         v = json.loads(row[0])
         region.text, region.status = v["text"], v["status"]
         region.text_primary = v.get("text_primary", "")
         return region
 
     def put(region):
-        if region.image is None:
+        if region.image is None or region.status not in _CACHEABLE:
             return
         v = {"text": region.text, "status": region.status,
              "text_primary": region.text_primary}
+        k = key(region)
         with lock:
-            db.execute("INSERT OR REPLACE INTO reads VALUES (?, ?)",
-                       (key(region), json.dumps(v)))
+            db.execute("INSERT OR REPLACE INTO reads VALUES (?, ?)", (k, json.dumps(v)))
             db.commit()
 
     def wrap_one(fn):
         def cached(region):
+            with lock:
+                inner = id(region) in in_flight
+            if inner:
+                return fn(region)
             if get(region) is not None:
                 return region
-            out = fn(region)
+            with lock:
+                in_flight.add(id(region))
+            try:
+                out = fn(region)
+            finally:
+                with lock:
+                    in_flight.discard(id(region))
             put(out)
             return out
         return cached
@@ -163,10 +212,20 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
     batch = getattr(recognizer, "recognize_regions", None)
     if batch is not None:
         def cached_batch(page_image, regions):
+            with lock:
+                inner = all(id(r) in in_flight for r in regions)
+            if inner:
+                return batch(page_image, regions)
             todo = [r for r in regions if get(r) is None]
             if todo:
-                for r in batch(page_image, todo):
-                    put(r)
+                with lock:
+                    in_flight.update(id(r) for r in todo)
+                try:
+                    for r in batch(page_image, todo):
+                        put(r)
+                finally:
+                    with lock:
+                        in_flight.difference_update(id(r) for r in todo)
             return regions
         recognizer.recognize_regions = cached_batch
     return stats
@@ -194,6 +253,11 @@ def cmd_run(args):
     if not args.no_cache:
         stats = install_cache(pipe.recognizer, Path(args.cache), args.config)
     out = Path(args.out or HERE / "runs" / args.config / args.label)
+    old = [f for f in out.glob("*") if f.suffix in (".txt", ".json")] if out.exists() else []
+    if old and not args.force:
+        raise SystemExit(f"{out} already has a run; pick a new --label or pass --force")
+    for f in old:
+        f.unlink()
     out.mkdir(parents=True, exist_ok=True)
     imgs = sorted((Path(args.newsbench) / "images").glob("*.jpg"))
     if args.limit:
@@ -213,7 +277,7 @@ def cmd_run(args):
         print(f"[{i}/{len(imgs)}] {img.stem} {seconds[img.stem]:.0f}s "
               f"{len(regions)} regions", flush=True)
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
-                seconds=seconds, cache=stats)
+                pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats)
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
@@ -227,11 +291,18 @@ def _load_newsbench_score(root: Path):
     return mod
 
 
-def _uncovered_runs(tokens: list[str], other: set, n: int = 2) -> int:
-    """Tokens in runs of >= SPAN that no n-gram of *other* passes through."""
+def _uncovered_runs(tokens: list[str], other: Counter, n: int = 2) -> int:
+    """Tokens in runs of >= SPAN that no n-gram of *other* passes through.
+
+    *other* is a multiset: each of its n-grams covers one occurrence, so a
+    passage the gold has twice and the output once leaves one copy uncovered.
+    """
     covered = [False] * len(tokens)
+    left = Counter(other)
     for i in range(len(tokens) - n + 1):
-        if tuple(tokens[i:i + n]) in other:
+        gram = tuple(tokens[i:i + n])
+        if left[gram] > 0:
+            left[gram] -= 1
             for j in range(i, i + n):
                 covered[j] = True
     total = run = 0
@@ -251,7 +322,7 @@ def _ngrams(tokens, n):
 
 def page_scores(nb, ref: str, hyp: str) -> dict:
     g, h = nb._tok.findall(ref.lower()), nb._tok.findall(hyp.lower())
-    g2, h2 = set(_ngrams(g, 2)), set(_ngrams(h, 2))
+    g2, h2 = Counter(_ngrams(g, 2)), Counter(_ngrams(h, 2))
     gd, hd = Counter(_ngrams(g, DUP_N)), Counter(_ngrams(h, DUP_N))
     return dict(cer=nb.cer(ref, hyp), bow=nb.bow_f1(ref, hyp),
                 gold=len(g), hyp=len(h),
@@ -260,13 +331,21 @@ def page_scores(nb, ref: str, hyp: str) -> dict:
                 hyp_ngrams=sum(hd.values()))
 
 
-def summarize(nb, run: Path) -> dict:
+def expected_pages(nb) -> set[str]:
     excludes = nb.load_excludes()
+    return {r.stem for r in nb.REF.glob("*.txt") if r.stem not in excludes}
+
+
+def summarize(nb, run: Path) -> dict:
+    meta_file = run / "_run.json"
+    listed = json.loads(meta_file.read_text()).get("pages") if meta_file.exists() else None
     pages, statuses, regions = {}, Counter(), 0
     for ref in sorted(nb.REF.glob("*.txt")):
         hyp = run / ref.name
-        if ref.stem in excludes or not hyp.exists():
+        if ref.stem not in expected_pages(nb) or not hyp.exists():
             continue
+        if listed is not None and ref.stem not in listed:
+            continue   # left over from an earlier run
         pages[ref.stem] = page_scores(nb, nb.load_text(ref), nb.load_text(hyp))
         rj = run / f"{ref.stem}.json"
         if rj.exists():
@@ -298,6 +377,15 @@ def cmd_score(args):
     base = summarize(nb, Path(args.base)) if args.base else runs[0]
     if args.base:
         runs = [base] + runs
+    want = expected_pages(nb)
+    for s in runs:
+        got = set(s["pages"])
+        if got != set(base["pages"]) or (got != want and not args.allow_partial):
+            missing = sorted(want - got)
+            raise SystemExit(f"{s['run']}: scored {len(got)} of {len(want)} pages "
+                             f"(missing {missing[:5]}{'...' if len(missing) > 5 else ''}); "
+                             "runs must cover the same pages (--allow-partial to skip "
+                             "the all-pages check)")
     hdr = "| run | rev | n | " + " | ".join(c for c, _, _ in COLS) + " | regions | sec |"
     print(hdr)
     print("|" + "---|" * (hdr.count("|") - 1))
@@ -335,6 +423,7 @@ def main():
     r.add_argument("--out", help="output dir (default runs/<config>/<label>)")
     r.add_argument("--cache", default=str(HERE / "cache" / "reads.sqlite"))
     r.add_argument("--no-cache", action="store_true")
+    r.add_argument("--force", action="store_true", help="overwrite an existing run")
     r.add_argument("--limit", type=int, default=0)
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
@@ -344,6 +433,8 @@ def main():
     s.add_argument("--newsbench", required=True)
     s.add_argument("--base", help="baseline run (default: the first run)")
     s.add_argument("--page-threshold", type=float, default=0.005)
+    s.add_argument("--allow-partial", action="store_true",
+                   help="allow runs that don't cover every page (all must match)")
     s.add_argument("--json", help="also write the summaries here")
     args = ap.parse_args()
     {"run": cmd_run, "score": cmd_score}[args.cmd](args)
