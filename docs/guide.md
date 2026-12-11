@@ -83,6 +83,24 @@ The DocLayout-YOLO checkpoints are the official ones from the Hugging Face Hub �
 (default) and `juliozhao/DocLayout-YOLO-DocStructBench` (1024px) — downloaded and
 cached on first use.
 
+**Tiled detection (opt-in).** A broadsheet scan is shrunk 4–6× to fit the model's
+1280 px input, and small isolated blocks (a poem stanza, a signature line, a dense
+market column) can come out at low confidence or not at all. `tiled=True` adds a
+pass over a 2×2 grid of overlapping tiles and adds tile boxes only where the
+full-page boxes leave a hole; `tiled="auto"` does that only for pages whose long
+side exceeds about 3,200 px.
+
+```python
+from newspaper_ocr.detectors.doclayout import DocLayoutYoloDetector
+pipe = Pipeline(detector=DocLayoutYoloDetector(tiled="auto"), recognizer="glm-ocr")
+```
+
+It costs four more detector passes per page (about +2 s on CPU, negligible on a
+GPU). On the 19 NewsBench pages it halved missed text on its own (Tesseract: miss
+1.06% → 0.56%), but the residual pass now recovers most of the same text after
+reading, so on top of it the gain is about +0.001 overall (Tesseract, GLM-OCR) —
+hence off by default.
+
 ### Combining detectors (hole fill)
 
 `hole_fill_detector` adds a second detector that contributes only the **holes**

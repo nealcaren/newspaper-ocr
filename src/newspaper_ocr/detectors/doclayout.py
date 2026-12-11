@@ -100,7 +100,7 @@ class DocLayoutYoloDetector(Detector):
         imgsz: int | None = None,
         conf: float = 0.2,
         device: str | None = None,
-        tiled: bool | str = "auto",
+        tiled: bool | str = False,
         tile_overlap: float = 0.15,
         tile_grid: tuple[int, int] | None = None,
         tile_split: bool = False,
