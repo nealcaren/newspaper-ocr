@@ -523,3 +523,49 @@ def test_wide_box_in_the_last_column_stays_after_earlier_columns():
         "ad": (4551, 1941, 5739, 2045), "c4-top": (3721, 115, 4518, 549),
         "c4-low": (3729, 552, 4522, 1074), "c5": (4551, 131, 5332, 201),
     }) == ["c4-top", "c4-low", "c5", "ad"]
+
+
+def test_cycle_is_read_as_a_unit_before_the_next_column():
+    """Codex repro: B-C-D-A form a cycle; E, the right column, must not jump
+    ahead of it."""
+    order = _order({"A": (0, 400, 100, 450), "B": (200, 100, 300, 150),
+                    "C": (100, 200, 300, 250), "D": (0, 300, 200, 350),
+                    "E": (400, 0, 500, 600)})
+    assert order[-1] == "E"
+
+
+def test_narrow_gutter_box_is_not_a_section_barrier():
+    """Codex repro: a 60 px box straddling the gutter doesn't split two
+    columns into sections."""
+    order = _order({"Ltop": (0, 0, 300, 100), "Rtop": (320, 0, 620, 100),
+                    "Llow": (0, 200, 300, 500), "Rlow": (320, 200, 620, 500),
+                    "N": (280, 130, 340, 170)})
+    assert order.index("Llow") < order.index("Rtop")
+
+
+def test_side_by_side_fragments_read_left_to_right():
+    """Codex repro: overlapping fragments in one row, the right one shorter."""
+    assert _order({"R": (65, 0, 165, 40), "L": (0, 0, 100, 80)}) == ["L", "R"]
+
+
+def test_bottom_picture_follows_the_column_it_starts_in():
+    """A picture and caption spanning columns 1-2 at the foot of the page are
+    read after column 1, before column 2 (NewsBench mss3413201283-24)."""
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c1": (366, 1020, 1014, 3043), "c2": (1035, 1022, 1698, 3052),
+             "fig": (443, 3129, 1610, 4134), "cap": (608, 4182, 1426, 4233)}
+    names = list(named)
+    floats = [n in ("fig", "cap") for n in names]
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             floats)]
+    assert order == ["c1", "fig", "cap", "c2"]
+
+
+def test_top_picture_precedes_the_column_below_it():
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c2": (1035, 1022, 1698, 3052), "fig": (1748, 996, 3000, 1963),
+             "c3": (1711, 2159, 2357, 3500), "c4": (2384, 2158, 3020, 3500)}
+    names = list(named)
+    order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
+                                             [n == "fig" for n in names])]
+    assert order == ["c2", "fig", "c3", "c4"]
