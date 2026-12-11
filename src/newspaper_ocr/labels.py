@@ -62,10 +62,10 @@ TITLE_LABELS = labels_with(TITLE)
 CAPTION_LABELS = labels_with(CAPTION)
 PICTURE_LABELS = labels_with(PICTURE)
 
-#: Pictures the recognizer doesn't read (MinerU skips its picture blocks), so
+#: Pictures the recognizer doesn't read (MinerU skips its picture and chart blocks), so
 #: text boxes inside them are wanted.  DocLayout's ``figure`` *is* read, so a
 #: box inside it would read its text twice.
-UNREAD_PICTURE_LABELS = frozenset({"image", "image_block"})
+UNREAD_PICTURE_LABELS = frozenset({"image", "image_block", "chart"})
 #: Ads hold text and can span the page between two rows of columns, so they
 #: keep their place in text flow instead of floating like a photograph.
 FLOAT_LABELS = (PICTURE_LABELS | CAPTION_LABELS) - {"cartoon_or_advertisement"}
