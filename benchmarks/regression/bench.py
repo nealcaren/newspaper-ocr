@@ -175,10 +175,13 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
 # --- run ---------------------------------------------------------------------
 
 def _git_rev() -> str:
+    """Revision of the newspaper_ocr code being run (it may come from PYTHONPATH)."""
+    import newspaper_ocr
+    where = Path(newspaper_ocr.__file__).resolve().parent
     try:
-        rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE,
+        rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=where,
                              capture_output=True, text=True).stdout.strip()
-        dirty = subprocess.run(["git", "status", "--porcelain", "--", "src"], cwd=HERE,
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "."], cwd=where,
                                capture_output=True, text=True).stdout.strip()
         return rev + ("+dirty" if dirty else "")
     except OSError:
