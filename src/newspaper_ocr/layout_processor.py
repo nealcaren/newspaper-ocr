@@ -172,6 +172,9 @@ Y_ROW = 0.5
 FLOAT_LABELS = frozenset({"figure", "figure_caption", "figure_title", "image",
                           "image_block", "image_caption", "photograph", "chart",
                           "table_caption", "table_footnote", "formula_caption"})
+#: Floats that go with the float above them (a caption under its picture).
+CAPTION_LABELS = frozenset({"figure_caption", "figure_title", "image_caption",
+                            "table_caption", "table_footnote", "formula_caption"})
 
 
 def _geometry(boxes: np.ndarray):
@@ -271,7 +274,8 @@ def _text_order(boxes: np.ndarray) -> list[int]:
     return order
 
 
-def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[int]:
+def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None,
+                  captions: np.ndarray | None = None) -> list[int]:
     """Reading order of page regions, as indices into *boxes* (x0, y0, x1, y1).
 
     Text boxes are ordered by precedence (after Breuel 2003, "High performance
@@ -291,7 +295,8 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
     placed afterwards, the way the NewsBench gold reads them: after the lowest
     text box above them in the column they start in, or, with nothing above
     them, just before the first text box below them in that column.  Only text
-    boxes lying mostly within the float's horizontal span count.
+    boxes lying mostly within the float's horizontal span count.  A float
+    flagged in *captions* right under another float goes with it.
     """
     n = len(boxes)
     if n <= 1:
@@ -304,6 +309,7 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
     if not floats.any():
         return order
 
+    captions = np.zeros(n, dtype=bool) if captions is None else np.asarray(captions, bool)
     x0, y0, x1, y1, w, xov, share, above, xc = _geometry(boxes)
     pos = {b: k for k, b in enumerate(order)}
     slots: list[tuple[float, float, float, int]] = []
@@ -312,10 +318,10 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
         # text boxes mostly within the float's span (a headline that merely
         # overhangs it isn't in its columns); failing that, any that share a
         # column with it
-        cols = [b for b in order if xov[b, f] >= 0.5 * w[b]] or \
-               [b for b in order if share[b, f]]
-        cand = [b for b in cols if above[b, f] or above[f, b]]
-        caption_of = [g for g in placed if share[g, f] and above[g, f]]
+        inside = [b for b in order if xov[b, f] >= 0.5 * w[b]]
+        cand = [b for b in inside if above[b, f] or above[f, b]] or \
+               [b for b in order if share[b, f] and (above[b, f] or above[f, b])]
+        caption_of = [g for g in placed if captions[f] and share[g, f] and above[g, f]]
         if caption_of and not any(above[b, f] and y1[b] > y1[caption_of[-1]] for b in cand):
             # right under an earlier float (a caption under its picture)
             anchor = placed[max(caption_of, key=lambda g: y1[g])] + 1e-3
@@ -325,10 +331,11 @@ def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None) -> list[i
             lead = min(cand, key=lambda b: (xc[b], y0[b]))
             col = [b for b in cand if b == lead or share[b, lead]]
             up = [b for b in col if above[b, f]]
+            # after a box (+0.25) sorts ahead of before the next one (-0.25)
             if up:
-                anchor = pos[max(up, key=lambda b: y1[b])] + 0.5
+                anchor = pos[max(up, key=lambda b: y1[b])] + 0.25
             else:
-                anchor = pos[min(col, key=lambda b: y0[b])] - 0.5
+                anchor = pos[min(col, key=lambda b: y0[b])] - 0.25
         else:
             anchor = len(order) + 0.5
         placed[int(f)] = anchor
@@ -366,7 +373,8 @@ def insert_in_order(base: list[Region], extras: list[Region]) -> list[Region]:
     if not base:
         boxes = np.asarray([_bbox_tuple(r) for r in extras], dtype=float)
         floats = np.asarray([r.label in FLOAT_LABELS for r in extras])
-        return [extras[i] for i in reading_order(boxes, floats)]
+        captions = np.asarray([r.label in CAPTION_LABELS for r in extras])
+        return [extras[i] for i in reading_order(boxes, floats, captions)]
 
     boxes = np.asarray([_bbox_tuple(r) for r in base + extras], dtype=int)
     col_centers, _ = _find_columns(boxes)
@@ -743,7 +751,8 @@ class LayoutProcessor:
             return list(regions)
         boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=float)
         floats = np.asarray([r.label in FLOAT_LABELS for r in regions])
-        return [regions[i] for i in reading_order(boxes, floats)]
+        captions = np.asarray([r.label in CAPTION_LABELS for r in regions])
+        return [regions[i] for i in reading_order(boxes, floats, captions)]
 
     # ------------------------------------------------------------------
     # Stage 6 – Merge adjacent blocks

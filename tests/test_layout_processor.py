@@ -618,9 +618,40 @@ def test_float_starting_column_counts_boxes_below_too():
 
 def test_narrow_caption_follows_its_picture():
     """Codex repro: a caption too narrow to hold a column stays with its picture."""
-    assert _float_order({"c1": (0, 0, 100, 100), "c2": (120, 0, 220, 100),
-                         "fig": (0, 110, 220, 200), "cap": (80, 210, 140, 230)},
-                        {"fig", "cap"}) == ["c1", "fig", "cap", "c2"]
+    from newspaper_ocr.layout_processor import reading_order
+    named = {"c1": (0, 0, 100, 100), "c2": (120, 0, 220, 100),
+             "fig": (0, 110, 220, 200), "cap": (80, 210, 140, 230)}
+    names = list(named)
+    order = reading_order(np.asarray([named[k] for k in names], float),
+                          [n in ("fig", "cap") for n in names], [n == "cap" for n in names])
+    assert [names[i] for i in order] == ["c1", "fig", "cap", "c2"]
+
+
+def test_picture_below_another_picture_keeps_its_own_column():
+    """Codex repro: only captions attach to the float above them."""
+    order = _float_order({"LT": (0, 0, 100, 90), "LB": (0, 220, 100, 300),
+                          "RT": (120, 0, 220, 90), "RB": (120, 220, 220, 300),
+                          "left_picture": (0, 100, 180, 150),
+                          "right_picture": (120, 160, 220, 200)},
+                         {"left_picture", "right_picture"})
+    assert order.index("right_picture") > order.index("RT")
+
+
+def test_floats_at_the_same_point_keep_column_order():
+    """Codex repro: after-a-box sorts before before-the-next-box."""
+    assert _float_order({"LT": (0, 0, 100, 90), "left_picture": (0, 100, 100, 150),
+                         "right_picture": (120, 0, 220, 90), "RB": (120, 100, 220, 150)},
+                        {"left_picture", "right_picture"}) == [
+        "LT", "left_picture", "right_picture", "RB"]
+
+
+def test_same_row_box_does_not_block_the_share_fallback():
+    """Codex repro: a narrow caption beside a same-row box stays in its column."""
+    order = _float_order({"LT": (0, 0, 100, 90), "side_text": (20, 95, 60, 130),
+                          "LB": (0, 140, 100, 220), "RT": (120, 0, 220, 90),
+                          "RB": (120, 140, 220, 220), "narrow_caption": (0, 100, 40, 130)},
+                         {"narrow_caption"})
+    assert order.index("narrow_caption") < order.index("RT")
 
 
 def test_title_inside_a_text_box_does_not_delete_the_text():
