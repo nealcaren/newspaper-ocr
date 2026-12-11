@@ -304,3 +304,28 @@ class TestTiledDetect:
         det.tiled, det.tile_overlap, det.tile_grid, det.tile_split = "auto", 0.15, None, False
         det.detect(Image.new("RGB", (2400, 3000), "white"))
         assert len(calls) == 1
+
+
+def test_stitch_keeps_text_apart_from_noise():
+    """Codex repro: a text piece and an overlapping abandon piece from the next
+    tile don't merge (the merged box would be dropped as noise)."""
+    from newspaper_ocr.detectors.doclayout import Box, stitch
+    out = stitch([Box(300, 50, 600, 120, "plain_text", 0.6, 0),
+                  Box(400, 52, 700, 118, "abandon", 0.9, 1)], 4000, 4000)
+    assert sorted(b.label for b in out) == ["abandon", "plain_text"]
+
+
+def test_stitch_never_merges_two_boxes_of_one_tile():
+    """Codex repro: a broad box in the next tile doesn't chain two separate
+    boxes of one tile into one."""
+    from newspaper_ocr.detectors.doclayout import Box, stitch
+    out = stitch([Box(100, 100, 600, 130, "plain_text", 0.9, 0),
+                  Box(100, 150, 600, 180, "plain_text", 0.9, 0),
+                  Box(100, 90, 600, 190, "plain_text", 0.8, 1)], 4000, 4000)
+    assert len(out) >= 2
+
+
+def test_narrow_block_mid_page_is_not_a_sliver():
+    from newspaper_ocr.detectors.doclayout import Box, _sliver
+    assert not _sliver(Box(1950, 100, 2050, 900, "plain_text", 0.9, 0), 4000)
+    assert _sliver(Box(10, 100, 110, 900, "plain_text", 0.9, 0), 4000)

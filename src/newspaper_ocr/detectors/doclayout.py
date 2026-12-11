@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from newspaper_ocr.labels import NOISE, labels_with
+from newspaper_ocr.labels import NOISE, labels_with, role
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.models import BBox, PageLayout, Region
 
@@ -309,14 +309,17 @@ def stitch(boxes: list[Box], w: int, h: int, tol: int | None = None) -> list[Box
     """Merge the boxes of overlapping tiles into one set of page boxes.
 
     Boxes from different tiles that show the same block (see
-    :func:`_same_block`) are grouped, transitively so a block cut by both seams
+    :func:`_same_block`) and have the same role (a text piece doesn't join an
+    ``abandon`` piece) are grouped, transitively so a block cut by both seams
     rejoins from four pieces, and each group becomes the union of its boxes,
-    with the label and confidence of its most confident member.  Boxes from the
-    same tile are never merged with each other.
+    with the label and confidence of its most confident member.  A group never
+    holds two boxes from the same tile, even through a chain of other tiles'
+    boxes, so distinct blocks a tile separated stay separate.
     """
     if tol is None:
         tol = max(4, round(0.004 * max(w, h)))
     parent = list(range(len(boxes)))
+    tiles = {i: {b.tile} for i, b in enumerate(boxes)}   # tiles in each group
 
     def find(i: int) -> int:
         while parent[i] != i:
@@ -327,8 +330,11 @@ def stitch(boxes: list[Box], w: int, h: int, tol: int | None = None) -> list[Box
     for i, a in enumerate(boxes):
         for j in range(i + 1, len(boxes)):
             b = boxes[j]
-            if a.tile != b.tile and find(i) != find(j) and _same_block(a, b, w, h, tol):
-                parent[find(j)] = find(i)
+            ri, rj = find(i), find(j)
+            if (ri != rj and not tiles[ri] & tiles[rj] and role(a.label) == role(b.label)
+                    and _same_block(a, b, w, h, tol)):
+                parent[rj] = ri
+                tiles[ri] |= tiles.pop(rj)
     groups: dict[int, list[Box]] = {}
     for i, b in enumerate(boxes):
         groups.setdefault(find(i), []).append(b)
@@ -377,7 +383,9 @@ def reconcile(full: list[Box], fine: list[Box], split: bool = False,
     figures, and its low-confidence boxes for the layout processor's rescue).
     A tile box is added, tagged ``source="tile"``, where the full-page boxes
     the layout processor would read (see :func:`_survivors`) cover less than
-    :data:`ADD_MAX_COVER` of it: a block the full pass missed or only saw at
+    :data:`ADD_MAX_COVER` of it (this mirrors the layout processor's defaults,
+    so with ``layout_processing=False`` a tile box can duplicate a
+    low-confidence full-page box): a block the full pass missed or only saw at
     low confidence.  A low-confidence box that would only get in by rescue
     gives way to confident tile boxes covering :data:`REPLACE_MIN_COVER` of it.
     Tile boxes go in most confident first, each counting as cover for the
@@ -392,7 +400,7 @@ def reconcile(full: list[Box], fine: list[Box], split: bool = False,
     if split:
         kept = []
         for f in out:
-            kids = [t for t in fine if t.conf >= ACCEPT_CONF
+            kids = [t for t in fine if t.conf >= ACCEPT_CONF and t.label not in _NOISE
                     and _inter(t, f) >= 0.8 * t.area and t.area < 0.9 * f.area]
             if (f.conf >= ACCEPT_CONF and f.label in _SPLITTABLE and len(kids) >= 2
                     and _covered(f, kids) >= 0.85):
@@ -439,12 +447,14 @@ def reconcile(full: list[Box], fine: list[Box], split: bool = False,
 
 
 def _sliver(b: Box, page_w: int | None) -> bool:
-    """A tall strip a few letters wide: the cut-off edge of the facing page or
-    a gutter, which a tile sees at a scale the full page doesn't."""
+    """A tall strip a few letters wide at the left or right edge of the page:
+    the cut-off edge of the facing page, which a tile sees at a scale the full
+    page doesn't.  A narrow block elsewhere on the page is kept."""
     if page_w is None:
         return False
     w, h = b.x1 - b.x0, b.y1 - b.y0
-    return w < SLIVER_FRAC * page_w and h > 4 * w
+    near_edge = b.x0 < 2 * SLIVER_FRAC * page_w or b.x1 > page_w * (1 - 2 * SLIVER_FRAC)
+    return w < SLIVER_FRAC * page_w and h > 4 * w and near_edge
 
 
 def _survivors(full: list[Box]) -> list[Box]:
