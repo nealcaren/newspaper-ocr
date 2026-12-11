@@ -38,6 +38,9 @@ import click
               help="Confidence threshold (0-100) below which fallback is used (default: 70)")
 @click.option("--no-residual", is_flag=True,
               help="Disable the residual second pass (on by default for region recognizers)")
+@click.option("--no-short-read-check", is_flag=True,
+              help="Don't re-read boxes a region recognizer read short (on by default "
+                   "when Tesseract is installed; extra reads on hosted APIs are billed)")
 @click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]),
               help="plain (default): strip HTML tables, LaTeX and Markdown from "
                    "VLM output; raw: keep the model's markup")
@@ -61,7 +64,7 @@ import click
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, markup, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -125,6 +128,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         fallback=fallback,
         fallback_threshold=fallback_threshold,
         residual_ocr=False if no_residual else "auto",
+        short_read_check=False if no_short_read_check else "auto",
         markup=markup,
     )
 

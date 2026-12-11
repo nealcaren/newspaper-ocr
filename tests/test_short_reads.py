@@ -149,3 +149,19 @@ def test_masked_crops_get_no_page_context():
     r.engine = "residual"
     names = [n for n, _ in short_reads._variants(r, PAGE)]
     assert "context" not in names and "pad" in names
+
+
+def test_auto_is_on_for_region_recognizers_with_tesseract(monkeypatch):
+    import shutil
+    from newspaper_ocr import Pipeline
+    from newspaper_ocr.detectors.base import Detector
+
+    class D(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, regions=[], width=1, height=1)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tesseract")
+    rec = VariantReader("x", (1, 1))
+    assert Pipeline(detector=D(), recognizer=rec, output="text").short_read_check
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert not Pipeline(detector=D(), recognizer=rec, output="text").short_read_check
