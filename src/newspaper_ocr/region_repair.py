@@ -8,10 +8,11 @@ reading order). Some defects only become visible once you have the recognized
 Passes
 ------
 1. **Lossless dedup** — drop a region only when provably redundant: near-identical
-   box (IoU >= ``iou_dup``, keep the higher-``status``/longer read) or strict
-   substring containment (inner text is a substring of the outer). No fuzzy/token
-   dropping: a full-column read and its paragraph reads each carry OCR-variant
-   tokens the other lacks, so fuzzy dropping would lose unique text.
+   box (IoU >= ``iou_dup``, keep the higher-``status``/longer read, and append any
+   passage of ``FOLD_MIN_WORDS``+ words only the dropped read has; a single
+   misread word is the same text, not new text) or strict substring containment
+   (inner text is a substring of the outer). Overlap that is only partial is
+   left to :func:`drop_repeated_lines`.
 2. **Container split** — PP-DocLayout often emits BOTH a tall full-column read AND
    the paragraph reads inside it (different shapes, so geometric dedup misses
    them; after OCR the text is duplicated). When a tall region shares a column
@@ -75,26 +76,42 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
-def fold_new_lines(kept: str, dropped: str, min_shared: float = 0.6) -> str:
-    """Append to *kept* the lines of *dropped* it doesn't already have.
+#: A run of at least this many words the kept read lacks counts as new text
+#: when folding a near-duplicate read; shorter runs are misreads of the same text.
+FOLD_MIN_WORDS = 4
 
-    A line counts as present when at least *min_shared* of its word 3-grams
-    occur in *kept* (lines under three words: when its text occurs in *kept*),
-    so a re-read of the same paragraph that differs by a misread word adds
-    nothing, while a line only *dropped* has is kept (issue #40).
+_WORD_SPAN = re.compile(r"[A-Za-z0-9]+")
+
+
+def fold_new_text(kept: str, dropped: str, min_words: int = FOLD_MIN_WORDS) -> str:
+    """Append to *kept* the passages of *dropped* it doesn't already have.
+
+    A word of *dropped* is covered when a word pair through it occurs in
+    *kept*.  Each run of at least *min_words* uncovered words is appended as
+    its own line, cut from *dropped* as written.  So a re-read of the same
+    paragraph that differs by a misread word adds nothing, while a sentence
+    only *dropped* has is kept, whether or not the reads break lines in the
+    same places (issue #40).
     """
-    grams = _trigrams(kept)
-    flat = _norm(kept)
-    new = []
-    for line in (dropped or "").split("\n"):
-        g = _trigrams(line)
-        if g:
-            if len(g & grams) >= min_shared * len(g):
-                continue
-        elif not _norm(line) or _norm(line) in flat:
-            continue
-        new.append(line)
-    return "\n".join([kept] + new).strip() if new else (kept or "")
+    kw = [w.lower() for w in _WORD_SPAN.findall(kept or "")]
+    pairs = {(kw[i], kw[i + 1]) for i in range(len(kw) - 1)}
+    spans = list(_WORD_SPAN.finditer(dropped or ""))
+    words = [m.group().lower() for m in spans]
+    covered = [False] * len(words)
+    for i in range(len(words) - 1):
+        if (words[i], words[i + 1]) in pairs:
+            covered[i] = covered[i + 1] = True
+    new, start = [], None
+    for i, c in enumerate(covered + [True]):
+        if not c and start is None:
+            start = i
+        elif c and start is not None:
+            if i - start >= min_words:
+                # up to the next word, so trailing punctuation comes along
+                end = spans[i].start() if i < len(spans) else len(dropped)
+                new.append(dropped[spans[start].start():end].strip())
+            start = None
+    return "\n".join([kept or ""] + new).strip() if new else (kept or "")
 
 
 def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
@@ -144,7 +161,7 @@ def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
     """Remove text another region already has.
 
     First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
-    goes when its box nearly matches another's (IoU >= 0.6; any lines unique to
+    goes when its box nearly matches another's (IoU >= 0.6; any passage unique to
     it are folded into the kept read) or when it sits inside another region
     and its text is a substring of that region's.  MinerU2.5 occasionally emits
     a page's layout as overlapping boxes over the same text — which pages tip
@@ -234,8 +251,8 @@ class RegionRepair:
                     v = j if keep_i else i
                     u = i if keep_i else j
                     if self.lossless:
-                        regions[u].text = fold_new_lines(regions[u].text or "",
-                                                         regions[v].text or "")
+                        regions[u].text = fold_new_text(regions[u].text or "",
+                                                        regions[v].text or "")
                     drop[v] = True
                     self.actions.append(("dup", v))
                     if v == i:
