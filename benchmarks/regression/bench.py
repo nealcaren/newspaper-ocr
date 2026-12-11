@@ -253,38 +253,45 @@ def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
     fill wrapped around it, so changes there still take effect.  Returns the
     hit/miss counters, or None when the pipeline has no MinerU detector.
     """
+    import inspect
     import newspaper_ocr
     from newspaper_ocr.detectors.mineru import MineruDetector
+    from newspaper_ocr.layout_processor import insert_in_order
     from newspaper_ocr.models import BBox, PageLayout, Region
     target = getattr(detector, "primary", detector)
     if not isinstance(target, MineruDetector):
         return None
     root = Path(newspaper_ocr.__file__).resolve().parent
     h = hashlib.sha1(type(target).__qualname__.encode())
-    # Not layout_processor.py, though MinerU's tile join calls insert_in_order:
-    # a branch changing layout processing would otherwise always re-detect.
     for f in (root / "detectors" / "mineru.py", root / "_mineru.py"):
         h.update(f.read_bytes())
+    # MinerU's tile join calls insert_in_order; hash that function alone, so a
+    # branch changing other layout processing still reuses main's layouts.
+    h.update(inspect.getsource(insert_in_order).encode())
     ns = f"{namespace}|layout|{h.hexdigest()[:16]}|{json.dumps(_settings(target), sort_keys=True)}"
     db = sqlite3.connect(path, check_same_thread=False)
     db.execute("CREATE TABLE IF NOT EXISTS layouts (k TEXT PRIMARY KEY, v TEXT)")
     stats = {"hit": 0, "miss": 0}
     detect = target.detect
+    lock = threading.Lock()
+
+    def load(v, image):
+        regions = [Region(bbox=BBox(*r["bbox"]), image=image.crop(tuple(r["bbox"])),
+                          label=r["label"], confidence=r["confidence"],
+                          source=r.get("source", ""))
+                   for r in v["regions"]]
+        target.last_tiles = v.get("last_tiles", 1)
+        return PageLayout(image=image, regions=regions, width=v["width"],
+                          height=v["height"], lines_detected=v["lines_detected"],
+                          ordered=v["ordered"])
 
     def cached(image):
         k = hashlib.sha1(f"{ns}|{image.mode}|{image.size}".encode() + image.tobytes()).hexdigest()
-        row = db.execute("SELECT v FROM layouts WHERE k=?", (k,)).fetchone()
+        with lock:
+            row = db.execute("SELECT v FROM layouts WHERE k=?", (k,)).fetchone()
         if row:
             stats["hit"] += 1
-            v = json.loads(row[0])
-            regions = [Region(bbox=BBox(*r["bbox"]), image=image.crop(tuple(r["bbox"])),
-                              label=r["label"], confidence=r["confidence"],
-                              source=r.get("source", ""))
-                       for r in v["regions"]]
-            target.last_tiles = v.get("last_tiles", 1)
-            return PageLayout(image=image, regions=regions, width=v["width"],
-                              height=v["height"], lines_detected=v["lines_detected"],
-                              ordered=v["ordered"])
+            return load(json.loads(row[0]), image)
         stats["miss"] += 1
         layout = detect(image)
         v = dict(width=layout.width, height=layout.height, ordered=layout.ordered,
@@ -293,9 +300,13 @@ def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
                  regions=[dict(bbox=list(r.bbox.to_tuple()), label=r.label,
                                confidence=r.confidence, source=r.source)
                           for r in layout.regions])
-        db.execute("INSERT OR REPLACE INTO layouts VALUES (?, ?)", (k, json.dumps(v)))
-        db.commit()
-        return layout
+        # First writer wins: if a concurrent job stored a layout for this page
+        # meanwhile, use that one, so every run converges on the same layout.
+        with lock:
+            db.execute("INSERT OR IGNORE INTO layouts VALUES (?, ?)", (k, json.dumps(v)))
+            db.commit()
+            stored = db.execute("SELECT v FROM layouts WHERE k=?", (k,)).fetchone()[0]
+        return layout if stored == json.dumps(v) else load(json.loads(stored), image)
 
     target.detect = cached
     return stats
