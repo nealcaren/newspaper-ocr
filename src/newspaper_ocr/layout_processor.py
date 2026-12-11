@@ -45,6 +45,11 @@ _OCR_LABELS = {"text", "paragraph_title", "doc_title", "figure_title"}
 # low-confidence rescue either.
 _PICTURE_LABELS = frozenset({"image", "image_block"})
 
+# Title labels across detectors: PaddleX doc_title/paragraph_title, DocLayout-YOLO
+# and MinerU title, AS-YOLO headline/masthead (issue #39).
+_TITLE_LABELS = frozenset({"doc_title", "paragraph_title", "title", "headline",
+                           "masthead"})
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -370,7 +375,7 @@ class LayoutProcessor:
         if len(regions) < 2:
             return regions
 
-        title_labels = {"doc_title", "paragraph_title"}
+        title_labels = _TITLE_LABELS
         remove: set[int] = set()
 
         for i in range(len(regions)):
@@ -640,7 +645,7 @@ class LayoutProcessor:
         if not regions:
             return regions
 
-        title_labels = {"doc_title", "paragraph_title"}
+        title_labels = _TITLE_LABELS
         merged: list[Region] = []
         current: Region | None = None
 
