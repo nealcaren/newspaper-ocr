@@ -6,7 +6,8 @@
 #   sbatch --export=ALL,CONFIG=mineru-dl,LABEL=main,REPO=... longleaf.sbatch
 #
 # REPO is a checkout of the branch under test; its src/ shadows the installed
-# package. The envs need different vLLMs (as in #35): MinerU's no-repeat logits
+# package. BENCH (default: REPO's own) is the bench.py to run, so a branch made
+# before the harness existed can be measured with main's harness. The envs need different vLLMs (as in #35): MinerU's no-repeat logits
 # processor needs vllm<0.29, and GLM-OCR's MTP weights need 0.31.
 #SBATCH --job-name=nocr-bench
 #SBATCH --partition=l40-gpu
@@ -65,6 +66,7 @@ case "$CONFIG" in
   *) echo "unknown CONFIG=$CONFIG"; exit 2 ;;
 esac
 python -c "import newspaper_ocr, vllm; print(newspaper_ocr.__file__, 'vllm', vllm.__version__)"
-python "$REPO/benchmarks/regression/bench.py" run "$CONFIG" --label "$LABEL" \
+BENCH=${BENCH:-$REPO/benchmarks/regression/bench.py}
+python "$BENCH" run "$CONFIG" --label "$LABEL" \
   --newsbench "$NEWSBENCH" --cache "$CACHE" --out "$OUT" ${NO_CACHE:+--no-cache} \
   ${FORCE:+--force} "${EXTRA[@]}"
