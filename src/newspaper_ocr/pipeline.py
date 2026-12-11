@@ -50,7 +50,7 @@ class Pipeline:
         rescue_empty_reads: bool = True,
         cjk_filter: bool = True,
         picture_text_filter: bool | str = "auto",
-        short_read_check: bool = False,
+        short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
@@ -172,8 +172,13 @@ class Pipeline:
         self.picture_text_filter = bool(picture_text_filter)
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
-        # reads of the few sparse boxes (see short_reads; issue #54).
-        self.short_read_check = short_read_check
+        # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
+        # turns it on for region recognizers when Tesseract is installed.
+        if short_read_check == "auto":
+            import shutil
+            short_read_check = (isinstance(self.recognizer, RegionRecognizer)
+                                and shutil.which("tesseract") is not None)
+        self.short_read_check = bool(short_read_check)
 
         # Read the text in picture regions (see _read_pictures).  "auto" runs
         # it for recognizers that flag themselves safe for it (MinerU).

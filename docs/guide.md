@@ -525,6 +525,31 @@ over pages with complete gold it lifts mean bowF1 0.961 → 0.980 and CER 0.919 
 detector there is little left uncovered, so residual is a near-no-op — it matters
 most for the dependency-light PaddleX path.
 
+### Re-reading short reads
+
+A region recognizer sometimes reads only part of a box it was given: a garbled
+line or two of a paragraph, the right edge of each line, a few words of a tall
+strip. On the 19 NewsBench pages almost all of MinerU's missed text was in boxes
+like that. With `short_read_check` (default `"auto"`: on for region recognizers
+when the `tesseract` binary is installed), boxes whose read is sparse for their
+size are read by Tesseract as evidence, and a box with many more confident
+Tesseract words than words in its read is re-read with a white margin, a little
+page context, a 2× upscale and in bands. The re-read that agrees best with
+Tesseract's words replaces the original (kept in `text_primary`) if it's clearly
+better; the words still come from the recognizer.
+
+It costs about 0.3 s of Tesseract per page plus a few re-reads of flagged boxes.
+On NewsBench it cut MinerU's missed text from 1.26% to 0.24% and flagged nothing
+for GLM-OCR. Turn it off with `short_read_check=False`.
+
+### Photo noise (Tesseract)
+
+Every region is read, pictures included, and Tesseract reads a photo as strings
+of letter-like noise. `picture_text_filter` (default `"auto"`: on for line
+recognizers such as Tesseract) blanks a picture's read when under 30% of its
+words occur in the page's other text; real copy inside an illustrated ad mostly
+shares the page's words and is kept. The original read stays in `text_primary`.
+
 ## Phase 3: Post-Processing
 
 ### Text Cleaning
