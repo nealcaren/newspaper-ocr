@@ -557,6 +557,11 @@ newspaper-ocr issue.pdf --detector mineru-vllm --hole-fill-detector doclayout_yo
     --backend mineru-vllm --outdir results/ --output json
 ```
 
+The `mineru-vllm` extra pins `vllm<0.29`: `mineru-vl-utils` 2.0.x registers
+its no-repeat logits processor through the interface vLLM 0.29 replaced, and
+the engine fails at startup on newer releases. GLM-OCR's MTP weights need a
+newer vLLM, so run MinerU and a vLLM-served GLM-OCR from separate environments.
+
 Measured on 30 *Daily Tar Heel* pages (L40S): 259 s on `mineru-vllm` vs
 5,492 s on `mineru`. Most of the gap is batching, the rest is MinerU's
 no-repeat logits processor, which vLLM runs and transformers doesn't: two pages
