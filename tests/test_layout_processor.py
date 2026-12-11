@@ -582,3 +582,16 @@ def test_picture_under_a_wide_headline_still_follows_its_own_column():
     order = [names[i] for i in reading_order(np.asarray([named[k] for k in names], float),
                                              [n == "fig" for n in names])]
     assert order == ["head", "c1", "c2", "fig", "c3"]
+@pytest.mark.parametrize("label", ["title", "headline", "masthead"])
+def test_other_detectors_titles_are_titles(label):
+    """DocLayout-YOLO/MinerU 'title' and AS-YOLO 'headline'/'masthead' win
+    title-vs-text dedup and aren't merged into body text (#39)."""
+    lp = LayoutProcessor()
+    title = _region(0, 0, 200, 80, label=label, confidence=0.8)
+    text = _region(5, 5, 195, 75, label="plain_text", confidence=0.95)
+    assert [r.label for r in lp._deduplicate([title, text])] == [label]
+
+    page = _img(200, 400)
+    head = _region(0, 0, 200, 50, label=label, text="Title")
+    body = _region(0, 60, 200, 150, label="plain_text", text="Body")
+    assert [r.label for r in lp._merge_adjacent([head, body], page)] == [label, "plain_text"]
