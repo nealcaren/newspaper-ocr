@@ -337,3 +337,30 @@ def test_failed_union_reread_is_flagged():
     r = Region(bbox=BBox(900, 100, 1500, 400), image=None, label="text", text="d\ne\nf")
     out = _join_spanning(img, [(0, 1000, [l]), (1000, 2000, [r])], 100, lambda box: None)
     assert len(out) == 1 and out[0].status == "chunked_partial"
+
+
+def test_two_reads_of_one_headline_are_a_duplicate_not_halves():
+    from newspaper_ocr.detectors.ovis import _join_spanning, _own
+    img = page(2000, 1000)
+    l = Region(bbox=BBox(870, 100, 1080, 160), image=None, label="doc_title",
+               text="CITY COUNCIL APPROVES NEW PARK")
+    r = Region(bbox=BBox(900, 100, 1110, 160), image=None, label="doc_title",
+               text="CITY COUNCIL APPROVES THE NEW PARK")
+    out = _join_spanning(img, _own(img, [(0, 1000, [l]), (1000, 2000, [r])], 100), 100)
+    assert [x.text for x in out] == ["CITY COUNCIL APPROVES THE NEW PARK"]
+
+
+def test_whole_union_reread_clears_an_earlier_seam_failure():
+    from newspaper_ocr.detectors.ovis import _join_spanning
+    img = page(3000, 1000)
+    mk = lambda x0, x1, t: Region(bbox=BBox(x0, 100, x1, 400), image=None, label="text", text=t)
+    pieces = [(0, 1000, [mk(500, 1100, "a\nb\nc")]),
+              (1000, 2000, [mk(900, 2100, "d\ne\nf")]),
+              (2000, 3000, [mk(1900, 2500, "g\nh\ni")])]
+    calls = []
+    def reread(box):
+        calls.append(box)
+        return None if len(calls) == 1 else "the whole block"   # first seam fails, second covers all
+    out = _join_spanning(img, pieces, 100, reread)
+    assert [x.text for x in out] == ["the whole block"] and out[0].status == "ok"
+    assert calls[-1] == BBox(500, 100, 2500, 400)

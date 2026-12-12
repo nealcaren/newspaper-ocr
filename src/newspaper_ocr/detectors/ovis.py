@@ -142,9 +142,9 @@ class OvisOcr3Detector(Detector):
                 return None
             return None if reply.truncated or not reply.text.strip() else reply.text.strip()
 
+        cut_off = self.last_incomplete           # a band read stayed cut off
         out = _join_spanning(image, pieces, ov, reread)
-        if any(r.status == "chunked_partial" for r in out):
-            self.last_incomplete = True
+        self.last_incomplete = cut_off or any(r.status == "chunked_partial" for r in out)
         return out
 
 
@@ -161,8 +161,10 @@ def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
     centres can each fall in the *other* band's core.  Such pairs (heavy
     overlap near the cut) are settled first: the copy that doesn't run off its
     band's image wins, then the one centred in its own core, then the left one.
-    A pair that both run off their images, each reaching past the other's far
-    end, are halves of one wider block, not copies: both are kept, for
+    Two reads of the same text (word containment of 80% or more) are one
+    block: the fuller read is kept.  A pair that both run off their images,
+    each reaching past the other by a quarter of their joint width, with
+    different text, are halves of one wider block: both are kept, for
     :func:`_join_spanning` to merge.
     Every other block is kept by the band whose core holds its centre, which
     drops the slivers of neighbouring columns a band also sees.
@@ -185,14 +187,20 @@ def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
                 if ix <= 0 or iy <= 0 or ix * iy < 0.6 * min(_area(l.bbox), _area(r.bbox)):
                     continue
                 l_cut, r_cut = l.bbox.x1 >= edge_l - tol, r.bbox.x0 <= edge_r + tol
-                if (l_cut and r_cut and r.bbox.x0 - l.bbox.x0 > tol
-                        and r.bbox.x1 - l.bbox.x1 > tol):
-                    # Both run off their images and each reaches past the other's
-                    # far end: two halves of one wider block, not two copies of
-                    # one block.  Keep both for _join_spanning to merge.
+                union = max(l.bbox.x1, r.bbox.x1) - min(l.bbox.x0, r.bbox.x0)
+                reach = 0.25 * union
+                if (l_cut and r_cut and r.bbox.x0 - l.bbox.x0 > reach
+                        and r.bbox.x1 - l.bbox.x1 > reach and not _same_text(l.text, r.text)):
+                    # Both run off their images and each reaches well past the
+                    # other (a quarter of their joint width), with different
+                    # text: two halves of one wider block, not two reads of one
+                    # block.  Keep both for _join_spanning to merge.
                     keep.update((id(l), id(r)))
                     continue
-                if l_cut != r_cut:
+                if _same_text(l.text, r.text) and l.text.strip() and r.text.strip():
+                    # Two reads of one block: keep the fuller read.
+                    win = l if len(l.text.split()) >= len(r.text.split()) else r
+                elif l_cut != r_cut:
                     win = r if l_cut else l
                 else:
                     l_home = a0 <= (l.bbox.x0 + l.bbox.x1) / 2 < a1
@@ -206,6 +214,18 @@ def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
         out.append((c0, c1, [r for r in regions if id(r) not in drop and
                              (id(r) in keep or c0 <= (r.bbox.x0 + r.bbox.x1) / 2 < c1)]))
     return out
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Whether the shorter of two reads is (80%+ of its words) inside the longer."""
+    key = lambda t: [w for w in ("".join(c for c in x.lower() if c.isalnum()) for x in t.split()) if w]
+    wa, wb = key(a), key(b)
+    if not wa or not wb:
+        return False
+    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    from collections import Counter
+    inside = sum((Counter(short) & Counter(long_)).values())
+    return inside >= 0.8 * len(short)
 
 
 def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
@@ -228,6 +248,7 @@ def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]
     tol = max(4, ov // 4)
     out: list[Region] = []
     prev: list[Region] = []
+    own: dict[int, str] = {}              # merged block -> status of its parts' reads
     for i, (c0, c1, regions) in enumerate(pieces):
         if i == 0:
             out.extend(regions)
@@ -256,12 +277,19 @@ def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]
             text = None if short or reread is None else reread(b)
             match.bbox, match.image = b, image.crop(b.to_tuple())
             match.text = text if text is not None else _concat_overlap(match.text, r.text)
+            # Status from the parts' own reads (a band cut off), not from seams.
+            base = own.get(id(match), match.status)
             if r.status != "ok":
-                match.status = r.status
+                base = r.status
+            own[id(match)] = base
             if text is None and not short:
                 # The whole-block re-read failed: the joined text has the left
                 # lines then the right lines -- flag it for the recovery ladder.
                 match.status = "chunked_partial"
+            else:
+                # Joined cleanly (or re-read whole, which covers any earlier
+                # seam): back to what the parts' reads said.
+                match.status = base
             # The merged block now reaches this piece's right edge too, so a block
             # spanning a third piece joins it, not the absorbed part.
             this.append(match)
