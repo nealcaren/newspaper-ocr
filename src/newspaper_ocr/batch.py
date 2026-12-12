@@ -107,7 +107,7 @@ def run_batch(
     sources = [Path(x) for x in inputs]
     # An output path that is one of the inputs (e.g. -o pdf --outdir . beside a
     # PDF input) would destroy that input; such pages fail instead.
-    protected = {p.resolve() for p in sources}
+    protected = {p.resolve() for p in sources} | {_file_id(p) for p in sources if p.exists()}
     try:
         for source in sources:
             for record in _run_source(pipe, source, outdir, fmt, pages, rotate, dpi,
@@ -154,9 +154,16 @@ def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, ro
             )
 
 
+def _file_id(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino)
+
+
 def _run_page(pipe, task: _Page, load, skip_existing: bool, fmt: str = "text",
               protected=frozenset()) -> dict:
-    if task.output.resolve() in protected:
+    # By path, and by file identity: on a case-insensitive volume (macOS)
+    # page.pdf and PAGE.PDF resolve differently but are one file.
+    if task.output.resolve() in protected or (task.output.exists() and _file_id(task.output) in protected):
         return _record(task, "error", 0.0, error=FileExistsError(
             f"output {task.output} is one of the inputs; choose another --outdir"))
     if skip_existing and task.output.exists():

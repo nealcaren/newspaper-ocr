@@ -248,11 +248,21 @@ def test_formatters_accept_lines_without_words():
 
 
 def test_alto_block_ids_are_valid_and_unique():
+    for ids_in in (("123", "123"), ("a", "a_l0"), ("a b", "a_b")):
+        layout = layout_with_words()
+        layout.regions[0].id, layout.regions[1].id = ids_in
+        root = ET.fromstring(AltoFormatter().format(layout))
+        ids = [e.get("ID") for e in root.iter() if e.get("ID")]
+        assert all(i[0].isalpha() or i[0] == "_" for i in ids) and len(set(ids)) == len(ids), ids_in
+    # three regions a, a_2, a: the suffixed candidate is rechecked
     layout = layout_with_words()
-    layout.regions[0].id, layout.regions[1].id = "123", "123"
-    root = ET.fromstring(AltoFormatter().format(layout))
-    ids = [e.get("ID") for e in root.iter(ALTO + "TextBlock")]
-    assert all(i[0].isalpha() or i[0] == "_" for i in ids) and len(set(ids)) == len(ids)
+    img = layout.image
+    extra = Region(bbox=BBox(10, 100, 300, 150), image=img.crop((10, 100, 300, 150)), label="text", text="more")
+    layout.regions.append(extra)
+    for r, rid in zip(layout.regions, ("a", "a_2", "a")):
+        r.id = rid
+    ids = [e.get("ID") for e in ET.fromstring(AltoFormatter().format(layout)).iter() if e.get("ID")]
+    assert len(set(ids)) == len(ids)
 
 
 def test_searchable_pdf_long_s_and_missing_scripts(tmp_path):
@@ -264,7 +274,30 @@ def test_searchable_pdf_long_s_and_missing_scripts(tmp_path):
     r = Region(BBox(10, 10, 600, 60), img, "text", text="x",
                lines=[Line(BBox(20, 20, 320, 50), None, "", 1.0, words)])
     path = tmp_path / "s.pdf"
-    with pytest.warns(UserWarning, match="font_file"):
+    with pytest.warns(UserWarning) as caught:
         write_pdf([(PageLayout(image=img, regions=[r], width=800, height=200), None)], path, dpi=72)
+    said = " ".join(str(w.message) for w in caught)
+    assert "font_file" in said and "ſ->s" in said and "right-to-left" in said
     page = pymupdf.open(path)[0]
     assert page.search_for("Congress") and "\x00" not in page.get_text()
+
+
+def test_batch_catches_a_case_variant_of_an_input(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    from newspaper_ocr.batch import run_batch
+    probe = tmp_path / "Probe"
+    probe.write_text("x")
+    if not (tmp_path / "probe").exists():
+        pytest.skip("case-sensitive filesystem")
+    Image.new("RGB", (200, 100), "white").save(tmp_path / "page.jpg")
+    doc = pymupdf.open(); doc.new_page(); doc.save(tmp_path / "PAGE.PDF")
+    before = (tmp_path / "PAGE.PDF").read_bytes()
+
+    class Pipe:
+        formatter = None
+        def analyze(self, image):
+            image = Image.open(image) if not isinstance(image, Image.Image) else image
+            return PageLayout(image=image.convert("RGB"), regions=[], width=image.width, height=image.height)
+
+    summary = run_batch(Pipe(), [tmp_path / "page.jpg", tmp_path / "PAGE.PDF"], tmp_path, "pdf")
+    assert (tmp_path / "PAGE.PDF").read_bytes() == before and summary.counts["error"] >= 1

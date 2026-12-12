@@ -770,7 +770,10 @@ A region box that misses its column (stops short of the gutter, or is
 misplaced) is widened to the gutters, or relocated by searching a whole-page
 Tesseract read for its words. In ALTO the source is an `OtherTag` the `String`'s `TAGREFS` points at,
 and the confidence its `WC`; hOCR carries `x_wconf`; JSON lines carry `words`.
-`newspaper_ocr.searchable_pdf.write_pdf` writes several pages into one PDF.
+`newspaper_ocr.searchable_pdf.write_pdf` writes several pages into one PDF. Its
+text layer covers Latin, Greek, Cyrillic and CJK (`font_file=` for other
+scripts); long s `ſ` is written as `s`. Right-to-left scripts aren't supported
+in the text layer: they extract reversed, and the writer warns.
 Needs the `tesseract` binary.
 
 ### JSON schema

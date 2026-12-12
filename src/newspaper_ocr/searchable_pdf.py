@@ -44,12 +44,18 @@ def write_pdf(pages: list[tuple[PageLayout, str | Path | None]], path: str | Pat
     Greek, Cyrillic, CJK), or *font_file* for other scripts (Hebrew, Arabic).
     A character the font lacks is written in its compatibility form when that
     has a glyph (long s ``ſ`` as ``s``, the form a reader searches for);
-    characters still missing are left out, with a warning.
+    characters still missing are left out.  Both are reported in a warning.
+
+    Right-to-left scripts (Hebrew, Arabic) are not supported in the text layer:
+    words are written in logical order, which most viewers extract reversed.
+    A warning says so when such text is present.
     """
     import pymupdf
 
     font = pymupdf.Font(fontfile=str(font_file)) if font_file else pymupdf.Font(_FONT_NAME)
     missing: set[str] = set()
+    substituted: set[str] = set()
+    rtl = False
     doc = pymupdf.open()
     for layout, scan in pages:
         k = 72 / dpi
@@ -66,18 +72,28 @@ def write_pdf(pages: list[tuple[PageLayout, str | Path | None]], path: str | Pat
             lines = [ln for ln in region.lines if getattr(ln, "words", None)]
             if not lines:
                 if (region.text or "").strip():
-                    _put_region(page, pymupdf, _coverable(region.text, font, missing), region, k)
+                    _put_region(page, pymupdf, _coverable(region.text, font, missing, substituted), region, k)
                 continue
             for line in lines:
                 for w in getattr(line, "words", None) or []:
                     if w.hyphen == 2 or w.confidence < min_confidence:
                         continue
-                    text = _coverable(w.full if w.hyphen == 1 else w.text, font, missing)
+                    text = _coverable(w.full if w.hyphen == 1 else w.text, font, missing, substituted)
                     _put_word(page, pymupdf, font, text, w.bbox, k)
+        rtl = rtl or any(_is_rtl(r.text or "") or any(_is_rtl(w.text) for ln in r.lines
+                                                       for w in getattr(ln, "words", None) or [])
+                         for r in layout.regions)
+    if substituted:
+        warnings.warn("searchable PDF: written in compatibility form (searchable as such): "
+                      + " ".join(f"{c}->{unicodedata.normalize('NFKC', c)}" for c in sorted(substituted)))
     if missing:
         warnings.warn("searchable PDF: the text layer's font has no glyph for "
                       + " ".join(sorted(missing)[:20]) + "; pass font_file= with a font "
                       "covering them")
+    if rtl:
+        warnings.warn("searchable PDF: right-to-left text (Hebrew, Arabic) is written in "
+                      "logical order and most viewers extract it reversed; the text layer "
+                      "does not support RTL scripts")
     doc.subset_fonts()
     doc.save(str(path), garbage=1, deflate=True)
 
@@ -93,9 +109,14 @@ def _put_word(page, pymupdf, font, text: str, bbox, k: float) -> None:
                      morph=(pt, pymupdf.Matrix(r.width / tl, 1)))
 
 
-def _coverable(text: str, font, missing: set[str]) -> str:
+def _is_rtl(text: str) -> bool:
+    return any(unicodedata.bidirectional(c) in ("R", "AL") for c in text)
+
+
+def _coverable(text: str, font, missing: set[str], substituted: set[str]) -> str:
     """*text* with characters the font lacks replaced by their compatibility
-    form (NFKC) when that is covered, else left out and noted in *missing*."""
+    form (NFKC) when that is covered (noted in *substituted*), else left out
+    and noted in *missing*."""
     if all(font.has_glyph(ord(c)) or c.isspace() for c in text):
         return text
     out = []
@@ -106,6 +127,7 @@ def _coverable(text: str, font, missing: set[str]) -> str:
         alt = unicodedata.normalize("NFKC", c)
         if alt != c and all(font.has_glyph(ord(a)) for a in alt):
             out.append(alt)
+            substituted.add(c)
         else:
             missing.add(c)
     return "".join(out)

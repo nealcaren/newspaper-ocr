@@ -64,19 +64,26 @@ class AltoFormatter(Formatter):
                tags,
                f'<Layout><Page ID="p1" WIDTH="{layout.width}" HEIGHT="{layout.height}" '
                'PHYSICAL_IMG_NR="1"><PrintSpace>']
-        used: set[str] = set()
+        used: set[str] = {"ocr", "p1"} | {_tag_id("LT_", l) for l in labels} \
+            | {_tag_id("WS_", k) for k in SOURCES}
+
+        def issue(candidate: str) -> str:
+            """A document-unique ID (xs:ID: starts with a letter or _)."""
+            uid, n = candidate, 1
+            while uid in used:
+                n += 1
+                uid = f"{candidate}_{n}"
+            used.add(uid)
+            return uid
+
         for i, r in enumerate(regions):
-            # xs:ID must start with a letter or _, and sanitizing can collide.
-            bid = _tag_id("TB_", r.id or f"r{i}")
-            if bid in used:
-                bid = f"{bid}_{i}"
-            used.add(bid)
+            bid = issue(_tag_id("TB_", r.id or f"r{i}"))
             out.append(f'<TextBlock ID="{bid}" {_pos(r.bbox)} '
                        f'TAGREFS="{_tag_id("LT_", r.label)}">')
             lines = [ln for ln in r.lines if getattr(ln, "words", None)]
             if lines:
                 for j, ln in enumerate(lines):
-                    out.append(f'<TextLine ID="{bid}_l{j}" {_pos(ln.bbox)}>')
+                    out.append(f'<TextLine ID="{issue(f"{bid}_l{j}")}" {_pos(ln.bbox)}>')
                     last = len(ln.words) - 1
                     for k, w in enumerate(ln.words):
                         if k:
@@ -93,7 +100,7 @@ class AltoFormatter(Formatter):
                             out.append(f'<String CONTENT={quoteattr(w.text)} {attrs}/>')
                     out.append("</TextLine>")
             else:
-                out.append(f'<TextLine ID="{bid}_l0" {_pos(r.bbox)}>')
+                out.append(f'<TextLine ID="{issue(f"{bid}_l0")}" {_pos(r.bbox)}>')
                 ref = _tag_id("WS_", "region")
                 out.append("<SP/>".join(f'<String CONTENT={quoteattr(w)} TAGREFS="{ref}"/>'
                                         for w in (r.text or "").split()))

@@ -142,7 +142,10 @@ class OvisOcr3Detector(Detector):
                 return None
             return None if reply.truncated or not reply.text.strip() else reply.text.strip()
 
-        return _join_spanning(image, pieces, ov, reread)
+        out = _join_spanning(image, pieces, ov, reread)
+        if any(r.status == "chunked_partial" for r in out):
+            self.last_incomplete = True
+        return out
 
 
 def _area(b: BBox) -> int:
@@ -158,6 +161,9 @@ def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
     centres can each fall in the *other* band's core.  Such pairs (heavy
     overlap near the cut) are settled first: the copy that doesn't run off its
     band's image wins, then the one centred in its own core, then the left one.
+    A pair that both run off their images, each reaching past the other's far
+    end, are halves of one wider block, not copies: both are kept, for
+    :func:`_join_spanning` to merge.
     Every other block is kept by the band whose core holds its centre, which
     drops the slivers of neighbouring columns a band also sees.
     """
@@ -179,6 +185,13 @@ def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
                 if ix <= 0 or iy <= 0 or ix * iy < 0.6 * min(_area(l.bbox), _area(r.bbox)):
                     continue
                 l_cut, r_cut = l.bbox.x1 >= edge_l - tol, r.bbox.x0 <= edge_r + tol
+                if (l_cut and r_cut and r.bbox.x0 - l.bbox.x0 > tol
+                        and r.bbox.x1 - l.bbox.x1 > tol):
+                    # Both run off their images and each reaches past the other's
+                    # far end: two halves of one wider block, not two copies of
+                    # one block.  Keep both for _join_spanning to merge.
+                    keep.update((id(l), id(r)))
+                    continue
                 if l_cut != r_cut:
                     win = r if l_cut else l
                 else:
@@ -206,7 +219,8 @@ def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]
     most of their height -- become one block with the union box.  A short block
     (a headline: one line, a dozen words) gets the left text then the right
     minus the words both read; a longer one, whose lines interleave across the
-    seam, is read again whole with *reread* (falling back to the join).  A
+    seam, is read again whole with *reread*; if that fails the join is kept,
+    flagged ``chunked_partial``.  A
     column that merely ends at the gutter stops at the cut, short of the image
     edge, and is left alone.
     """
@@ -244,6 +258,10 @@ def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]
             match.text = text if text is not None else _concat_overlap(match.text, r.text)
             if r.status != "ok":
                 match.status = r.status
+            if text is None and not short:
+                # The whole-block re-read failed: the joined text has the left
+                # lines then the right lines -- flag it for the recovery ladder.
+                match.status = "chunked_partial"
             # The merged block now reaches this piece's right edge too, so a block
             # spanning a third piece joins it, not the absorbed part.
             this.append(match)
