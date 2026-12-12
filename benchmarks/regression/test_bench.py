@@ -142,3 +142,41 @@ def test_mineru_layout_is_cached(tmp_path):
 
 def test_layout_cache_ignores_other_detectors(tmp_path):
     assert bench.install_layout_cache(object(), tmp_path / "c.sqlite", "x") is None
+
+
+def test_detector_text_passes_through_the_recognizer_uncached(tmp_path):
+    from newspaper_ocr.recognizers.ovis import OvisOcr3Recognizer
+
+    class NoServer:
+        def chat(self, *a, **k):
+            raise AssertionError("no server call expected")
+
+    rec = OvisOcr3Recognizer(client=NoServer())
+    bench.install_cache(rec, tmp_path / "c.sqlite", "t")
+    looped = _region(9)
+    looped.text, looped.engine = "the end of the war " * 40, "ovis"
+    rec.recognize_regions(None, [looped])
+    assert looped.status == "repetition"                  # the recognizer's check ran
+
+
+def test_layout_cache_keeps_region_status(tmp_path):
+    from newspaper_ocr.detectors.ovis import OvisOcr3Detector
+    from newspaper_ocr.models import PageLayout
+
+    class Det(OvisOcr3Detector):
+        def __init__(self):
+            self.model, self.max_tokens, self.dense_tokens, self.band_overlap = "m", 1, 1, 0.0
+            self.last_bands, self.last_incomplete = 1, False
+
+        def detect(self, image):
+            r = Region(bbox=BBox(0, 0, 10, 10), image=image.crop((0, 0, 10, 10)), label="text",
+                       text="cut", engine="ovis", status="chunked_partial")
+            self.last_incomplete = True
+            return PageLayout(image=image, regions=[r], width=20, height=20, ordered=True)
+
+    img = Image.new("RGB", (20, 20), "white")
+    for _ in range(2):                                     # miss, then hit
+        det = Det()
+        bench.install_layout_cache(det, tmp_path / "c.sqlite", "t")
+        layout = det.detect(img)
+        assert layout.regions[0].status == "chunked_partial" and det.last_incomplete
