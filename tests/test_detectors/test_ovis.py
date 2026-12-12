@@ -215,9 +215,11 @@ def test_block_spanning_a_cut_is_read_once():
         return blocks_json(([0, 0, 600, 80], "doc_title", "GREAT NEWS OF THE DAY"),
                            ([300, 100, 990, 1000], "text", "right")), 2000
 
-    layout = OvisOcr3Detector(client=FakeClient(structured)).detect(img)
+    client = FakeClient(structured, plain="THE GREAT NEWS OF THE DAY")
+    layout = OvisOcr3Detector(client=client).detect(img)
     titles = [r.text for r in layout.regions if r.label == "doc_title"]
-    assert titles == ["THE GREAT NEWS OF THE DAY"]
+    assert titles == ["THE GREAT NEWS OF THE DAY"]                 # one read of the whole headline
+    assert [kind for _, kind in client.calls].count("plain") == 1
 
 
 def test_recognizer_checks_detector_text_for_repetition():
@@ -249,28 +251,8 @@ def _wide_page(w=5400, h=4000, cols=((40, 1000), (1200, 2700), (2900, 4400), (46
     return img
 
 
-def test_block_spanning_three_pieces_keeps_every_part():
-    from newspaper_ocr.detectors.ovis import _join_spanning
-    img = page(3000, 1000)
-    mk = lambda x0, x1, t, status="ok": Region(bbox=BBox(x0, 0, x1, 80), image=None, label="doc_title",
-                                               text=t, status=status)
-    ov = 100
-    # pieces with cores [0,1000) [1000,2000) [2000,3000); the title runs across all three
-    pieces = [(0, 1000, [mk(50, 1100, "ONE")]),
-              (1000, 2000, [mk(900, 2100, "TWO")]),
-              (2000, 3000, [mk(1900, 2900, "THREE", "chunked_partial")])]
-    out = _join_spanning(img, pieces, ov)
-    assert [r.text for r in out] == ["ONE TWO THREE"] and out[0].status == "chunked_partial"
-    assert out[0].bbox.x0 == 50 and out[0].bbox.x1 == 2900
 
 
-def test_spanning_merge_needs_the_same_kind_of_block():
-    from newspaper_ocr.detectors.ovis import _join_spanning
-    img = page(2000, 1000)
-    a = Region(bbox=BBox(50, 0, 1100, 80), image=None, label="doc_title", text="HEADLINE")
-    b = Region(bbox=BBox(900, 0, 1900, 80), image=None, label="text", text="body text")
-    out = _join_spanning(img, [(0, 1000, [a]), (1000, 2000, [b])], 100)
-    assert [r.text for r in out] == ["HEADLINE", "body text"]
 
 
 def test_cut_off_reply_is_split_even_without_a_density_threshold():
@@ -279,7 +261,9 @@ def test_cut_off_reply_is_split_even_without_a_density_threshold():
                                       32768 if size == (w, h) else 100))
     det = OvisOcr3Detector(client=client, dense_tokens=None)
     det.detect(page(w, h))
-    assert len(client.calls) == 3 and not det.last_incomplete
+    kinds = [kind for _, kind in client.calls]
+    assert kinds.count("structured") == 3 and not det.last_incomplete      # page + 2 bands
+    assert kinds.count("plain") == 1               # the block both bands saw, read whole once
 
 
 def test_band_cuts_fit_the_budget_on_a_very_wide_page():
@@ -292,75 +276,67 @@ def test_band_cuts_fit_the_budget_on_a_very_wide_page():
 
 # --- PR #63 review ---------------------------------------------------------------
 
-def test_block_straddling_a_cut_keeps_one_copy_even_when_centres_cross():
-    from newspaper_ocr.detectors.ovis import _own
-    img = page(2000, 1000)
-    ov = 100
-    # each copy's centre lies in the other band's core (cut at 1000)
-    left = Region(bbox=BBox(900, 100, 1110, 200), image=None, label="text", text="block")
-    right = Region(bbox=BBox(880, 100, 1098, 200), image=None, label="text", text="block")
-    pieces = _own(img, [(0, 1000, [left]), (1000, 2000, [right])], ov)
-    kept = [r for _, _, rs in pieces for r in rs]
-    assert len(kept) == 1
 
+# --- seams: one rule (PR #63 round 4) --------------------------------------------
 
-def test_multi_line_block_across_a_seam_is_read_again_whole():
-    from newspaper_ocr.detectors.ovis import _join_spanning
-    img = page(2000, 1000)
-    l = Region(bbox=BBox(500, 100, 1100, 400), image=None, label="text",
-               text="first line left\nsecond line left\nthird line left")
-    r = Region(bbox=BBox(900, 100, 1500, 400), image=None, label="text",
-               text="first line right\nsecond line right\nthird line right")
-    seen = []
-    def reread(box):
-        seen.append(box)
-        return "the whole block, read once"
-    out = _join_spanning(img, [(0, 1000, [l]), (1000, 2000, [r])], 100, reread)
-    assert [x.text for x in out] == ["the whole block, read once"] and seen[0] == BBox(500, 100, 1500, 400)
-
-
-def test_two_halves_of_a_wide_block_are_both_kept_and_joined():
-    from newspaper_ocr.detectors.ovis import _join_spanning, _own
-    img = page(2000, 1000)
-    # cut 1000, overlap 100: both reach their images' edges (1100 and 900)
-    l = Region(bbox=BBox(780, 100, 1100, 160), image=None, label="doc_title", text="GREAT FIRE")
-    r = Region(bbox=BBox(900, 100, 1220, 160), image=None, label="doc_title", text="FIRE IN TOWN")
-    pieces = _own(img, [(0, 1000, [l]), (1000, 2000, [r])], 100)
-    out = _join_spanning(img, pieces, 100)
-    assert [x.text for x in out] == ["GREAT FIRE IN TOWN"]
-
-
-def test_failed_union_reread_is_flagged():
-    from newspaper_ocr.detectors.ovis import _join_spanning
-    img = page(2000, 1000)
-    l = Region(bbox=BBox(500, 100, 1100, 400), image=None, label="text", text="a\nb\nc")
-    r = Region(bbox=BBox(900, 100, 1500, 400), image=None, label="text", text="d\ne\nf")
-    out = _join_spanning(img, [(0, 1000, [l]), (1000, 2000, [r])], 100, lambda box: None)
-    assert len(out) == 1 and out[0].status == "chunked_partial"
-
-
-def test_two_reads_of_one_headline_are_a_duplicate_not_halves():
-    from newspaper_ocr.detectors.ovis import _join_spanning, _own
-    img = page(2000, 1000)
-    l = Region(bbox=BBox(870, 100, 1080, 160), image=None, label="doc_title",
-               text="CITY COUNCIL APPROVES NEW PARK")
-    r = Region(bbox=BBox(900, 100, 1110, 160), image=None, label="doc_title",
-               text="CITY COUNCIL APPROVES THE NEW PARK")
-    out = _join_spanning(img, _own(img, [(0, 1000, [l]), (1000, 2000, [r])], 100), 100)
-    assert [x.text for x in out] == ["CITY COUNCIL APPROVES THE NEW PARK"]
-
-
-def test_whole_union_reread_clears_an_earlier_seam_failure():
-    from newspaper_ocr.detectors.ovis import _join_spanning
-    img = page(3000, 1000)
-    mk = lambda x0, x1, t: Region(bbox=BBox(x0, 100, x1, 400), image=None, label="text", text=t)
-    pieces = [(0, 1000, [mk(500, 1100, "a\nb\nc")]),
-              (1000, 2000, [mk(900, 2100, "d\ne\nf")]),
-              (2000, 3000, [mk(1900, 2500, "g\nh\ni")])]
+def _seam(img, pieces, reread_text="WHOLE READ"):
+    from newspaper_ocr.detectors.ovis import _settle_seams
     calls = []
     def reread(box):
         calls.append(box)
-        return None if len(calls) == 1 else "the whole block"   # first seam fails, second covers all
-    out = _join_spanning(img, pieces, 100, reread)
-    assert [x.text for x in out] == ["the whole block"] and out[0].status == "ok"
-    assert calls[-1] == BBox(500, 100, 2500, 400)
+        return reread_text(box) if callable(reread_text) else reread_text
+    return _settle_seams(img, pieces, 100, reread), calls
+
+
+def _r(x0, x1, text, label="text", y0=100, y1=200, status="ok"):
+    return Region(bbox=BBox(x0, y0, x1, y1), image=None, label=label, text=text, status=status)
+
+
+def test_seam_copies_halves_and_tables_all_get_one_whole_read():
+    img = page(2000, 1000)
+    cases = {
+        "crossing centres": (_r(900, 1110, "block"), _r(880, 1098, "block")),
+        "shifted duplicate": (_r(870, 1080, "CITY COUNCIL APPROVES NEW PARK", "doc_title"),
+                              _r(900, 1110, "CITY COUNCIL APPROVES THE NEW PARK", "doc_title")),
+        "halves": (_r(780, 1100, "GREAT FIRE", "doc_title"), _r(900, 1220, "FIRE IN TOWN", "doc_title")),
+        "asymmetric halves": (_r(800, 1100, "GREAT FIRE", "doc_title"), _r(900, 1250, "FIRE IN TOWN", "doc_title")),
+        "table halves": (_r(700, 1100, "Wheat 1.20 Corn 0.80 Oats 0.40", "table"),
+                         _r(900, 1300, "Wheat 1.20 Corn 0.80 Rye 0.60", "table")),
+    }
+    for name, (l, r) in cases.items():
+        out, calls = _seam(img, [(0, 1000, [l]), (1000, 2000, [r])])
+        assert [x.text for x in out] == ["WHOLE READ"] and out[0].status == "ok", name
+        assert calls == [BBox(min(l.bbox.x0, r.bbox.x0), 100, max(l.bbox.x1, r.bbox.x1), 200)], name
+
+
+def test_seam_empty_prediction_takes_no_part():
+    img = page(2000, 1000)
+    out, calls = _seam(img, [(0, 1000, [_r(900, 1100, "", "doc_title")]),
+                             (1000, 2000, [_r(900, 1300, "THE HEADLINE", "doc_title")])])
+    assert [x.text for x in out] == ["THE HEADLINE"] and calls == []
+
+
+def test_seam_failed_whole_read_keeps_the_fullest_read_flagged():
+    img = page(2000, 1000)
+    out, _ = _seam(img, [(0, 1000, [_r(800, 1100, "GREAT FIRE")]),
+                         (1000, 2000, [_r(900, 1250, "GREAT FIRE IN TOWN")])], reread_text=None)
+    assert [x.text for x in out] == ["GREAT FIRE IN TOWN"] and out[0].status == "chunked_partial"
+
+
+def test_seam_group_spanning_three_bands_is_read_once():
+    img = page(3000, 1000)
+    pieces = [(0, 1000, [_r(500, 1100, "a")]), (1000, 2000, [_r(900, 2100, "b")]),
+              (2000, 3000, [_r(1900, 2500, "c", status="chunked_partial")])]
+    out, calls = _seam(img, pieces)
+    assert [x.text for x in out] == ["WHOLE READ"] and out[0].status == "ok"
+    assert calls == [BBox(500, 100, 2500, 200)]
+
+
+def test_seam_leaves_columns_at_the_gutter_and_drops_slivers():
+    img = page(2000, 1000)
+    left_col, right_col = _r(40, 980, "left column"), _r(1020, 1960, "right column")
+    sliver_of_right = _r(1030, 1095, "rig")                # left band also saw the right column's edge
+    out, calls = _seam(img, [(0, 1000, [left_col, sliver_of_right]), (1000, 2000, [right_col])])
+    assert [x.text for x in out] == ["left column", "WHOLE READ"] or [x.text for x in out] == ["left column", "right column"]
+    assert "rig" not in [x.text for x in out]
+

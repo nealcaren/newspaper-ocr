@@ -6,7 +6,6 @@ from PIL import Image
 
 from newspaper_ocr import _ovis
 from newspaper_ocr.detectors.base import Detector
-from newspaper_ocr.labels import role
 from newspaper_ocr.models import BBox, PageLayout, Region
 
 
@@ -133,7 +132,7 @@ class OvisOcr3Detector(Detector):
 
         with ThreadPoolExecutor(len(cuts) - 1) as pool:
             parts = list(pool.map(lambda j: band(cuts[j], cuts[j + 1]), range(len(cuts) - 1)))
-        pieces = _own(image, [p for part in parts for p in part], ov)
+        pieces = [p for part in parts for p in part]
 
         def reread(box: BBox) -> str | None:
             try:
@@ -143,167 +142,92 @@ class OvisOcr3Detector(Detector):
             return None if reply.truncated or not reply.text.strip() else reply.text.strip()
 
         cut_off = self.last_incomplete           # a band read stayed cut off
-        out = _join_spanning(image, pieces, ov, reread)
+        out = _settle_seams(image, pieces, ov, reread)
         self.last_incomplete = cut_off or any(r.status == "chunked_partial" for r in out)
         return out
 
 
-def _area(b: BBox) -> int:
-    return max(0, b.width) * max(0, b.height)
+def _settle_seams(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
+                  ov: int, reread) -> list[Region]:
+    """Decide what each band keeps, and read blocks at the cuts once, whole.
 
+    Neighbouring bands both see the strip around their cut, so a block there is
+    predicted by both: as two copies, as two halves of a wider block, or as
+    halves of a table -- and telling those apart from the predictions is
+    guesswork.  So it isn't attempted.  Predictions from neighbouring bands
+    that both cross the cut (by half the overlap, or a quarter of their width)
+    and cover the same stretch of the page -- most of the shorter
+    one's height, and horizontally the strip both bands see (or 30% of a
+    narrower block) -- form one group (groups chain across cuts), and each
+    group is read again whole, from the
+    crop of its combined box, with the plain-OCR prompt.  That read replaces
+    the group.  If it fails, the group keeps its fullest read, flagged
+    ``chunked_partial``.  Empty-text predictions take no part; pictures aren't
+    grouped; a prediction lying wholly outside its band's core (a sliver of the
+    neighbour's column) is dropped first.
 
-def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
-         ov: int) -> list[tuple[int, int, list[Region]]]:
-    """Decide which band keeps each block.
-
-    Neighbouring bands both see the overlap around their cut, so a block there
-    can be predicted twice, with slightly different boxes -- and the two
-    centres can each fall in the *other* band's core.  Such pairs (heavy
-    overlap near the cut) are settled first: the copy that doesn't run off its
-    band's image wins, then the one centred in its own core, then the left one.
-    Two reads of the same text (word containment of 80% or more) are one
-    block: the fuller read is kept.  A pair that both run off their images,
-    each reaching past the other by a quarter of their joint width, with
-    different text, are halves of one wider block: both are kept, for
-    :func:`_join_spanning` to merge.
-    Every other block is kept by the band whose core holds its centre, which
-    drops the slivers of neighbouring columns a band also sees.
+    Every other prediction is kept by the band whose core holds its centre.  The
+    result is in band order, a group at the place of its first member.
     """
-    w = image.size[0]
-    tol = max(4, ov // 4)
-    keep: set[int] = set()
-    drop: set[int] = set()
-    for (a0, a1, left), (b0, b1, right) in zip(pieces, pieces[1:]):
-        cut = b0
-        edge_l, edge_r = min(w, a1 + ov), max(0, b0 - ov)     # the two images' inner edges
-        for l in left:
-            if id(l) in drop or l.bbox.x1 < cut - ov:
+    groupable = lambda r: r.label not in _ovis.PICTURE_CATEGORIES
+    # Empty reads take no part; nor do predictions lying wholly outside their
+    # band's core -- slivers of the neighbour's territory, which it sees whole.
+    regions = [[r for r in rs if (not groupable(r) or (r.text or "").strip())
+                and r.bbox.x1 > c0 and r.bbox.x0 < c1] for c0, c1, rs in pieces]
+    parent: dict[int, int] = {}
+
+    def find(i: int) -> int:
+        while parent.setdefault(i, i) != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for k in range(1, len(pieces)):
+        cut = pieces[k][0]
+        for l in regions[k - 1]:
+            # Only blocks that cross the cut: past it by half the overlap, or a
+            # quarter of their width (a small block).  A column's box that just
+            # bleeds into the gutter doesn't, and grouping it with the next
+            # column's block would read two columns as one.
+            if not groupable(l) or l.bbox.x1 - cut < min(ov / 2, 0.25 * l.bbox.width):
                 continue
-            for r in right:
-                if id(r) in drop or r.bbox.x0 > cut + ov:
+            for r in regions[k]:
+                if not groupable(r) or cut - r.bbox.x0 < min(ov / 2, 0.25 * r.bbox.width):
                     continue
                 ix = min(l.bbox.x1, r.bbox.x1) - max(l.bbox.x0, r.bbox.x0)
                 iy = min(l.bbox.y1, r.bbox.y1) - max(l.bbox.y0, r.bbox.y0)
-                if ix <= 0 or iy <= 0 or ix * iy < 0.6 * min(_area(l.bbox), _area(r.bbox)):
-                    continue
-                l_cut, r_cut = l.bbox.x1 >= edge_l - tol, r.bbox.x0 <= edge_r + tol
-                union = max(l.bbox.x1, r.bbox.x1) - min(l.bbox.x0, r.bbox.x0)
-                reach = 0.25 * union
-                if (l_cut and r_cut and r.bbox.x0 - l.bbox.x0 > reach
-                        and r.bbox.x1 - l.bbox.x1 > reach and not _same_text(l.text, r.text)):
-                    # Both run off their images and each reaches well past the
-                    # other (a quarter of their joint width), with different
-                    # text: two halves of one wider block, not two reads of one
-                    # block.  Keep both for _join_spanning to merge.
-                    keep.update((id(l), id(r)))
-                    continue
-                if _same_text(l.text, r.text) and l.text.strip() and r.text.strip():
-                    # Two reads of one block: keep the fuller read.
-                    win = l if len(l.text.split()) >= len(r.text.split()) else r
-                elif l_cut != r_cut:
-                    win = r if l_cut else l
-                else:
-                    l_home = a0 <= (l.bbox.x0 + l.bbox.x1) / 2 < a1
-                    r_home = b0 <= (r.bbox.x0 + r.bbox.x1) / 2 < b1
-                    win = r if (r_home and not l_home) else l
-                lose = r if win is l else l
-                keep.add(id(win))
-                drop.add(id(lose))
-    out = []
-    for c0, c1, regions in pieces:
-        out.append((c0, c1, [r for r in regions if id(r) not in drop and
-                             (id(r) in keep or c0 <= (r.bbox.x0 + r.bbox.x1) / 2 < c1)]))
-    return out
+                # Same stretch of the page: most of the shorter one's height, and
+                # across the strip both bands see (or most of a narrow block).
+                if (iy >= 0.5 * min(l.bbox.height, r.bbox.height)
+                        and ix >= min(ov, 0.3 * min(l.bbox.width, r.bbox.width)) and ix > 0):
+                    parent[find(id(r))] = find(id(l))
 
-
-def _same_text(a: str, b: str) -> bool:
-    """Whether the shorter of two reads is (80%+ of its words) inside the longer."""
-    key = lambda t: [w for w in ("".join(c for c in x.lower() if c.isalnum()) for x in t.split()) if w]
-    wa, wb = key(a), key(b)
-    if not wa or not wb:
-        return False
-    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
-    from collections import Counter
-    inside = sum((Counter(short) & Counter(long_)).values())
-    return inside >= 0.8 * len(short)
-
-
-def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
-                   ov: int, reread=None) -> list[Region]:
-    """Merge a block cut by a band edge that both bands read.
-
-    A block wider than the overlap (a headline across columns) runs off the edge
-    of the image each neighbouring band sees, so each band reads part of it, and
-    both parts can be centred in their own band.  Two such parts -- the left one
-    reaching its image's right edge, the right one its image's left edge, sharing
-    most of their height -- become one block with the union box.  A short block
-    (a headline: one line, a dozen words) gets the left text then the right
-    minus the words both read; a longer one, whose lines interleave across the
-    seam, is read again whole with *reread*; if that fails the join is kept,
-    flagged ``chunked_partial``.  A
-    column that merely ends at the gutter stops at the cut, short of the image
-    edge, and is left alone.
-    """
-    w = image.size[0]
-    tol = max(4, ov // 4)
+    groups: dict[int, list[Region]] = {}
+    for rs in regions:
+        for r in rs:
+            if id(r) in parent:
+                groups.setdefault(find(id(r)), []).append(r)
     out: list[Region] = []
-    prev: list[Region] = []
-    own: dict[int, str] = {}              # merged block -> status of its parts' reads
-    for i, (c0, c1, regions) in enumerate(pieces):
-        if i == 0:
-            out.extend(regions)
-            prev = regions
-            continue
-        edge_l = min(w, c0 + ov)          # right edge of the image the left piece saw
-        edge_r = max(0, c0 - ov)          # left edge of the image this piece saw
-        this: list[Region] = []           # this piece's regions as they stand in `out`
-        for r in regions:
-            match = None
-            if r.bbox.x0 <= edge_r + tol and r.label not in _ovis.PICTURE_CATEGORIES:
-                for l in prev:
-                    shared = min(l.bbox.y1, r.bbox.y1) - max(l.bbox.y0, r.bbox.y0)
-                    if (l.bbox.x1 >= edge_l - tol and l.label not in _ovis.PICTURE_CATEGORIES
-                            and role(l.label) == role(r.label)
-                            and shared > 0.5 * min(l.bbox.height, r.bbox.height)):
-                        match = l
-                        break
-            if match is None:
-                out.append(r)
-                this.append(r)
+    done: set[int] = set()
+    for (c0, c1, _), rs in zip(pieces, regions):
+        for r in rs:
+            if id(r) not in parent:
+                if c0 <= (r.bbox.x0 + r.bbox.x1) / 2 < c1:
+                    out.append(r)
                 continue
-            b = BBox(min(match.bbox.x0, r.bbox.x0), min(match.bbox.y0, r.bbox.y0),
-                     max(match.bbox.x1, r.bbox.x1), max(match.bbox.y1, r.bbox.y1))
-            short = all("\n" not in t.strip() and len(t.split()) <= 12 for t in (match.text, r.text))
-            text = None if short or reread is None else reread(b)
-            match.bbox, match.image = b, image.crop(b.to_tuple())
-            match.text = text if text is not None else _concat_overlap(match.text, r.text)
-            # Status from the parts' own reads (a band cut off), not from seams.
-            base = own.get(id(match), match.status)
-            if r.status != "ok":
-                base = r.status
-            own[id(match)] = base
-            if text is None and not short:
-                # The whole-block re-read failed: the joined text has the left
-                # lines then the right lines -- flag it for the recovery ladder.
-                match.status = "chunked_partial"
-            else:
-                # Joined cleanly (or re-read whole, which covers any earlier
-                # seam): back to what the parts' reads said.
-                match.status = base
-            # The merged block now reaches this piece's right edge too, so a block
-            # spanning a third piece joins it, not the absorbed part.
-            this.append(match)
-        prev = this
+            root = find(id(r))
+            if root in done:
+                continue
+            done.add(root)
+            members = groups[root]
+            box = BBox(min(m.bbox.x0 for m in members), min(m.bbox.y0 for m in members),
+                       max(m.bbox.x1 for m in members), max(m.bbox.y1 for m in members))
+            text = reread(box)
+            fullest = max(members, key=lambda m: len(m.text.split()))
+            merged = Region(bbox=box, image=image.crop(box.to_tuple()), label=fullest.label,
+                            text=text if text is not None else fullest.text, confidence=1.0,
+                            engine="ovis")
+            # A clean whole read clears everything; otherwise flag it.
+            merged.status = "ok" if text is not None else "chunked_partial"
+            out.append(merged)
     return out
-
-
-def _concat_overlap(a: str, b: str) -> str:
-    """*a* then *b*, minus the longest run of words ending *a* that starts *b*."""
-    aw, bw = a.split(), b.split()
-    key = lambda w: "".join(ch for ch in w.lower() if ch.isalnum())
-    for n in range(min(len(aw), len(bw)), 0, -1):
-        if [key(w) for w in aw[-n:]] == [key(w) for w in bw[:n]]:
-            return " ".join(aw + bw[n:])
-    if b.strip() and key(b) in key(a):
-        return a
-    return f"{a} {b}".strip()
