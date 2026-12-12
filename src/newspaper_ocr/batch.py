@@ -104,10 +104,14 @@ def run_batch(
         # The log commonly lives inside a not-yet-created outdir.
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         log = open(log_path, "a", encoding="utf-8")
+    sources = [Path(x) for x in inputs]
+    # An output path that is one of the inputs (e.g. -o pdf --outdir . beside a
+    # PDF input) would destroy that input; such pages fail instead.
+    protected = {p.resolve() for p in sources}
     try:
-        for source in map(Path, inputs):
+        for source in sources:
             for record in _run_source(pipe, source, outdir, fmt, pages, rotate, dpi,
-                                      skip_existing, root):
+                                      skip_existing, root, protected):
                 summary.counts[record["status"]] += 1
                 if log:
                     log.write(json.dumps(record) + "\n")
@@ -121,11 +125,11 @@ def run_batch(
     return summary
 
 
-def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, root
-                ) -> Iterator[dict]:
+def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, root,
+                protected=frozenset()) -> Iterator[dict]:
     if source.suffix.lower() != ".pdf":
         yield _run_page(pipe, _Page(source, None, output_path(source, None, outdir, fmt, root)),
-                        lambda: source, skip_existing, fmt)
+                        lambda: source, skip_existing, fmt, protected)
         return
 
     from newspaper_ocr.pdf import _require_pymupdf, page_image
@@ -146,11 +150,15 @@ def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, ro
             yield _run_page(
                 pipe, task,
                 lambda n=number: page_image(doc, doc[n], dpi=dpi, rotate=rotate),
-                skip_existing, fmt,
+                skip_existing, fmt, protected,
             )
 
 
-def _run_page(pipe, task: _Page, load, skip_existing: bool, fmt: str = "text") -> dict:
+def _run_page(pipe, task: _Page, load, skip_existing: bool, fmt: str = "text",
+              protected=frozenset()) -> dict:
+    if task.output.resolve() in protected:
+        return _record(task, "error", 0.0, error=FileExistsError(
+            f"output {task.output} is one of the inputs; choose another --outdir"))
     if skip_existing and task.output.exists():
         return _record(task, "skipped", 0.0)
     t0 = time.monotonic()

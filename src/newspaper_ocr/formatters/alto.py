@@ -64,14 +64,19 @@ class AltoFormatter(Formatter):
                tags,
                f'<Layout><Page ID="p1" WIDTH="{layout.width}" HEIGHT="{layout.height}" '
                'PHYSICAL_IMG_NR="1"><PrintSpace>']
+        used: set[str] = set()
         for i, r in enumerate(regions):
-            bid = r.id or f"r{i}"
-            out.append(f'<TextBlock ID="{_tag_id("", bid)}" {_pos(r.bbox)} '
+            # xs:ID must start with a letter or _, and sanitizing can collide.
+            bid = _tag_id("TB_", r.id or f"r{i}")
+            if bid in used:
+                bid = f"{bid}_{i}"
+            used.add(bid)
+            out.append(f'<TextBlock ID="{bid}" {_pos(r.bbox)} '
                        f'TAGREFS="{_tag_id("LT_", r.label)}">')
-            lines = [ln for ln in r.lines if ln.words]
+            lines = [ln for ln in r.lines if getattr(ln, "words", None)]
             if lines:
                 for j, ln in enumerate(lines):
-                    out.append(f'<TextLine ID="{_tag_id("", bid)}_l{j}" {_pos(ln.bbox)}>')
+                    out.append(f'<TextLine ID="{bid}_l{j}" {_pos(ln.bbox)}>')
                     last = len(ln.words) - 1
                     for k, w in enumerate(ln.words):
                         if k:
@@ -88,7 +93,7 @@ class AltoFormatter(Formatter):
                             out.append(f'<String CONTENT={quoteattr(w.text)} {attrs}/>')
                     out.append("</TextLine>")
             else:
-                out.append(f'<TextLine ID="{_tag_id("", bid)}_l0" {_pos(r.bbox)}>')
+                out.append(f'<TextLine ID="{bid}_l0" {_pos(r.bbox)}>')
                 ref = _tag_id("WS_", "region")
                 out.append("<SP/>".join(f'<String CONTENT={quoteattr(w)} TAGREFS="{ref}"/>'
                                         for w in (r.text or "").split()))

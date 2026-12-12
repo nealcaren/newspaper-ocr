@@ -118,9 +118,10 @@ class OvisOcr3Detector(Detector):
         w, h = image.size
 
         def band(c0: int, c1: int, depth: int = 0) -> list[tuple[int, int, list[Region]]]:
-            """Pieces of the band [c0, c1), left to right: (core start, core end, regions)."""
+            """Pieces of the band [c0, c1), left to right: (core start, core end,
+            every block the band read, slivers of neighbours included)."""
             tile = (max(0, c0 - ov), 0, min(w, c1 + ov), h)
-            regions, whole, _ = self._read(image, tile, core=(c0, c1))
+            regions, whole, _ = self._read(image, tile)
             if whole:
                 return [(c0, c1, regions)]
             if depth < self.MAX_SPLIT_DEPTH and c1 - c0 > w / 16:
@@ -132,21 +133,82 @@ class OvisOcr3Detector(Detector):
 
         with ThreadPoolExecutor(len(cuts) - 1) as pool:
             parts = list(pool.map(lambda j: band(cuts[j], cuts[j + 1]), range(len(cuts) - 1)))
-        pieces = [p for part in parts for p in part]
-        return _join_spanning(image, pieces, ov)
+        pieces = _own(image, [p for part in parts for p in part], ov)
+
+        def reread(box: BBox) -> str | None:
+            try:
+                reply = self.client.chat(image.crop(box.to_tuple()), _ovis.PLAIN_OCR_PROMPT, 8192)
+            except Exception:
+                return None
+            return None if reply.truncated or not reply.text.strip() else reply.text.strip()
+
+        return _join_spanning(image, pieces, ov, reread)
+
+
+def _area(b: BBox) -> int:
+    return max(0, b.width) * max(0, b.height)
+
+
+def _own(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
+         ov: int) -> list[tuple[int, int, list[Region]]]:
+    """Decide which band keeps each block.
+
+    Neighbouring bands both see the overlap around their cut, so a block there
+    can be predicted twice, with slightly different boxes -- and the two
+    centres can each fall in the *other* band's core.  Such pairs (heavy
+    overlap near the cut) are settled first: the copy that doesn't run off its
+    band's image wins, then the one centred in its own core, then the left one.
+    Every other block is kept by the band whose core holds its centre, which
+    drops the slivers of neighbouring columns a band also sees.
+    """
+    w = image.size[0]
+    tol = max(4, ov // 4)
+    keep: set[int] = set()
+    drop: set[int] = set()
+    for (a0, a1, left), (b0, b1, right) in zip(pieces, pieces[1:]):
+        cut = b0
+        edge_l, edge_r = min(w, a1 + ov), max(0, b0 - ov)     # the two images' inner edges
+        for l in left:
+            if id(l) in drop or l.bbox.x1 < cut - ov:
+                continue
+            for r in right:
+                if id(r) in drop or r.bbox.x0 > cut + ov:
+                    continue
+                ix = min(l.bbox.x1, r.bbox.x1) - max(l.bbox.x0, r.bbox.x0)
+                iy = min(l.bbox.y1, r.bbox.y1) - max(l.bbox.y0, r.bbox.y0)
+                if ix <= 0 or iy <= 0 or ix * iy < 0.6 * min(_area(l.bbox), _area(r.bbox)):
+                    continue
+                l_cut, r_cut = l.bbox.x1 >= edge_l - tol, r.bbox.x0 <= edge_r + tol
+                if l_cut != r_cut:
+                    win = r if l_cut else l
+                else:
+                    l_home = a0 <= (l.bbox.x0 + l.bbox.x1) / 2 < a1
+                    r_home = b0 <= (r.bbox.x0 + r.bbox.x1) / 2 < b1
+                    win = r if (r_home and not l_home) else l
+                lose = r if win is l else l
+                keep.add(id(win))
+                drop.add(id(lose))
+    out = []
+    for c0, c1, regions in pieces:
+        out.append((c0, c1, [r for r in regions if id(r) not in drop and
+                             (id(r) in keep or c0 <= (r.bbox.x0 + r.bbox.x1) / 2 < c1)]))
+    return out
 
 
 def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]]],
-                   ov: int) -> list[Region]:
+                   ov: int, reread=None) -> list[Region]:
     """Merge a block cut by a band edge that both bands read.
 
     A block wider than the overlap (a headline across columns) runs off the edge
     of the image each neighbouring band sees, so each band reads part of it, and
     both parts can be centred in their own band.  Two such parts -- the left one
     reaching its image's right edge, the right one its image's left edge, sharing
-    most of their height -- become one block: the union box, the left text, then
-    the right text minus the words both read.  A column that merely ends at the
-    gutter stops at the cut, short of the image edge, and is left alone.
+    most of their height -- become one block with the union box.  A short block
+    (a headline: one line, a dozen words) gets the left text then the right
+    minus the words both read; a longer one, whose lines interleave across the
+    seam, is read again whole with *reread* (falling back to the join).  A
+    column that merely ends at the gutter stops at the cut, short of the image
+    edge, and is left alone.
     """
     w = image.size[0]
     tol = max(4, ov // 4)
@@ -176,8 +238,10 @@ def _join_spanning(image: Image.Image, pieces: list[tuple[int, int, list[Region]
                 continue
             b = BBox(min(match.bbox.x0, r.bbox.x0), min(match.bbox.y0, r.bbox.y0),
                      max(match.bbox.x1, r.bbox.x1), max(match.bbox.y1, r.bbox.y1))
+            short = all("\n" not in t.strip() and len(t.split()) <= 12 for t in (match.text, r.text))
+            text = None if short or reread is None else reread(b)
             match.bbox, match.image = b, image.crop(b.to_tuple())
-            match.text = _concat_overlap(match.text, r.text)
+            match.text = text if text is not None else _concat_overlap(match.text, r.text)
             if r.status != "ok":
                 match.status = r.status
             # The merged block now reaches this piece's right edge too, so a block

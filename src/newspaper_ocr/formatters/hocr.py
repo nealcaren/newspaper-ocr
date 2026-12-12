@@ -17,7 +17,7 @@ class HocrFormatter(Formatter):
             lines.append(f'    <div class="ocr_carea" id="block_{i}" title="bbox {rb.x0} {rb.y0} {rb.x1} {rb.y1}">')
             for j, line in enumerate(region.lines):
                 lb = line.bbox
-                if line.words:
+                if getattr(line, "words", None):   # lines pickled before Line.words lack it
                     # Word boxes (Pipeline(word_boxes=True)): one ocrx_word per word,
                     # x_wconf from how its box was found (see word_boxes).
                     words = " ".join(

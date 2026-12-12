@@ -288,3 +288,32 @@ def test_band_cuts_fit_the_budget_on_a_very_wide_page():
     assert len(cuts) - 1 > 12                                   # past the old cap
     for a, b in zip(cuts, cuts[1:]):
         assert (min(w, b + ov) - max(0, a - ov)) * h <= _ovis.BAND_SLACK * _ovis.MAX_PIXELS
+
+
+# --- PR #63 review ---------------------------------------------------------------
+
+def test_block_straddling_a_cut_keeps_one_copy_even_when_centres_cross():
+    from newspaper_ocr.detectors.ovis import _own
+    img = page(2000, 1000)
+    ov = 100
+    # each copy's centre lies in the other band's core (cut at 1000)
+    left = Region(bbox=BBox(900, 100, 1110, 200), image=None, label="text", text="block")
+    right = Region(bbox=BBox(880, 100, 1098, 200), image=None, label="text", text="block")
+    pieces = _own(img, [(0, 1000, [left]), (1000, 2000, [right])], ov)
+    kept = [r for _, _, rs in pieces for r in rs]
+    assert len(kept) == 1
+
+
+def test_multi_line_block_across_a_seam_is_read_again_whole():
+    from newspaper_ocr.detectors.ovis import _join_spanning
+    img = page(2000, 1000)
+    l = Region(bbox=BBox(500, 100, 1100, 400), image=None, label="text",
+               text="first line left\nsecond line left\nthird line left")
+    r = Region(bbox=BBox(900, 100, 1500, 400), image=None, label="text",
+               text="first line right\nsecond line right\nthird line right")
+    seen = []
+    def reread(box):
+        seen.append(box)
+        return "the whole block, read once"
+    out = _join_spanning(img, [(0, 1000, [l]), (1000, 2000, [r])], 100, reread)
+    assert [x.text for x in out] == ["the whole block, read once"] and seen[0] == BBox(500, 100, 1500, 400)

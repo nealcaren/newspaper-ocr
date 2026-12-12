@@ -15,6 +15,8 @@ Needs PyMuPDF: ``pip install "newspaper-ocr[pdf]"``.
 from __future__ import annotations
 
 import io
+import unicodedata
+import warnings
 from pathlib import Path
 
 from PIL import Image
@@ -29,17 +31,25 @@ _FONT_NAME = "cjk"
 
 
 def write_pdf(pages: list[tuple[PageLayout, str | Path | None]], path: str | Path,
-              dpi: int = 300, min_confidence: float = 0.0) -> None:
+              dpi: int = 300, min_confidence: float = 0.0,
+              font_file: str | Path | None = None) -> None:
     """Write one PDF page per ``(layout, scan)``.
 
     *scan* is the page image file, embedded as is (no recompression) when given;
     otherwise ``layout.image`` is embedded as JPEG.  Page size follows the
     image at *dpi*.  Words with ``confidence`` below *min_confidence* are left
     out of the text layer.
+
+    The text layer's font is PyMuPDF's built-in Droid Sans Fallback (Latin,
+    Greek, Cyrillic, CJK), or *font_file* for other scripts (Hebrew, Arabic).
+    A character the font lacks is written in its compatibility form when that
+    has a glyph (long s ``ſ`` as ``s``, the form a reader searches for);
+    characters still missing are left out, with a warning.
     """
     import pymupdf
 
-    font = pymupdf.Font(_FONT_NAME)
+    font = pymupdf.Font(fontfile=str(font_file)) if font_file else pymupdf.Font(_FONT_NAME)
+    missing: set[str] = set()
     doc = pymupdf.open()
     for layout, scan in pages:
         k = 72 / dpi
@@ -53,17 +63,21 @@ def write_pdf(pages: list[tuple[PageLayout, str | Path | None]], path: str | Pat
             page.insert_image(page.rect, stream=buf.getvalue())
         page.insert_font(fontname="F0", fontbuffer=font.buffer)
         for region in layout.regions:
-            lines = [ln for ln in region.lines if ln.words]
+            lines = [ln for ln in region.lines if getattr(ln, "words", None)]
             if not lines:
                 if (region.text or "").strip():
-                    _put_region(page, pymupdf, region, k)
+                    _put_region(page, pymupdf, _coverable(region.text, font, missing), region, k)
                 continue
             for line in lines:
-                for w in line.words:
+                for w in getattr(line, "words", None) or []:
                     if w.hyphen == 2 or w.confidence < min_confidence:
                         continue
-                    text = w.full if w.hyphen == 1 else w.text
+                    text = _coverable(w.full if w.hyphen == 1 else w.text, font, missing)
                     _put_word(page, pymupdf, font, text, w.bbox, k)
+    if missing:
+        warnings.warn("searchable PDF: the text layer's font has no glyph for "
+                      + " ".join(sorted(missing)[:20]) + "; pass font_file= with a font "
+                      "covering them")
     doc.subset_fonts()
     doc.save(str(path), garbage=1, deflate=True)
 
@@ -79,7 +93,25 @@ def _put_word(page, pymupdf, font, text: str, bbox, k: float) -> None:
                      morph=(pt, pymupdf.Matrix(r.width / tl, 1)))
 
 
-def _put_region(page, pymupdf, region, k: float) -> None:
+def _coverable(text: str, font, missing: set[str]) -> str:
+    """*text* with characters the font lacks replaced by their compatibility
+    form (NFKC) when that is covered, else left out and noted in *missing*."""
+    if all(font.has_glyph(ord(c)) or c.isspace() for c in text):
+        return text
+    out = []
+    for c in text:
+        if c.isspace() or font.has_glyph(ord(c)):
+            out.append(c)
+            continue
+        alt = unicodedata.normalize("NFKC", c)
+        if alt != c and all(font.has_glyph(ord(a)) for a in alt):
+            out.append(alt)
+        else:
+            missing.add(c)
+    return "".join(out)
+
+
+def _put_region(page, pymupdf, text: str, region, k: float) -> None:
     """A region's text, invisible, spread over its box; shrunk until it fits.
 
     ``insert_textbox`` writes nothing when the text overflows, so the size
@@ -87,7 +119,9 @@ def _put_region(page, pymupdf, region, k: float) -> None:
     """
     b = region.bbox
     rect = pymupdf.Rect(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k)
-    text = " ".join(region.text.split())
+    text = " ".join(text.split())
+    if not text:
+        return
     fs = 6.0
     while fs >= 0.25:
         if page.insert_textbox(rect, text, fontsize=fs, fontname="F0", render_mode=3) >= 0:

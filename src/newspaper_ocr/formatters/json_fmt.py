@@ -34,7 +34,8 @@ class JsonFormatter(Formatter):
                                 {"text": w.text, "bbox": [w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1],
                                  "confidence": w.confidence, "source": w.source,
                                  **({"hyphen": w.hyphen, "full": w.full} if w.hyphen else {})}
-                                for w in line.words]} if line.words else {}),
+                                for w in getattr(line, "words", None) or []]}
+                               if getattr(line, "words", None) else {}),
                         }
                         for line in r.lines
                     ],

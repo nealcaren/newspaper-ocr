@@ -215,3 +215,56 @@ def test_searchable_pdf_unicode_and_overflowing_region_text(tmp_path):
     write_pdf([(PageLayout(image=img, regions=[r, big], width=800, height=400), None)], path, dpi=72)
     page = pymupdf.open(path)[0]
     assert all(page.search_for(t) for t in ("News—today", "ﬁsh", "Ελλάδα", "needle"))
+
+
+# --- PR #63 review ---------------------------------------------------------------
+
+def test_batch_never_overwrites_an_input(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    from newspaper_ocr.batch import run_batch
+    img = Image.new("RGB", (200, 100), "white")
+    img.save(tmp_path / "page.jpg")
+    doc = pymupdf.open(); doc.new_page(); doc.save(tmp_path / "page.pdf")
+    before = (tmp_path / "page.pdf").read_bytes()
+
+    class Pipe:
+        formatter = None
+        def analyze(self, image):
+            image = Image.open(image) if not isinstance(image, Image.Image) else image
+            return PageLayout(image=image.convert("RGB"), regions=[], width=image.width, height=image.height)
+
+    summary = run_batch(Pipe(), [tmp_path / "page.jpg", tmp_path / "page.pdf"], tmp_path, "pdf")
+    assert (tmp_path / "page.pdf").read_bytes() == before        # the input PDF survives
+    assert summary.counts["error"] == 1
+
+
+def test_formatters_accept_lines_without_words():
+    from newspaper_ocr.formatters.json_fmt import JsonFormatter
+    layout = layout_with_words()
+    for ln in layout.regions[0].lines:
+        del ln.words                                             # a Line pickled before Line.words
+    for fmt in (JsonFormatter(), HocrFormatter(), AltoFormatter()):
+        assert fmt.format(layout)
+
+
+def test_alto_block_ids_are_valid_and_unique():
+    layout = layout_with_words()
+    layout.regions[0].id, layout.regions[1].id = "123", "123"
+    root = ET.fromstring(AltoFormatter().format(layout))
+    ids = [e.get("ID") for e in root.iter(ALTO + "TextBlock")]
+    assert all(i[0].isalpha() or i[0] == "_" for i in ids) and len(set(ids)) == len(ids)
+
+
+def test_searchable_pdf_long_s_and_missing_scripts(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    from newspaper_ocr.searchable_pdf import write_pdf
+    img = Image.new("RGB", (800, 200), "white")
+    words = [Word(BBox(20, 20, 200, 50), "Congreſs", 1.0, "exact"),
+             Word(BBox(220, 20, 320, 50), "שלום", 1.0, "exact")]
+    r = Region(BBox(10, 10, 600, 60), img, "text", text="x",
+               lines=[Line(BBox(20, 20, 320, 50), None, "", 1.0, words)])
+    path = tmp_path / "s.pdf"
+    with pytest.warns(UserWarning, match="font_file"):
+        write_pdf([(PageLayout(image=img, regions=[r], width=800, height=200), None)], path, dpi=72)
+    page = pymupdf.open(path)[0]
+    assert page.search_for("Congress") and "\x00" not in page.get_text()
