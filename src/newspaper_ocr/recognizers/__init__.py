@@ -63,6 +63,10 @@ try:
 except ImportError:
     pass
 
+# OvisOCR3 behind an OpenAI-compatible server (companion to the "ovis" detector).
+from newspaper_ocr.recognizers.ovis import OvisOcr3Recognizer  # noqa: E402
+RECOGNIZERS.register("ovis", OvisOcr3Recognizer)
+
 # User-supplied OCR devices via any OpenAI-compatible chat-completions endpoint.
 # Nothing runs locally, so these stay useful as hosted models change: just name a
 # model (--model / recognizer_model=) and set the API-key env var.

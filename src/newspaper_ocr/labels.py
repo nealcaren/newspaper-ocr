@@ -41,6 +41,7 @@ _ROLES: dict[str, str] = {
     "table": TABLE,
     "isolate_formula": FORMULA, "formula": FORMULA, "equation_block": FORMULA,
     "interline_equation": FORMULA, "formula_number": FORMULA,
+    "display_formula": FORMULA, "inline_formula": FORMULA,
     "header": FURNITURE, "footer": FURNITURE, "page_number": FURNITURE,
     "number": FURNITURE, "newspaper_header": FURNITURE,
     "abandon": NOISE,

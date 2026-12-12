@@ -52,6 +52,7 @@ class Pipeline:
         picture_text_filter: bool | str = "auto",
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
+        word_boxes: bool = False,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -173,10 +174,12 @@ class Pipeline:
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
         # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
-        # turns it on for region recognizers when Tesseract is installed.
+        # turns it on for region recognizers when Tesseract is installed, unless
+        # the recognizer opts out (``short_reads = False``, e.g. OvisOCR3).
         if short_read_check == "auto":
             import shutil
             short_read_check = (isinstance(self.recognizer, RegionRecognizer)
+                                and getattr(self.recognizer, "short_reads", True)
                                 and shutil.which("tesseract") is not None)
         self.short_read_check = bool(short_read_check)
 
@@ -185,6 +188,10 @@ class Pipeline:
         if read_pictures == "auto":
             read_pictures = getattr(self.recognizer, "picture_reads", False)
         self.read_pictures = bool(read_pictures)
+
+        # Word boxes for region-level reads (see word_boxes): the final text laid
+        # on Tesseract's word geometry, for ALTO, word-level hOCR and searchable PDFs.
+        self.word_boxes = bool(word_boxes)
 
         # Residual second-pass recovery (mask detected boxes -> re-OCR leftover
         # ink). "auto" (default) enables it for recognizers that read whole
@@ -692,6 +699,11 @@ class Pipeline:
             layout = drop_duplicate_regions(layout)
 
         layout = self.spell_checker.check(layout)
+
+        # Last, so the boxes are for the final text.
+        if self.word_boxes:
+            from newspaper_ocr.word_boxes import add_word_boxes
+            layout = add_word_boxes(layout)
         return layout
 
     def run(self, image: Image.Image | str | Path) -> str:

@@ -69,6 +69,7 @@ newspaper layout post-processing.
 | `paddlex` | Regions only (20 categories) | varies | Newspapers/broadsheets; region-level OCR, detailed layout analysis |
 | `as_yolo` | Regions + lines | ~8s/page | Line-level OCR (Tesseract, EffOCR) on simple layouts |
 | `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer for the best NewsBench score. CUDA GPU; `[mineru]` extra |
+| `ovis` | Regions, **in reading order, already read** | ~1-2 min/page (server) | OvisOCR3 page parsing (layout + text in one call); pair with the `ovis` recognizer. NewsBench 0.988. Any OpenAI-compatible OvisOCR3 server (vLLM, `mlx_vlm.server`); see [OvisOCR3](#ovisocr3) |
 
 The default is **`detector="auto"`**, which prefers `doclayout_yolo` when it is
 installed, then `paddlex`, and otherwise falls back to `as_yolo` (with a warning).
@@ -654,6 +655,50 @@ here and there, because vLLM batches requests differently each time. Scores are
 unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 ~3× the cost.
 
+### OvisOCR3
+
+[OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) (0.8B) parses a whole page
+in one call: its blocks in reading order, each with a category and its text.
+The `ovis` detector makes that call, and the `ovis` recognizer keeps the text,
+reading only what arrives without it:
+
+```bash
+vllm serve ATH-MaaS/OvisOCR3 --gdn-prefill-backend triton --max-model-len 49152 \
+    --mm-processor-kwargs '{"images_kwargs":{"min_pixels":200704,"max_pixels":8294400}}'
+# or, on Apple Silicon:  python -m mlx_vlm.server --model ATH-MaaS/OvisOCR3 --port 8000
+export OVIS_SERVER_URL=http://127.0.0.1:8000/v1
+newspaper-ocr page.jpg -d ovis -b ovis
+```
+
+```python
+Pipeline(detector="ovis", recognizer="ovis")
+```
+
+On NewsBench (19 pages) this scores 0.988 overall, level with DocLayout-YOLO +
+GLM-OCR (0.987); GLM-OCR reads words slightly better (bag-of-words F1 0.990 vs
+0.988), OvisOCR3 orders them slightly better. Three things that help other
+setups don't help here, so they're off or left out by default:
+
+* **Picture reads** (`read_pictures`): given a photo, OvisOCR3's plain-OCR
+  prompt describes it ("The image contains a black and white photograph...")
+  instead of returning nothing. Off unless `read_pictures=True`.
+* **Short-read re-reads** (`short_read_check`): on the dense broadsheets they
+  added text and lowered the score. Off unless `short_read_check=True`.
+* **Hole fill** (`hole_fill_detector="doclayout_yolo"`): adds a dozen regions
+  over 19 pages and no accuracy; OvisOCR3 seldom skips whole blocks.
+
+**Dense pages.** The model sees at most 2880 x 2880 pixels and writes at most
+32,768 tokens of JSON per call. A page whose read runs to 20,000 tokens or more,
+or is cut off, is read again as vertical bands, cut in column gutters, enough
+that none is downscaled. Bands overlap by 4% of the page width, and a block is
+kept by the band holding its centre, so the slivers of neighbouring columns a
+band also sees are dropped. Only very dense pages (the ~10,000-word broadsheets
+on NewsBench) trigger this; banding every page costs accuracy where stories
+span a cut. `OvisOcr3Detector(dense_tokens=None)` turns it off.
+
+On vLLM add `VLLM_USE_FLASHINFER_SAMPLER=0` on nodes without `nvcc` (vLLM
+0.22's FlashInfer sampler compiles itself on first use).
+
 ### Batch runs
 
 Whenever `--outdir` is given, the CLI runs in batch mode:
@@ -702,6 +747,31 @@ stopped.
 | `json` | `--output json` | Structured: regions, lines, bounding boxes, confidence, status |
 | `hocr` | `--output hocr` | HTML with spatial coordinates (for text overlay on images) |
 | `viewer` | `--output viewer` | OpenSeadragon review page: the scan, clickable region boxes, synced text pane (also registered as `html`) |
+| `alto` | `--output alto` | ALTO v4 XML: blocks, lines and words with positions (turns on word boxes) |
+| `pdf` | `--output pdf --outdir DIR` | Searchable PDF: the scan with an invisible, word-positioned text layer (turns on word boxes; `[pdf]` extra) |
+
+### Word boxes
+
+Region-level recognizers (the VLMs) return a region's text but no positions.
+`Pipeline(word_boxes=True)` (`--word-boxes`; on for `alto` and `pdf`) finds a
+box for every word while keeping the recognizer's text: Tesseract reads each
+region's crop for geometry only, the region's words are aligned to Tesseract's,
+and words Tesseract misread are placed on their printed line (found from the
+ink) by the word gaps around them. Each word records how its box was found:
+
+| `source` | Box from | `confidence` |
+|---|---|---|
+| `exact`, `fuzzy`, `hyphen` | Tesseract's own word box (a hyphenated word has one per printed part) | 1.0, 0.85, 0.9 |
+| `snapped` | the ink run between word gaps on its printed line | 0.7 |
+| `estimated` | its printed line, placed by character count | 0.4 |
+| `block` | no printed line found: laid out inside the region | 0.2 |
+
+A region box that misses its column (stops short of the gutter, or is
+misplaced) is widened to the gutters, or relocated by searching a whole-page
+Tesseract read for its words. In ALTO the source is an `OtherTag` the `String`'s `TAGREFS` points at,
+and the confidence its `WC`; hOCR carries `x_wconf`; JSON lines carry `words`.
+`newspaper_ocr.searchable_pdf.write_pdf` writes several pages into one PDF.
+Needs the `tesseract` binary.
 
 ### JSON schema
 
@@ -717,7 +787,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, or `hallucination` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
-| `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
+| `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level or word boxes ran; with word boxes each line has `words` (`text`, `bbox`, `confidence`, `source`, and `hyphen`/`full` for a hyphenated word's parts) |
 
 `status` is how a caller finds regions worth re-OCRing without re-reading the
 images: `timeout` means the recognizer hit its wall-clock budget (the text is

@@ -17,6 +17,15 @@ class HocrFormatter(Formatter):
             lines.append(f'    <div class="ocr_carea" id="block_{i}" title="bbox {rb.x0} {rb.y0} {rb.x1} {rb.y1}">')
             for j, line in enumerate(region.lines):
                 lb = line.bbox
+                if line.words:
+                    # Word boxes (Pipeline(word_boxes=True)): one ocrx_word per word,
+                    # x_wconf from how its box was found (see word_boxes).
+                    words = " ".join(
+                        f'<span class="ocrx_word" id="word_{i}_{j}_{k}" title="bbox {w.bbox.x0} {w.bbox.y0} '
+                        f'{w.bbox.x1} {w.bbox.y1}; x_wconf {round(100 * w.confidence)}">{_escape(w.text)}</span>'
+                        for k, w in enumerate(line.words))
+                    lines.append(f'      <span class="ocr_line" id="line_{i}_{j}" title="bbox {lb.x0} {lb.y0} {lb.x1} {lb.y1}">{words}</span>')
+                    continue
                 lines.append(f'      <span class="ocr_line" id="line_{i}_{j}" title="bbox {lb.x0} {lb.y0} {lb.x1} {lb.y1}">{_escape(line.text)}</span>')
             lines.append("    </div>")
         lines.append("  </div>")
