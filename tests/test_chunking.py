@@ -63,3 +63,24 @@ def test_a_near_seam_match_still_splices():
     b = "the crowd dispersed quickly. Later that evening"
     out = chunking.merge_chunk_texts([a + " ", b])
     assert out.count("the crowd dispersed quickly") == 1 and out.endswith("Later that evening")
+
+
+def test_entries_that_differ_only_in_a_number_are_both_kept():
+    """Codex round 2: a 13-char head matched 7 chars before the seam."""
+    out = chunking.merge_chunk_texts(["PUBLIC NOTICE\nLot 12", "PUBLIC NOTICE\nLot 13"])
+    assert "Lot 12" in out and "Lot 13" in out
+
+
+def test_a_misread_in_the_overlap_still_splices():
+    """Codex round 2: an OCR typo in the overlap ("statlon") stopped the exact
+    match and printed the sentence twice."""
+    out = chunking.merge_chunk_texts(["They arrived at the station before sunrise.",
+                                      "They arrived at the statlon before sunrise. Next day"])
+    assert out.count("before sunrise") == 1 and out.endswith("Next day")
+
+
+def test_longer_entries_with_different_numbers_are_both_kept():
+    a = "Notice of sale. Lot 12, Block 4, on Smith street"
+    b = "Notice of sale. Lot 13, Block 4, on Smith street, to the highest bidder"
+    out = chunking.merge_chunk_texts([a, b])
+    assert "Lot 12" in out and "Lot 13" in out
