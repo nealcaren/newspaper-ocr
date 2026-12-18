@@ -293,6 +293,56 @@ class TestBandTallRegions:
         assert rec.seen_heights == [1200]
 
 
+class TestLoopingBandsAreReread:
+    """With chunk_tall_regions, a band that loops is re-read in chunk_height bands
+    before the region's bands are joined."""
+
+    def test_a_looping_band_is_reread_smaller(self):
+        class LoopsAbove(RegionRecognizer):
+            def __init__(self, px):
+                self.px, self.heights = px, []
+
+            def recognize(self, region):
+                h = region.image.size[1]
+                self.heights.append(h)
+                if h > self.px:
+                    region.text_primary = "loop loop loop loop"
+                    region.text, region.status = "loop", "repetition"
+                else:
+                    region.text, region.status = f"line{len(self.heights)}", "ok"
+                return region
+
+        rec = LoopsAbove(px=250)
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=20, chunk_tall_regions=True,
+                     chunk_height=250, layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 900)),
+                            regions=[_region(900, "ok", "")], width=300, height=900)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 900))).regions
+        assert r.status == "ok"
+        assert "loop" not in r.text and "line" in r.text
+        assert max(h for h in rec.heights[2:]) <= 250      # the re-reads were small bands
+
+    def test_without_chunk_tall_regions_the_loop_stands(self):
+        class AlwaysLoops(RegionRecognizer):
+            calls = 0
+
+            def recognize(self, region):
+                AlwaysLoops.calls += 1
+                region.text, region.status = "loop", "repetition"
+                return region
+
+        pipe = _pipe(AlwaysLoops(), band_tall_regions=500, chunk_overlap=20,
+                     layout_processing=False, residual_ocr=False, short_read_check=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 900)),
+                            regions=[_region(900, "ok", "")], width=300, height=900)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 900))).regions
+        assert r.status == "chunked_partial"
+        assert AlwaysLoops.calls == 2                        # the two bands, no re-reads
+
+
 class TestBandTallRegionsChecks:
     """Codex review of #65: argument checks, even bands, the full raw read."""
 
@@ -351,6 +401,45 @@ class TestBandTallRegionsChecks:
         assert "part1" in r.text_primary and "middle middle" in r.text_primary and "part3" in r.text_primary
 
 
+class TestLoopBandRetryBudget:
+    """Codex review of #67: with a recognizer that always times out, no region is
+    re-read more than once (a whole read, its bands, and one chunk retry each)."""
+
+    class AlwaysTimesOut(RegionRecognizer):
+        def __init__(self):
+            self.heights, self.boxes = [], []
+
+        def recognize(self, region):
+            self.heights.append(region.image.size[1]); self.boxes.append(region.bbox)
+            region.text, region.status = "", "timeout"
+            return region
+
+    def _run(self, h):
+        rec = self.AlwaysTimesOut()
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=20, chunk_tall_regions=True,
+                     chunk_height=250, layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False)
+        layout = PageLayout(image=Image.new("RGB", (300, h)), regions=[_region(h, "ok", "")],
+                            width=300, height=h)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        pipe.analyze(Image.new("RGB", (300, h)))
+        return rec
+
+    def test_an_unbanded_region_is_chunked_once(self):
+        rec = self._run(400)                      # read whole, then one chunk retry: 400, 250, 170
+        assert rec.heights == [400, 250, 170]
+
+    def test_a_banded_region_is_chunked_once_per_band(self):
+        rec = self._run(900)                      # two bands, each re-read in 250-px chunks once
+        bands = [h for h in rec.heights if h > 250]
+        assert len(bands) == 2
+        assert len(rec.heights) == 2 + 2 * 2      # no ladder retry after the join
+
+    def test_retry_crops_carry_their_own_page_box(self):
+        rec = self._run(400)
+        assert [(b.y0, b.y1) for b in rec.boxes[1:]] == [(0, 250), (230, 400)]
+
+
 def test_bands_with_no_pixel_overlap_keep_lookalike_entries():
     """Codex round 3: with chunk_overlap=0 two disjoint bands shared no line,
     yet "John Smyth & Co." replaced "John Smith & Co." with status ok."""
@@ -396,4 +485,13 @@ class TestAFailedBandLeavesAGap:
 
     def test_in_band_join(self):
         r = self._run(band_tall_regions=500, chunk_overlap=50)
+        assert "Smith" in r.text and "Smyth" in r.text
+
+
+class TestAFailedChunkLeavesAGap(TestAFailedBandLeavesAGap):
+    """The same, in the chunk ladder's retry (needs retry crops with their own
+    page box, which this branch adds)."""
+
+    def test_in_chunk_retry(self):
+        r = self._run(chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
         assert "Smith" in r.text and "Smyth" in r.text

@@ -429,6 +429,23 @@ model)**:
   The region becomes `ok` if every band read, or `chunked_partial` if some band
   still timed out or looped. For a loop this recovers the text after the point
   where the model got stuck, which truncation alone throws away.
+- **`band_tall_regions`** (pixels, off by default) — regions taller than this
+  are read as overlapping bands of equal height from the start, in the same
+  batched call as everything else, and stitched back together. With
+  `chunk_tall_regions` also on, a band that loops or times out is re-read in
+  `chunk_height` bands before the join; a region read whole is left to the
+  ladder, and no region is chunk-retried twice. The retry only does anything
+  when `chunk_height` is below the band height: the measured setting for
+  ~3,850-px Chronicling America pages with GLM-OCR is
+
+  ```python
+  Pipeline(recognizer="glm-ocr", band_tall_regions=1000, chunk_tall_regions=True,
+           chunk_height=250, short_read_check=False)
+  ```
+
+  On 26 regions GLM-OCR looped on, 250-px re-reads found 0.58 of LoC's words
+  against 0.29 for the stored read (issue #64); with the defaults
+  (`chunk_height=500`) and `band_tall_regions=500` no band is ever retried.
 - **`fallback`** — any region left in a failure state is re-OCR'd by the fallback
   recognizer, **do-no-harm**: for `timeout`/`error` regions any usable read is
   taken; for partial regions (`repetition`/`chunked_partial`) the fallback text
