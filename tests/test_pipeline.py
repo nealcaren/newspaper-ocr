@@ -631,20 +631,20 @@ def test_a_vlm_refusal_is_blanked_and_reread():
             return region
 
     pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
-                    residual_ocr=False, layout_processing=False, chatter_filter=True)
+                    residual_ocr=False, layout_processing=False, refusal_filter=True)
     top, bottom = pipe.analyze(_page_img()).regions
     assert top.text == "The council met on Tuesday evening."
     assert bottom.text == "CITY NEWS" and bottom.text_primary == "This image contains no text."
 
 
-def test_the_chatter_filter_can_be_turned_off():
+def test_the_refusal_filter_can_be_turned_off():
     class Refuses(RegionRecognizer):
         def recognize(self, region):
             region.text = "This image contains no text." if region.bbox.y0 else "The council met."
             return region
 
     pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
-                    residual_ocr=False, layout_processing=False, cjk_filter=False, chatter_filter=False)
+                    residual_ocr=False, layout_processing=False, cjk_filter=False, refusal_filter=False)
     assert pipe.analyze(_page_img()).regions[1].text == "This image contains no text."
 
 
@@ -669,7 +669,7 @@ def test_a_refusal_repeated_by_the_reread_is_not_accepted():
             return region
 
     pipe = Pipeline(detector=TwoBoxDetector(), recognizer=AlwaysRefuses(), output=MockFormatter(),
-                    residual_ocr=False, layout_processing=False, chatter_filter=True, cjk_filter=False)
+                    residual_ocr=False, layout_processing=False, refusal_filter=True, cjk_filter=False)
     r = pipe.analyze(_page_img()).regions[1]
     assert r.text == "" and r.status == "hallucination"
 

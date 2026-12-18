@@ -53,7 +53,7 @@ class Pipeline:
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
-        chatter_filter: bool | str = True,
+        refusal_filter: bool | str = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -149,13 +149,14 @@ class Pipeline:
             raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
-        # VLM refusals read as text (chatter.py): True (default) removes
-        # refusals; "descriptions" also image descriptions; False keeps all.
-        # On 6.3M GLM-OCR boxes the refusal rule touched 179, all VLM chatter
-        # in a 120-box sample (as-reocr).
-        if chatter_filter not in (False, True, "descriptions"):
-            raise ValueError(f"chatter_filter must be False, True or 'descriptions'; got {chatter_filter!r}")
-        self.chatter_filter = chatter_filter
+        # Cut refusals a VLM writes instead of a reading (refusal_filter):
+        # True (default) cuts refusals; "descriptions" also "The image shows
+        # ..." lines; False keeps all. On 6.3M GLM-OCR boxes from Chronicling
+        # America the refusal rule touched 179, all VLM text in a 120-box
+        # sample (as-reocr); zero matches on the NewsBench gold pages (#36).
+        if refusal_filter not in (False, True, "descriptions"):
+            raise ValueError(f"refusal_filter must be False, True or 'descriptions'; got {refusal_filter!r}")
+        self.refusal_filter = refusal_filter
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -499,7 +500,7 @@ class Pipeline:
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
             text = strip_cjk(text) if not is_mostly_cjk(text) else ""
-            text = self._strip_chatter(text)[0]       # the same refusal again isn't a read
+            text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
             if read.status == "ok" and self._WORD.search(text):
                 r.text, r.status = text, "ok"
         return layout
@@ -507,11 +508,11 @@ class Pipeline:
     #: Upscale for re-reading a region where one word came back in CJK.
     STRAY_SCALE = 1.5
 
-    def _strip_chatter(self, text: str) -> tuple[str, bool]:
-        if not self.chatter_filter:
+    def _strip_refusals(self, text: str) -> tuple[str, bool]:
+        if not self.refusal_filter:
             return text, False
-        from newspaper_ocr.chatter import strip_chatter
-        return strip_chatter(text, descriptions=self.chatter_filter == "descriptions")
+        from newspaper_ocr.refusal_filter import strip_refusals
+        return strip_refusals(text, descriptions=self.refusal_filter == "descriptions")
 
     @staticmethod
     def _agrees_but_for_cjk(cjk_read: str, new: str) -> bool:
@@ -566,7 +567,7 @@ class Pipeline:
             if self.markup == "plain":
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
-            text = self._strip_chatter(text)[0]
+            text = self._strip_refusals(text)[0]
             if read.status != "ok" or not text.strip() or _CJK.search(text):
                 continue
             if self._agrees_but_for_cjk(cjk_read, text):
@@ -874,24 +875,19 @@ class Pipeline:
         if self.picture_text_filter:
             layout = self._filter_picture_text(layout)
 
-        if self.chatter_filter:
-            # A VLM's refusal (or, opt-in, image description) is not page text.
-            # A region that was all chatter is blanked as a hallucination, so it
-            # gets the bigger-crop re-read below.
-            for region in layout.regions:
-                text, changed = self._strip_chatter(region.text)
-                if changed:
-                    region.text_primary = region.text_primary or region.text
-                    region.text = text
-                    if not text:
-                        region.status = "hallucination"
+        if self.refusal_filter:
+            # Cut "This image contains no text" and other refusals a VLM writes
+            # instead of a reading (refusal_filter). A region that held nothing
+            # else is blanked as a hallucination and gets the bigger-crop re-read.
+            from newspaper_ocr.refusal_filter import drop_refusals
+            layout = drop_refusals(layout, descriptions=self.refusal_filter == "descriptions")
 
         stray = []
         if self.cjk_filter:
             from newspaper_ocr.script_filter import drop_cjk_hallucinations, stray_cjk_regions
             stray = [(r, r.text) for r in stray_cjk_regions(layout)]
             layout = drop_cjk_hallucinations(layout)
-        if self.cjk_filter or self.chatter_filter:
+        if self.cjk_filter or self.refusal_filter:
             layout = self._reread_hallucinations(layout)
         if stray:
             layout = self._reread_stray_cjk(layout, stray)
