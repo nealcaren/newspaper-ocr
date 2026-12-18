@@ -66,6 +66,10 @@ class ResidualOcr:
     ``max_block_w``) default to ``None``, meaning "derive from this page's
     measured column width" (see :meth:`_resolve_scale` and :data:`_SCALE_FRAC`),
     so the pass adapts to a page's DPI and column count.  Pass an int to pin one.
+    Pinning any one of them also turns off ink scaling (reading a page whose
+    boxes merge columns at the column width measured from the ink, see
+    :meth:`_ink_column_width`): a caller who pins a knob has chosen a scale, and
+    mixing pinned and ink-derived knobs would be neither.
 
     min_block_area, min_block_w, min_block_h:
         A residual block smaller than any of these (px / px²) is discarded as a
@@ -288,42 +292,44 @@ class ResidualOcr:
         if total_ink == 0:
             return self._rebuild(layout, regions)
 
+        # The detector's boxes (grown by pad) are covered for good. Ink a
+        # residual crop has read with text is tracked by pixel, not by the
+        # crop's rectangle: a rectangle also spans ink that was masked out of
+        # it or that another crop failed to read.
+        det_covered = self._covered_mask(ink.shape, regions)
+        read = np.zeros_like(ink)
         for _ in range(self.max_passes):
-            covered = self._covered_mask(ink.shape, regions)
-            uncovered = ink & ~covered
+            uncovered = ink & ~det_covered & ~read
             frac = uncovered.sum() / total_ink
             if frac < self.run_if_uncovered_ink:
                 self.actions.append(("skip", round(float(frac), 4)))
                 break
 
             blocks = self._find_blocks(uncovered)
-            recovered = self._recognize_blocks(layout.image, blocks, covered) if blocks else []
             if box_colW is not None:
-                # Both scales, without reading any ink twice: the ink scale finds a
-                # column the box scale took for line ends; then the box scale looks
-                # only at the ink those blocks left (display type the ink scale's
-                # glyph sizes reject), and reads it with them masked out.
+                # Both scales, each judged on its own geometry against the same
+                # uncovered ink: the ink scale finds a column the box scale took
+                # for line ends; the box scale finds display type the ink
+                # scale's glyph sizes reject. Ink-scale blocks are read first;
+                # each crop is masked to the ink no earlier crop was sent.
                 ink_colW = self.colW
-                covered2 = covered | self._box_mask(ink.shape, blocks)
                 self._set_scale(box_colW)
-                extra = self._find_blocks(ink & ~covered2)
+                blocks = blocks + self._find_blocks(uncovered)
                 self._set_scale(ink_colW)
-                if extra:
-                    recovered += self._recognize_blocks(layout.image, extra, covered2)
-                blocks = blocks + extra
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
+            recovered, got = self._recognize_blocks(layout.image, blocks, det_covered | read, uncovered)
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
             if not recovered:
                 break
             regions = regions + recovered
+            read |= got
 
-            # Convergence: if what these blocks covered is a tiny slice of page
+            # Convergence: if what these blocks read is a tiny slice of page
             # ink, another pass won't find much either.
-            gained = self._covered_mask(ink.shape, recovered) & ink
-            if gained.sum() / total_ink < self.min_gain_ink:
+            if (got & ink).sum() / total_ink < self.min_gain_ink:
                 break
 
         # Keep pass 1's order and slot the recovered blocks into it. Re-sorting
@@ -450,10 +456,6 @@ class ResidualOcr:
                  & (cwid <= self.GLYPH_MAX_W) & (area >= self.GLYPH_MIN_AREA))
         return (glyph.sum() >= self.GATE_MIN_GLYPHS
                 and area[glyph].sum() >= self.GATE_GLYPH_INK * n_ink)
-
-    def _box_mask(self, shape: tuple[int, int], boxes: list[BBox]) -> np.ndarray:
-        """Boolean mask: True inside any of *boxes* (grown by ``pad``)."""
-        return self._covered_mask(shape, [Region(bbox=b, image=None, label=self.label) for b in boxes])
 
     def _covered_mask(self, shape: tuple[int, int],
                       regions: list[Region]) -> np.ndarray:
@@ -592,13 +594,16 @@ class ResidualOcr:
         return BBox(bx0, by0, bx1, by1)
 
     def _recognize_blocks(self, page_img, blocks: list[BBox],
-                          covered: np.ndarray | None = None) -> list[Region]:
-        """Re-OCR each residual block; keep only the ones that yield text.
+                          covered: np.ndarray | None = None,
+                          todo: np.ndarray | None = None) -> tuple[list[Region], np.ndarray | None]:
+        """Re-OCR each residual block, in order; keep the ones that yield text.
 
-        When *covered* is given, crops come from a copy of the page with the
-        covered area painted white, so the recognizer sees only the ink no box
-        read.  Without it, a block whose rectangle spans already-read regions
-        (common: a page-tall column strip) would be read again whole.
+        When *covered* is given, each crop comes from the page with the covered
+        area painted white, plus every pixel an earlier block in this call was
+        already sent (read or not), so no pixel reaches the recognizer twice.
+        A block with none of *todo*'s ink left to send is skipped. Returns the
+        regions with text and the mask of pixels those crops showed (None
+        without *covered*): only those count as read.
 
         A residual block is a whole region (a column strip), so it is OCR'd with
         ``recognize_region`` when the recognizer offers it (line recognizers such
@@ -606,19 +611,34 @@ class ResidualOcr:
         GLM-OCR).  This lets the pass improve line- and region-level engines alike.
         """
         region_ocr = getattr(self.recognizer, "recognize_region", None)
+        hidden = got = arr = None
         if covered is not None:
             arr = np.array(page_img.convert("RGB"))
-            arr[covered] = 255
-            page_img = Image.fromarray(arr)
+            hidden = covered.copy()
+            arr[hidden] = 255
+            got = np.zeros_like(covered)
         out: list[Region] = []
         for b in blocks:
-            crop = page_img.crop(b.to_tuple())
+            x0, y0, x1, y1 = b.to_tuple()
+            if hidden is not None:
+                fresh = ~hidden[y0:y1, x0:x1]
+                if todo is not None and not (todo[y0:y1, x0:x1] & fresh).any():
+                    continue
+                crop = Image.fromarray(arr[y0:y1, x0:x1].copy())
+            else:
+                crop = page_img.crop((x0, y0, x1, y1))
             region = Region(bbox=b, image=crop, label=self.label)
             r = region_ocr(region) if callable(region_ocr) else self.recognizer.recognize(region)
-            if (r.text or "").strip():
+            ok = bool((r.text or "").strip())
+            if hidden is not None:
+                if ok:
+                    got[y0:y1, x0:x1] |= fresh
+                hidden[y0:y1, x0:x1] = True
+                arr[y0:y1, x0:x1] = 255
+            if ok:
                 r.engine = "residual"
                 out.append(r)
-        return out
+        return out, got
 
     # -- merge + re-sort --------------------------------------------------------
     @staticmethod
