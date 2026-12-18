@@ -1,5 +1,7 @@
 """Tests for vertical chunking helpers."""
 
+import pytest
+
 from newspaper_ocr import chunking
 
 
@@ -79,8 +81,37 @@ def test_a_misread_in_the_overlap_still_splices():
     assert out.count("before sunrise") == 1 and out.endswith("Next day")
 
 
-def test_longer_entries_with_different_numbers_are_both_kept():
-    a = "Notice of sale. Lot 12, Block 4, on Smith street"
-    b = "Notice of sale. Lot 13, Block 4, on Smith street, to the highest bidder"
-    out = chunking.merge_chunk_texts([a, b])
-    assert "Lot 12" in out and "Lot 13" in out
+class TestSeamsAreLineLevel:
+    """Codex round 3: only lines in the pixel overlap may be merged."""
+
+    def test_no_pixel_overlap_keeps_everything(self):
+        out = chunking.merge_chunk_texts(["John Smith & Co., grocers", "John Smyth & Co., grocers"],
+                                         overlap_px=0)
+        assert "Smith" in out and "Smyth" in out
+
+    def test_the_overlapped_line_read_two_ways_is_kept_once(self):
+        out = chunking.merge_chunk_texts(["Wholesale dealers\nJohn Smith & Co., grocers",
+                                          "John Smyth & Co., grocers\nPeter Brown, druggist"],
+                                         overlap_px=60, heights=[500, 500])
+        assert out.count("& Co., grocers") == 1 and out.startswith("Wholesale") and out.endswith("druggist")
+
+    @pytest.mark.parametrize("a,b", [
+        ("12 Main Street, wholesale grocers", "13 Main Street, wholesale grocers"),
+        ("The evening edition is now on sale", "The morning edition is now on sale"),
+        ("PUBLIC NOTICE\nLot 12", "PUBLIC NOTICE\nLot 13"),
+        ("PUBLIC NOTICE\nUnique paragraph here", "PUBLIC NOTICE\nMore text"),
+    ])
+    def test_different_entries_are_both_kept(self, a, b):
+        out = chunking.merge_chunk_texts([a, b], overlap_px=60, heights=[500, 500])
+        assert out == a + "\n" + b
+
+    def test_a_short_line_cut_at_the_seam_is_kept_once(self):
+        out = chunking.merge_chunk_texts(["At the station today", "At the statlon today and more"])
+        assert out.count("today") == 1 and out.endswith("and more")
+
+    def test_only_the_overlap_lines_are_compared(self):
+        """A repeat further back than the overlap is a different entry."""
+        prev = "\n".join(["John Smith & Co., grocers"] + [f"Entry number {i} here" for i in range(8)])
+        out = chunking.merge_chunk_texts([prev, "John Smyth & Co., grocers\nmore"],
+                                         overlap_px=20, heights=[450, 450])
+        assert "Smith" in out and "Smyth" in out
