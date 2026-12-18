@@ -34,8 +34,13 @@ class _FakeStream:
     def iter_lines(self):
         for p in self.owner.pieces:
             self.owner.consumed += 1
+            if isinstance(p, dict):          # a raw event
+                yield "data: " + json.dumps(p)
+                continue
             yield "data: " + json.dumps({"choices": [{"delta": {"content": p}, "finish_reason": None}]})
             yield ""
+        if self.owner.truncated:
+            return                           # connection dropped: no finish, no [DONE]
         yield "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         if self.owner.usage:
             yield "data: " + json.dumps({"choices": [], "usage": self.owner.usage})
@@ -43,8 +48,9 @@ class _FakeStream:
 
 
 class _FakeStreamClient:
-    def __init__(self, pieces, usage=None, status_code=200):
+    def __init__(self, pieces, usage=None, status_code=200, truncated=False):
         self.pieces, self.usage, self.status_code = pieces, usage, status_code
+        self.truncated = truncated
         self.consumed, self.closed, self.bodies = 0, False, []
 
     def stream(self, method, url, headers, json):
@@ -114,3 +120,34 @@ def test_http_error_is_an_error_read():
     client = _FakeStreamClient([], status_code=500)
     out = _rec(client).recognize(_region())
     assert out.status == "error"
+
+
+def test_error_event_mid_stream_is_an_error_not_ok():
+    client = _FakeStreamClient(["partial text ", {"error": {"message": "engine died", "code": 500}}])
+    out = _rec(client).recognize(_region())
+    assert out.status == "error"
+
+
+def test_stream_ending_without_finish_is_an_error():
+    client = _FakeStreamClient(["partial text"], truncated=True)
+    out = _rec(client).recognize(_region())
+    assert out.status == "error"
+
+
+def test_redirect_is_an_error():
+    client = _FakeStreamClient([], status_code=307)
+    out = _rec(client).recognize(_region())
+    assert out.status == "error"
+
+
+def test_only_the_first_choice_is_kept():
+    ev = lambda i, t: {"choices": [{"index": i, "delta": {"content": t}, "finish_reason": None}]}
+    client = _FakeStreamClient([ev(0, "Hel"), ev(1, "Wor"), ev(0, "lo"), ev(1, "ld")])
+    out = _rec(client).recognize(_region())
+    assert out.text == "Hello"
+
+
+def test_caller_stream_options_kept():
+    client = _FakeStreamClient(["x"])
+    _rec(client, extra_body={"stream_options": {"continuous_usage_stats": True}}).recognize(_region())
+    assert client.bodies[0]["stream_options"] == {"continuous_usage_stats": True, "include_usage": True}

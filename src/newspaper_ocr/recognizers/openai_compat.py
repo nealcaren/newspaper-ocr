@@ -149,8 +149,11 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         Closing the stream makes a ``vllm serve`` abort the request, so a loop
         costs a few hundred tokens instead of running to ``max_tokens``. The
         read is then a runaway like any other (truncated, retried or flagged
-        ``repetition``). Off by default; the endpoint must support
-        ``"stream": true`` (issue #69).
+        ``repetition``). It is a heuristic: when the model would have left the
+        loop and gone on, the rest of that read is lost, and a loop's cut point
+        can differ from a full read's. Off by default; the endpoint must
+        support ``"stream": true`` (issue #69). Usage totals miss the tokens of
+        a stopped read.
 
     A ``vllm serve`` (0.31+) can stop a looping read itself, so a loop no
     longer runs to ``max_tokens``: pass its ``repetition_detection`` request
@@ -280,28 +283,41 @@ class OpenAiCompatRecognizer(RegionRecognizer):
 
     def _stream(self, body: dict) -> "_StreamedResponse":
         """POST *body* as a streamed request and collect it, stopping early if
-        the text settles into a loop (``stop_loops``)."""
+        the text settles into a loop (``stop_loops``).
+
+        Only the first choice is kept. A non-2xx response, an ``error`` event,
+        or a stream that ends without a finish reason or ``[DONE]`` raises, so
+        the read is retried or flagged like any failed request rather than
+        passing a partial text as ``ok``.
+        """
         body = {**body, "stream": True,
-                "stream_options": {"include_usage": True}}
+                "stream_options": {**(body.get("stream_options") or {}),
+                                   "include_usage": True}}
         parts: list[str] = []
         size = checked = 0
         finish = usage = None
+        done = False
         with self._client.stream(
             "POST", self.endpoint, headers=self._headers(), json=body
         ) as resp:
-            if resp.status_code >= 400:
+            if not 200 <= resp.status_code < 300:
                 resp.read()
                 return _StreamedResponse(resp.status_code, resp.text, None)
             for line in resp.iter_lines():
-                if not line.startswith("data:"):
-                    continue
+                if done or not line.startswith("data:"):
+                    continue          # after [DONE], drain so the connection is reused
                 data = line[5:].strip()
                 if data == "[DONE]":
-                    break
+                    done = True
+                    continue
                 chunk = json.loads(data)
+                if chunk.get("error"):
+                    raise RuntimeError(f"stream error: {chunk['error']}")
                 if chunk.get("usage"):
                     usage = chunk["usage"]
                 for choice in chunk.get("choices") or []:
+                    if choice.get("index", 0) != 0:
+                        continue
                     piece = (choice.get("delta") or {}).get("content")
                     if piece:
                         parts.append(piece)
@@ -313,6 +329,8 @@ class OpenAiCompatRecognizer(RegionRecognizer):
                     if _settled_loop("".join(parts)):
                         finish = "loop"   # leaving the block closes the stream
                         break
+        if finish is None and not done:
+            raise RuntimeError("stream ended without a finish reason")
         return _StreamedResponse(200, "", {
             "choices": [{"message": {"content": "".join(parts)},
                          "finish_reason": finish}],
