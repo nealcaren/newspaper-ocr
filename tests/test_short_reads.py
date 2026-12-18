@@ -165,3 +165,15 @@ def test_auto_is_on_for_region_recognizers_with_tesseract(monkeypatch):
     assert Pipeline(detector=D(), recognizer=rec, output="text").short_read_check
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert not Pipeline(detector=D(), recognizer=rec, output="text").short_read_check
+
+
+def test_tesseract_runs_single_threaded(monkeypatch):
+    """Each call is one thread: the crops are already read in a thread pool."""
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        return subprocess.CompletedProcess(cmd, 0, stdout="level\tconf\ttext\n", stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    short_reads.tesseract_words(Image.new("RGB", (50, 50), "white"))
+    assert seen.get("OMP_THREAD_LIMIT") == "1"

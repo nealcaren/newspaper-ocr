@@ -211,3 +211,75 @@ class TestAnalyzeIntegration:
         assert r.status == "ok"
         assert "band" in r.text and "loop" not in r.text
         assert r.text_primary == "start loop loop loop loop"
+
+
+class TestBandTallRegions:
+    """band_tall_regions: regions taller than N px are read as bands up front."""
+
+    @staticmethod
+    def _analyze(pipe, regions, h=1200):
+        layout = PageLayout(image=Image.new("RGB", (300, h)), regions=regions,
+                            width=300, height=h)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        return pipe.analyze(Image.new("RGB", (300, h))).regions
+
+    def test_tall_regions_are_read_in_bands_and_short_ones_whole(self):
+        rec = _HeightSensitive(tall_px=10_000)
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
+        assert sorted(rec.seen_heights) == [300, 300, 500, 500]   # 0-500, 450-950, 900-1200; 300 whole
+        assert tall.status == "ok" and tall.text.count("band") == 3
+        assert short.text == "band300"
+
+    def test_bands_go_through_one_batched_call(self):
+        class Batched(RegionRecognizer):
+            calls, sizes = 0, []
+
+            def recognize(self, region):
+                raise AssertionError("per-region path should not run")
+
+            def recognize_regions(self, page_image, regions):
+                Batched.calls += 1
+                Batched.sizes = [r.image.size[1] for r in regions]
+                for r in regions:
+                    r.text, r.status = f"read{r.image.size[1]}", "ok"
+                return regions
+
+        pipe = _pipe(Batched(), band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
+        assert Batched.calls == 1
+        assert Batched.sizes == [500, 500, 300, 300]
+        assert tall.status == "ok" and short.text == "read300"
+
+    def test_a_looping_band_marks_the_region_partial(self):
+        class LoopsOnSecond(RegionRecognizer):
+            def __init__(self):
+                self.n = 0
+
+            def recognize(self, region):
+                self.n += 1
+                if self.n == 2:
+                    region.text_primary = "x x x x x x"
+                    region.text, region.status = "x x", "repetition"
+                else:
+                    region.text, region.status = f"part{self.n}", "ok"
+                return region
+
+        pipe = _pipe(LoopsOnSecond(), band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        (r,) = self._analyze(pipe, [_region(1200, "ok", "")])
+        assert r.status == "chunked_partial"
+        assert "part1" in r.text and "part3" in r.text
+        assert r.text_primary == "x x x x x x"
+
+    def test_off_by_default(self):
+        rec = _HeightSensitive(tall_px=10_000)
+        pipe = _pipe(rec, layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        self._analyze(pipe, [_region(1200, "ok", "")])
+        assert rec.seen_heights == [1200]

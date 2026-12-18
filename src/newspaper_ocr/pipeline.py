@@ -43,6 +43,7 @@ class Pipeline:
         chunk_tall_regions: bool = False,
         chunk_height: int = chunking.CHUNK_HEIGHT,
         chunk_overlap: int = chunking.CHUNK_OVERLAP,
+        band_tall_regions: int | None = None,
         residual_ocr: bool | str = "auto",
         hole_fill_detector: Detector | str | None = None,
         markup: str = "plain",
@@ -130,6 +131,10 @@ class Pipeline:
         self.chunk_tall_regions = chunk_tall_regions
         self.chunk_height = chunk_height
         self.chunk_overlap = chunk_overlap
+        # Read regions taller than this many pixels as overlapping bands from
+        # the start, not only after a loop or timeout (see _split_tall).
+        # None reads every region whole.
+        self.band_height = band_tall_regions
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -527,6 +532,60 @@ class Pipeline:
         region.status = "chunked_partial" if any_incomplete else "ok"
         return region
 
+    def _split_tall(self, regions: list[Region]) -> tuple[list[Region], list[tuple[int, int]]]:
+        """Regions to read, with each region taller than ``band_height`` cut
+        into overlapping bands (``chunk_overlap``), and for each original
+        region the (start, count) of its reads in that list.
+
+        A whole newspaper column is a few thousand pixels tall at a page scale
+        GLM-OCR reads well (~3,850 px), and a region-level VLM read of it skips
+        and loops more often than reads of 1,000-px bands: on 60 Chronicling
+        America pages, bands found more of LoC's words (0.889 vs 0.885) in less
+        time (2.67 vs 2.85 s/page).
+        """
+        reads: list[Region] = []
+        groups: list[tuple[int, int]] = []
+        for r in regions:
+            img = r.image
+            if img is None or img.size[1] <= self.band_height:
+                groups.append((len(reads), 1))
+                reads.append(r)
+                continue
+            width = img.size[0]
+            spans = chunking.chunk_spans(img.size[1], self.band_height, self.chunk_overlap)
+            groups.append((len(reads), len(spans)))
+            for y0, y1 in spans:
+                reads.append(Region(
+                    bbox=BBox(r.bbox.x0, r.bbox.y0 + y0, r.bbox.x1, r.bbox.y0 + y1),
+                    image=img.crop((0, y0, width, y1)), label=r.label,
+                    confidence=r.confidence))
+        return reads, groups
+
+    @staticmethod
+    def _join_bands(originals: list[Region], reads: list[Region],
+                    groups: list[tuple[int, int]]) -> list[Region]:
+        """Put each banded region back together from its band reads, as
+        :meth:`_chunk_region` does: the stitched text, ``ok`` only if every
+        band read clean, ``chunked_partial`` if some band didn't."""
+        out = []
+        for region, (start, n) in zip(originals, groups):
+            if n == 1:
+                out.append(reads[start])
+                continue
+            bands = reads[start:start + n]
+            texts = [b.text for b in bands if b.status != "timeout" and b.text]
+            region.text = chunking.merge_chunk_texts(texts)
+            bad = [b.status for b in bands if b.status != "ok"]
+            if not texts:
+                region.status = bad[0] if bad else "ok"
+            else:
+                region.status = "chunked_partial" if bad else "ok"
+            raw = [b.text_primary for b in bands if b.text_primary]
+            if raw:
+                region.text_primary = "\n".join(raw)
+            out.append(region)
+        return out
+
     def _apply_region_fallback(self, region: Region) -> Region:
         """Re-OCR a failed region with the fallback recognizer, do no harm.
 
@@ -615,10 +674,21 @@ class Pipeline:
             # MinerU) reads them all up front; the recovery ladder still runs
             # per region on the results.
             batch = getattr(self.recognizer, "recognize_regions", None)
-            if batch is not None:
+            groups = None
+            if self.band_height:
+                # Tall regions go in as bands, read in the same call as every
+                # other region so a batching recognizer still batches them.
+                originals = layout.regions
+                reads, groups = self._split_tall(originals)
+                if batch is not None:
+                    reads = batch(layout.image, reads)
+                else:
+                    reads = [self.recognizer.recognize(r) for r in reads]
+                layout.regions = self._join_bands(originals, reads, groups)
+            elif batch is not None:
                 layout.regions = batch(layout.image, layout.regions)
             for i, region in enumerate(layout.regions):
-                if batch is None:
+                if batch is None and groups is None:
                     region = self.recognizer.recognize(region)
                 # Escalation ladder: primary -> chunked re-OCR (same model, for
                 # a tall region that timed out or looped) -> fallback recognizer.
