@@ -224,7 +224,15 @@ class TestBandTallRegions:
         return pipe.analyze(Image.new("RGB", (300, h))).regions
 
     def test_tall_regions_are_read_in_bands_and_short_ones_whole(self):
-        rec = _HeightSensitive(tall_px=10_000)
+        class Distinct(_HeightSensitive):
+            # each band's text names its top, so the seam merge sees different lines
+            def recognize(self, region):
+                r = super().recognize(region)
+                if r.image.size[1] != 300:
+                    r.text = f"band{r.image.size[1]} from y={r.bbox.y0}"
+                return r
+
+        rec = Distinct(tall_px=10_000)
         pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=50,
                      layout_processing=False, residual_ocr=False, short_read_check=False,
                      region_dedup=False)  # the test boxes overlap
@@ -341,3 +349,21 @@ class TestBandTallRegionsChecks:
         pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
         (r,) = pipe.analyze(Image.new("RGB", (300, 1200))).regions
         assert "part1" in r.text_primary and "middle middle" in r.text_primary and "part3" in r.text_primary
+
+
+def test_bands_with_no_pixel_overlap_keep_lookalike_entries():
+    """Codex round 3: with chunk_overlap=0 two disjoint bands shared no line,
+    yet "John Smyth & Co." replaced "John Smith & Co." with status ok."""
+    class Directory(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "John Smith & Co., grocers" if region.bbox.y0 == 0 else "John Smyth & Co., grocers"
+            region.status = "ok"
+            return region
+
+    pipe = _pipe(Directory(), band_tall_regions=500, chunk_overlap=0, layout_processing=False,
+                 residual_ocr=False, short_read_check=False, region_dedup=False)
+    layout = PageLayout(image=Image.new("RGB", (300, 1000)), regions=[_region(1000, "ok", "")],
+                        width=300, height=1000)
+    pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+    (r,) = pipe.analyze(Image.new("RGB", (300, 1000))).regions
+    assert "Smith" in r.text and "Smyth" in r.text
