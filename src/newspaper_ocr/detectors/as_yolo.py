@@ -420,8 +420,9 @@ def _resolve_model_path(
 
 
 #: ONNX Runtime errors that mean the model file itself is bad: retrying the
-#: session on another provider can't help.
-_MODEL_ERRORS = {"InvalidProtobuf", "InvalidGraph", "NoSuchFile", "NotImplemented",
+#: session on another provider can't help. Not exhaustive: an unsupported IR
+#: version raises a plain Fail, which is retried on CPU and fails there too.
+_MODEL_ERRORS = {"InvalidProtobuf", "InvalidGraph", "NoSuchFile", "NoModel", "NotImplemented",
                  "InvalidArgument", "ModelLoaded"}
 
 
