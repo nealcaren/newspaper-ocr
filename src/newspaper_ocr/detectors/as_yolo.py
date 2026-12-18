@@ -419,6 +419,12 @@ def _resolve_model_path(
     )
 
 
+#: ONNX Runtime errors that mean the model file itself is bad: retrying the
+#: session on another provider can't help.
+_MODEL_ERRORS = {"InvalidProtobuf", "InvalidGraph", "NoSuchFile", "NotImplemented",
+                 "InvalidArgument", "ModelLoaded"}
+
+
 class AsYoloDetector(Detector):
     """American Stories YOLO detector for newspaper layout and line detection.
 
@@ -438,11 +444,10 @@ class AsYoloDetector(Detector):
         Runtime's own default is a thread per core of the whole machine,
         pinned; on a shared cluster node that is several times the job's
         CPUs (36 threads in a 10-CPU Longleaf job, with
-        ``pthread_setaffinity_np`` errors), and with several page workers it
-        made layout ~3x slower.  Measured with 8 page workers each running
-        a detector (the pipeline's usual setup), one thread was no slower than
-        two; a single process detecting one page at a time may want more.
-        ``None`` keeps ONNX Runtime's default.
+        ``pthread_setaffinity_np`` errors); with 8 page workers each running
+        a detector, that default made layout ~3x slower.  On a single page,
+        one thread was no slower than two (3.49 s/page each; the default
+        4.54).  ``None`` keeps ONNX Runtime's default.
     providers : list of str, optional
         ONNX Runtime execution providers.  Default: CUDA first when this
         ONNX Runtime build has it (``onnxruntime-gpu``), then CPU; if the CUDA
@@ -474,16 +479,23 @@ class AsYoloDetector(Detector):
             # CUDA listed by the build doesn't mean it starts (missing CUDA/cuDNN
             # libraries, no device); some of those failures are a native Fail
             # that skips ORT's own CPU fallback. When CUDA was our pick, not the
-            # caller's, retry on CPU; explicit providers are used as given.
+            # caller's, retry on CPU; explicit providers are used as given, and a
+            # broken model file is never retried (it would fail on CPU too and
+            # hide the real error).
             try:
                 return ort.InferenceSession(str(path), sess_options=opts, providers=providers)
             except Exception as e:  # noqa: BLE001  (ORT's native errors share no base class)
-                if not (auto and providers and providers[0] == "CUDAExecutionProvider"):
+                if (not (auto and providers and providers[0] == "CUDAExecutionProvider")
+                        or type(e).__name__ in _MODEL_ERRORS):
                     raise
+                try:
+                    cpu = ort.InferenceSession(str(path), sess_options=opts,
+                                               providers=["CPUExecutionProvider"])
+                except Exception as e2:  # noqa: BLE001
+                    raise e2 from e
                 logger.warning("AS-YOLO: CUDA session failed for %s (%s); using CPU",
                                Path(path).name, e)
-                return ort.InferenceSession(str(path), sess_options=opts,
-                                            providers=["CPUExecutionProvider"])
+                return cpu
         model_dir_path = Path(model_dir) if model_dir is not None else None
 
         layout_path = _resolve_model_path(

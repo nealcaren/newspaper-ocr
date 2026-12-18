@@ -320,6 +320,56 @@ class TestCudaFallback:
         assert det._line_session is not None
         assert "using CPU" in caplog.text
 
+    def test_a_broken_model_is_not_retried_on_cpu(self, monkeypatch, tmp_path):
+        import newspaper_ocr.detectors.as_yolo as m
+        InvalidProtobuf = type("InvalidProtobuf", (Exception,), {})
+        calls = []
+
+        def fake_session(path, sess_options=None, providers=None):
+            calls.append(providers)
+            raise InvalidProtobuf("Protobuf parsing failed")
+
+        monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
+        monkeypatch.setattr(m.ort, "get_available_providers",
+                            lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        (tmp_path / "layout.onnx").write_bytes(b"junk")
+        with pytest.raises(InvalidProtobuf):
+            m.AsYoloDetector(layout_model=tmp_path / "layout.onnx", skip_lines=True)
+        assert len(calls) == 1
+
+    def test_cpu_retry_failure_carries_the_cuda_error(self, monkeypatch, tmp_path, caplog):
+        import newspaper_ocr.detectors.as_yolo as m
+
+        def fake_session(path, sess_options=None, providers=None):
+            if providers[0] == "CUDAExecutionProvider":
+                raise self._NativeFail("libcudnn.so.9 missing")
+            raise RuntimeError("CPU failed too")
+
+        monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
+        monkeypatch.setattr(m.ort, "get_available_providers",
+                            lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        (tmp_path / "layout.onnx").write_bytes(b"")
+        with pytest.raises(RuntimeError, match="CPU failed too") as ei:
+            m.AsYoloDetector(layout_model=tmp_path / "layout.onnx", skip_lines=True)
+        assert isinstance(ei.value.__cause__, self._NativeFail)
+        assert "using CPU" not in caplog.text
+
+    def test_thread_count_reaches_the_line_session(self, monkeypatch, tmp_path):
+        import newspaper_ocr.detectors.as_yolo as m
+        seen = []
+
+        def fake_session(path, sess_options=None, providers=None):
+            seen.append((Path(path).name, sess_options.intra_op_num_threads))
+            return _FakeSession([1, 3, 1280, 1280])
+
+        monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
+        monkeypatch.setattr(m.ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+        for name in ("layout.onnx", "line.onnx"):
+            (tmp_path / name).write_bytes(b"")
+        m.AsYoloDetector(layout_model=tmp_path / "layout.onnx", line_model=tmp_path / "line.onnx",
+                         skip_lines=False, threads=3)
+        assert seen == [("layout.onnx", 3), ("line.onnx", 3)]
+
     def test_explicit_cuda_is_not_second_guessed(self, monkeypatch, tmp_path):
         with pytest.raises(self._NativeFail):
             self._build(monkeypatch, tmp_path, providers=["CUDAExecutionProvider"])
