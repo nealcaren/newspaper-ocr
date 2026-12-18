@@ -9,17 +9,22 @@ import click
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
-                   "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
+                   "paddleocr-vl, mineru, mineru-vllm, mineru-http, ovis, openai, openrouter "
                    "(use --model to name the hosted model)")
 @click.option("--detector", "-d", default="auto",
               help="Detection backend: auto (prefers doclayout_yolo, then paddlex, "
                    "then as_yolo), doclayout_yolo, paddlex, mineru, mineru-vllm, "
-                   "mineru-http, as_yolo")
+                   "mineru-http, ovis (OvisOCR3 server at OVIS_SERVER_URL), as_yolo")
 @click.option("--hole-fill-detector", default=None,
               help="Second detector whose boxes fill inked holes the main "
                    "detector missed (e.g. doclayout_yolo)")
 @click.option("--output", "-o", default="text",
-              help="Output format: text, json, hocr")
+              help="Output format: text, json, hocr, alto, pdf (a searchable PDF; "
+                   "needs --outdir and newspaper-ocr[pdf]). alto and pdf turn on "
+                   "--word-boxes")
+@click.option("--word-boxes", is_flag=True,
+              help="Find a box for every word (the recognizer's text on Tesseract's "
+                   "word geometry) for json/hocr output; needs the tesseract binary")
 @click.option("--model", "-m", default=None,
               help="Custom model path (e.g., traineddata for Tesseract)")
 @click.option("--model-dir", default=None,
@@ -64,7 +69,7 @@ import click
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, backend, detector, hole_fill_detector, output, word_boxes, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -94,6 +99,9 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         images = shard_inputs(images, _parse_shard(shard))
     if (skip_existing or log_path or input_root) and not outdir:
         raise click.UsageError("--skip-existing, --log and --input-root need --outdir.")
+    if output == "pdf" and not outdir:
+        raise click.UsageError("-o pdf writes one PDF per page and needs --outdir.")
+    word_boxes = word_boxes or output in ("alto", "pdf")
 
     from newspaper_ocr import Pipeline
 
@@ -115,12 +123,17 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
             rec_kwargs["model_dir"] = model
 
     recognizer = rec_cls(**rec_kwargs)
+    if detector == "ovis" and model:
+        # One OvisOCR3 server serves both: the detector needs the served name too.
+        from newspaper_ocr.detectors.ovis import OvisOcr3Detector
+        detector = OvisOcr3Detector(model=model)
 
     pipe = Pipeline(
         detector=detector,
         hole_fill_detector=hole_fill_detector,
         recognizer=recognizer,
-        output=output,
+        output="text" if output == "pdf" else output,
+        word_boxes=word_boxes,
         model_cache_dir=model_dir,
         layout_processing=not no_layout_processing,
         text_cleaning=not no_text_cleaning,

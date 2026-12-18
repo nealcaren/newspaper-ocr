@@ -88,10 +88,20 @@ def build_pipeline(config: str, args):
     if config == "mineru-dl":
         return Pipeline(detector="mineru-vllm", hole_fill_detector="doclayout_yolo",
                         recognizer="mineru-vllm", output="text")
+    if config in ("ovis", "ovis-dl"):
+        # OvisOCR3 page parsing behind vLLM or mlx_vlm.server; --server is the API root (…/v1).
+        from newspaper_ocr.detectors.ovis import OvisOcr3Detector
+        from newspaper_ocr.recognizers.ovis import OvisOcr3Recognizer
+        kw = dict(server_url=args.server or "http://127.0.0.1:8000/v1",
+                  model=args.served_name or "ATH-MaaS/OvisOCR3")
+        hole = "doclayout_yolo" if config == "ovis-dl" else None
+        return Pipeline(detector=OvisOcr3Detector(**kw), hole_fill_detector=hole,
+                        recognizer=OvisOcr3Recognizer(**kw), output="text")
     raise SystemExit(f"unknown config {config!r}; one of {', '.join(CONFIGS)}")
 
 
-CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-dl")
+CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-dl",
+           "ovis", "ovis-dl")
 
 
 # --- read cache --------------------------------------------------------------
@@ -135,7 +145,7 @@ def fingerprint(recognizer) -> dict:
     root = Path(newspaper_ocr.__file__).resolve().parent
     h = hashlib.sha1()
     files = sorted((root / "recognizers").glob("*.py")) + [
-        root / name for name in ("_mineru.py", "repetition.py", "markup.py", "errors.py")]
+        root / name for name in ("_mineru.py", "_ovis.py", "repetition.py", "markup.py", "errors.py")]
     for f in files:
         if f.exists():
             h.update(f.name.encode() + f.read_bytes())
@@ -230,7 +240,20 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
                 inner = all(id(r) in in_flight for r in regions)
             if inner:
                 return batch(page_image, regions)
-            todo = [r for r in regions if get(r) is None]
+            # Text a page-parsing detector already read (OvisOCR3) is the
+            # layout's, cached with the layout: it still goes through the
+            # recognizer (which checks it for repetition, without a server
+            # call) but isn't stored as a read.
+            passthrough = [r for r in regions if r.engine == "ovis"]
+            if passthrough:
+                with lock:
+                    in_flight.update(id(r) for r in passthrough)
+                try:
+                    batch(page_image, passthrough)
+                finally:
+                    with lock:
+                        in_flight.difference_update(id(r) for r in passthrough)
+            todo = [r for r in regions if r.engine != "ovis" and get(r) is None]
             if todo:
                 with lock:
                     in_flight.update(id(r) for r in todo)
@@ -246,7 +269,7 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
 
 
 def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
-    """Cache MinerU's own page layouts, the way reads are cached.
+    """Cache MinerU's (or OvisOCR3's) own page layouts, the way reads are cached.
 
     MinerU's layout model runs on vLLM and isn't deterministic: on some pages
     it lands in one of two layouts from run to run, which moved the overall
@@ -255,18 +278,29 @@ def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
     changed.  Only MinerU's own detector is cached, not the DocLayout hole
     fill wrapped around it, so changes there still take effect.  Returns the
     hit/miss counters, or None when the pipeline has no MinerU detector.
+
+    OvisOCR3's page call returns text with the layout, so for it each region's
+    text (and ``engine``) is cached too.
     """
     import inspect
     import newspaper_ocr
-    from newspaper_ocr.detectors.mineru import MineruDetector
+    from newspaper_ocr.detectors.ovis import OvisOcr3Detector
     from newspaper_ocr.layout_processor import insert_in_order
     from newspaper_ocr.models import BBox, PageLayout, Region
+    try:
+        from newspaper_ocr.detectors.mineru import MineruDetector
+    except ImportError:              # the optional [mineru] extra isn't installed
+        MineruDetector = ()
     target = getattr(detector, "primary", detector)
-    if not isinstance(target, MineruDetector):
-        return None
     root = Path(newspaper_ocr.__file__).resolve().parent
+    if MineruDetector and isinstance(target, MineruDetector):
+        sources = (root / "detectors" / "mineru.py", root / "_mineru.py")
+    elif isinstance(target, OvisOcr3Detector):
+        sources = (root / "detectors" / "ovis.py", root / "_ovis.py")
+    else:
+        return None
     h = hashlib.sha1(type(target).__qualname__.encode())
-    for f in (root / "detectors" / "mineru.py", root / "_mineru.py"):
+    for f in sources:
         h.update(f.read_bytes())
     # MinerU's tile join calls insert_in_order; hash that function alone, so a
     # branch changing other layout processing still reuses main's layouts.
@@ -281,9 +315,12 @@ def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
     def load(v, image):
         regions = [Region(bbox=BBox(*r["bbox"]), image=image.crop(tuple(r["bbox"])),
                           label=r["label"], confidence=r["confidence"],
-                          source=r.get("source", ""))
+                          source=r.get("source", ""), text=r.get("text", ""),
+                          engine=r.get("engine", ""), status=r.get("status", "ok"))
                    for r in v["regions"]]
         target.last_tiles = v.get("last_tiles", 1)
+        target.last_bands = v.get("last_bands", 1)
+        target.last_incomplete = v.get("last_incomplete", False)
         return PageLayout(image=image, regions=regions, width=v["width"],
                           height=v["height"], lines_detected=v["lines_detected"],
                           ordered=v["ordered"])
@@ -300,8 +337,11 @@ def install_layout_cache(detector, path: Path, namespace: str) -> dict | None:
         v = dict(width=layout.width, height=layout.height, ordered=layout.ordered,
                  lines_detected=layout.lines_detected,
                  last_tiles=getattr(target, "last_tiles", 1),
+                 last_bands=getattr(target, "last_bands", 1),
+                 last_incomplete=getattr(target, "last_incomplete", False),
                  regions=[dict(bbox=list(r.bbox.to_tuple()), label=r.label,
-                               confidence=r.confidence, source=r.source)
+                               confidence=r.confidence, source=r.source,
+                               text=r.text, engine=r.engine, status=r.status)
                           for r in layout.regions])
         # First writer wins: if a concurrent job stored a layout for this page
         # meanwhile, use that one, so every run converges on the same layout.

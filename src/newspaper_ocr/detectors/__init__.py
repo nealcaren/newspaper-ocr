@@ -28,3 +28,7 @@ try:
     DETECTORS.register("mineru-http", MineruHttpDetector)
 except ImportError:
     pass
+
+# OvisOCR3 page parsing behind an OpenAI-compatible server: no extra dependencies.
+from newspaper_ocr.detectors.ovis import OvisOcr3Detector  # noqa: E402
+DETECTORS.register("ovis", OvisOcr3Detector)

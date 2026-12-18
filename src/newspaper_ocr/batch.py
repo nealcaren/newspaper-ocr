@@ -28,7 +28,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr"}
+EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr", "alto": ".xml", "pdf": ".pdf"}
 
 
 @dataclass
@@ -104,10 +104,14 @@ def run_batch(
         # The log commonly lives inside a not-yet-created outdir.
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         log = open(log_path, "a", encoding="utf-8")
+    sources = [Path(x) for x in inputs]
+    # An output path that is one of the inputs (e.g. -o pdf --outdir . beside a
+    # PDF input) would destroy that input; such pages fail instead.
+    protected = {p.resolve() for p in sources} | {_file_id(p) for p in sources if p.exists()}
     try:
-        for source in map(Path, inputs):
+        for source in sources:
             for record in _run_source(pipe, source, outdir, fmt, pages, rotate, dpi,
-                                      skip_existing, root):
+                                      skip_existing, root, protected):
                 summary.counts[record["status"]] += 1
                 if log:
                     log.write(json.dumps(record) + "\n")
@@ -121,11 +125,11 @@ def run_batch(
     return summary
 
 
-def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, root
-                ) -> Iterator[dict]:
+def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, root,
+                protected=frozenset()) -> Iterator[dict]:
     if source.suffix.lower() != ".pdf":
         yield _run_page(pipe, _Page(source, None, output_path(source, None, outdir, fmt, root)),
-                        lambda: source, skip_existing)
+                        lambda: source, skip_existing, fmt, protected)
         return
 
     from newspaper_ocr.pdf import _require_pymupdf, page_image
@@ -146,23 +150,39 @@ def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, ro
             yield _run_page(
                 pipe, task,
                 lambda n=number: page_image(doc, doc[n], dpi=dpi, rotate=rotate),
-                skip_existing,
+                skip_existing, fmt, protected,
             )
 
 
-def _run_page(pipe, task: _Page, load, skip_existing: bool) -> dict:
+def _file_id(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino)
+
+
+def _run_page(pipe, task: _Page, load, skip_existing: bool, fmt: str = "text",
+              protected=frozenset()) -> dict:
+    # By path, and by file identity: on a case-insensitive volume (macOS)
+    # page.pdf and PAGE.PDF resolve differently but are one file.
+    if task.output.resolve() in protected or (task.output.exists() and _file_id(task.output) in protected):
+        return _record(task, "error", 0.0, error=FileExistsError(
+            f"output {task.output} is one of the inputs; choose another --outdir"))
     if skip_existing and task.output.exists():
         return _record(task, "skipped", 0.0)
     t0 = time.monotonic()
     try:
         layout = pipe.analyze(load())
-        result = pipe.formatter.format(layout)
         task.output.parent.mkdir(parents=True, exist_ok=True)
         # Write-then-rename: a page file only ever exists complete, so an
         # interrupted run can't leave a truncated page that --skip-existing
         # would then treat as done.
         tmp = task.output.with_name(task.output.name + f".tmp{os.getpid()}")
-        tmp.write_text(result, encoding="utf-8")
+        if fmt == "pdf":
+            from newspaper_ocr.searchable_pdf import write_pdf
+            # An image file is embedded as is; a PDF page as the rendered image.
+            scan = task.source if task.page is None else None
+            write_pdf([(layout, scan)], tmp)
+        else:
+            tmp.write_text(pipe.formatter.format(layout), encoding="utf-8")
         os.replace(tmp, task.output)
     except Exception as exc:  # one bad page must not end the run
         return _record(task, "error", time.monotonic() - t0, error=exc)
