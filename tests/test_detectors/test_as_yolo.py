@@ -282,3 +282,44 @@ class TestSessionSettings:
     def test_threads_none_keeps_onnx_runtime_default(self, monkeypatch, tmp_path):
         opts, _ = self._build(monkeypatch, tmp_path, ["CPUExecutionProvider"], threads=None)
         assert opts.intra_op_num_threads == 0      # ONNX Runtime's "use its default"
+
+
+class TestCudaFallback:
+    """Codex review of #68: a CUDA session that fails to start falls back to CPU
+    when CUDA was chosen automatically, for the line model too."""
+
+    class _NativeFail(Exception):
+        """Like onnxruntime's native Fail: not a RuntimeError."""
+
+    @classmethod
+    def _build(cls, monkeypatch, tmp_path, **kw):
+        import newspaper_ocr.detectors.as_yolo as m
+        seen = []
+
+        def fake_session(path, sess_options=None, providers=None):
+            seen.append((Path(path).name, providers))
+            if providers and providers[0] == "CUDAExecutionProvider":
+                raise cls._NativeFail("libcudnn.so.9: cannot open shared object file")
+            return _FakeSession([1, 3, 1280, 1280])
+
+        monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
+        monkeypatch.setattr(m.ort, "get_available_providers",
+                            lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        for name in ("layout.onnx", "line.onnx"):
+            (tmp_path / name).write_bytes(b"")
+        det = m.AsYoloDetector(layout_model=tmp_path / "layout.onnx",
+                               line_model=tmp_path / "line.onnx", skip_lines=False, **kw)
+        return det, seen
+
+    def test_auto_cuda_falls_back_to_cpu_for_both_models(self, monkeypatch, tmp_path, caplog):
+        det, seen = self._build(monkeypatch, tmp_path)
+        assert seen == [("layout.onnx", ["CUDAExecutionProvider", "CPUExecutionProvider"]),
+                        ("layout.onnx", ["CPUExecutionProvider"]),
+                        ("line.onnx", ["CUDAExecutionProvider", "CPUExecutionProvider"]),
+                        ("line.onnx", ["CPUExecutionProvider"])]
+        assert det._line_session is not None
+        assert "using CPU" in caplog.text
+
+    def test_explicit_cuda_is_not_second_guessed(self, monkeypatch, tmp_path):
+        with pytest.raises(self._NativeFail):
+            self._build(monkeypatch, tmp_path, providers=["CUDAExecutionProvider"])
