@@ -514,28 +514,49 @@ class Pipeline:
         from newspaper_ocr.refusal_filter import strip_refusals
         return strip_refusals(text, descriptions=self.refusal_filter == "descriptions")
 
-    @staticmethod
-    def _agrees_but_for_cjk(cjk_read: str, new: str) -> bool:
-        """*new* matches *cjk_read* except where its CJK runs were: there it may
-        insert the recovered word (<= 30 chars, replacing <= 3); everything else
-        may differ by at most 10% (at least 2 chars). Comparing whole texts
-        refused short regions ("甜菜 market" -> "steady market" scores 0.63)."""
+    #: A recovered word: Latin letters, at most 30 chars.
+    _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’.\- ]{0,29}")
+
+    @classmethod
+    def _splice_recovered(cls, cjk_read: str, new: str) -> str | None:
+        """*cjk_read* with each CJK run replaced by the word *new* has there.
+
+        Only the recovered word is taken from the re-read: everything else stays
+        as first read, so a re-read that also changes a name or an amount
+        elsewhere ("John Smyth paid $925") can't rewrite it. The re-read must
+        line up with the first read (at most 10% of it, at least 2 chars,
+        differing outside the CJK spots) and put Latin text where the CJK was;
+        a CJK run with nothing there is dropped. None if nothing was recovered.
+        """
         import difflib
         from newspaper_ocr.script_filter import _CJK
+        runs = list(re.finditer(f"(?:{_CJK.pattern})+", cjk_read))
         a, holes, last = "", [], 0
-        for m in re.finditer(f"(?:{_CJK.pattern})+", cjk_read):
+        for m in runs:
             a += cjk_read[last:m.start()]
             holes.append(len(a))
             last = m.end()
         a += cjk_read[last:]
+        words: dict[int, str] = {}
         edits = 0
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, new, autojunk=False).get_opcodes():
             if op == "equal":
                 continue
-            if any(abs(i1 - h) <= 3 for h in holes) and j2 - j1 <= 30 and i2 - i1 <= 3:
+            h = next((k for k, pos in enumerate(holes) if op == "insert" and abs(i1 - pos) <= 1), None)
+            word = new[j1:j2]
+            if h is not None and h not in words and cls._RECOVERED.fullmatch(word.strip() or "-"):
+                words[h] = word
                 continue
             edits += max(i2 - i1, j2 - j1)
-        return edits <= max(2, 0.1 * len(a))
+        if not words or edits > max(2, 0.1 * len(a)):
+            return None
+        out, last = [], 0
+        for k, m in enumerate(runs):
+            out.append(cjk_read[last:m.start()])
+            out.append(words.get(k, ""))
+            last = m.end()
+        out.append(cjk_read[last:])
+        return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
 
     def _reread_stray_cjk(self, layout: PageLayout,
                           stray: list[tuple[Region, str]]) -> PageLayout:
@@ -545,11 +566,11 @@ class Pipeline:
         CJK, which loses the word it replaced. On 300 such boxes from Chronicling
         America (GLM-OCR), a 1.5x upscale came back CJK-free 96% of the time
         (the same crop 67%, 250-px bands 88%) and recovered the word ("proved
-        effectual", "terms of pacification"). A re-read replaces the text only
-        if it is CJK-free and matches the read with the CJK except for the word
-        inserted there (:meth:`_agrees_but_for_cjk`): a re-read can also start
-        elsewhere or garble other lines. *stray* pairs each region with its
-        read before the CJK was stripped.
+        effectual", "terms of pacification"). Only the recovered word is taken
+        from the re-read and spliced into the first read (:meth:`_splice_recovered`):
+        a re-read can also start elsewhere, garble other lines or change a name
+        or an amount. *stray* pairs each region with its read before the CJK was
+        stripped.
         """
         from newspaper_ocr.script_filter import _CJK
         stray = [(r, t) for r, t in stray if r.status != "hallucination"]
@@ -570,9 +591,9 @@ class Pipeline:
             text = self._strip_refusals(text)[0]
             if read.status != "ok" or not text.strip() or _CJK.search(text):
                 continue
-            if self._agrees_but_for_cjk(cjk_read, text):
-                r.text, r.status = text, "ok"
-                r.engine = read.engine or r.engine
+            spliced = self._splice_recovered(cjk_read, text)
+            if spliced is not None:
+                r.text = spliced              # status and engine stay the first read's
         return layout
 
     def _read_regions(self, page_image, regions: list[Region]) -> list[Region]:

@@ -706,3 +706,39 @@ def test_a_stray_cjk_reread_keeps_the_earlier_raw_read():
     regions[1].text = "The council met on Tuesday evening."
     out = drop_cjk_hallucinations(PageLayout(image=page, regions=regions, width=w, height=h))
     assert out.regions[0].text_primary == "Steam船 are on the way. loop loop loop"
+
+
+class TestStrayCjkSplice:
+    """Codex round 2 of #70: only the recovered word comes from the re-read."""
+
+    @staticmethod
+    def _run(first, reread):
+        class Rec(RegionRecognizer):
+            calls = 0
+
+            def recognize(self, region):
+                Rec.calls += 1
+                region.status = "ok"
+                if region.bbox.y0:
+                    region.text = "The council met on Tuesday evening."
+                else:
+                    region.text = reread if Rec.calls > 2 else first
+                return region
+
+        pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Rec(), output=MockFormatter(),
+                        residual_ocr=False, layout_processing=False)
+        return pipe.analyze(_page_img()).regions[0].text
+
+    @pytest.mark.parametrize("first,reread,expected", [
+        ("甜菜 market at $18", "steady market at $99", "steady market at $18"),
+        ("甜菜 market. John Smith paid $125 on Tuesday.", "steady market. John Smyth paid $925 on Tuesday.",
+         "steady market. John Smith paid $125 on Tuesday."),
+        ("甜菜 market. John Smith paid $125 on Tuesday.", "market. John Smyth paid $925 on Tuesday.",
+         "market. John Smith paid $125 on Tuesday."),            # nothing recovered: stripped, nothing rewritten
+        ("quiet and甜菜 market", "quiet and 1,000 market", "quiet and market"),   # not a word
+    ])
+    def test_names_and_amounts_stay_as_first_read(self, first, reread, expected):
+        assert self._run(first, reread) == expected
+
+    def test_a_refusal_as_the_reread_recovers_nothing(self):
+        assert self._run("Steam船 are on the way.", "This image contains no text.") == "Steam are on the way."
