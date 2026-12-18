@@ -110,18 +110,28 @@ def _fraction(a: str, b: str) -> str:
     return _EXPLICIT_FRACTIONS.get(a.strip() + b.strip(), f"{a.strip()}/{b.strip()}")
 
 
+def _frac_sub(rx: re.Pattern, text: str) -> str:
+    """Replace explicit fractions with their glyph; one without a glyph right
+    after a whole number gets a space ("10\\frac{1}{16}" -> "10 1/16", not
+    "101/16")."""
+    def rep(m):
+        f = _fraction(m[1], m[2])
+        return " " + f if "/" in f and m.start() > 0 and m.string[m.start() - 1].isdigit() else f
+    return rx.sub(rep, text)
+
+
 def _bare_fractions(text: str) -> str:
     """Fractions written as LaTeX outside any math span."""
-    text = _FRAC.sub(lambda m: _fraction(m[1], m[2]), text)
-    text = _FRAC_BARE.sub(lambda m: _fraction(m[1], m[2]), text)
-    return _SUPER_SLASH.sub(lambda m: _fraction(m[1], m[2]), text)
+    for rx in (_FRAC, _FRAC_BARE, _SUPER_SLASH):
+        text = _frac_sub(rx, text)
+    return text
 
 
 def _flatten_math(body: str) -> str:
-    # Explicit fractions first: the generic "\\word" cleanup below would strip
-    # "\\frac" from "\\frac12" and leave "12".
-    body = _FRAC_BARE.sub(lambda m: _fraction(m[1], m[2]), body)
-    body = _SUPER_SLASH.sub(lambda m: _fraction(m[1], m[2]), body)
+    # Explicit fractions first, braced ones included: the generic cleanup below
+    # would strip "\\frac" from "\\frac12" and leave "12", and unwrapping
+    # "9\\frac{7}{8}" falls back to "97/8".
+    body = _bare_fractions(body)
     for cmd, sym in _SYMBOLS.items():
         body = body.replace(cmd, sym)
     body = re.sub(r"\\(?:left|right)\b\s*", "", body)
@@ -132,11 +142,7 @@ def _flatten_math(body: str) -> str:
     while prev != body:
         prev = body
         body = re.sub(r"(?<![}a-z])\{([^{}]*)\}", r"\1", body)
-    body = _FRAC.sub(
-        lambda m: _FRACTIONS.get(m[1].strip() + m[2].strip(),
-                                 f"{m[1].strip()}/{m[2].strip()}"),
-        body,
-    )
+    body = _frac_sub(_FRAC, body)          # fractions whose arguments were nested
     body = _SUPER_PAIR.sub(lambda m: _FRACTIONS.get((m[1] or m[3]) + (m[2] or m[4]), m[0]), body)
     body = re.sub(r"\^\s*(?=[°′])", "", body)  # "32^{\circ}" -> "32°"
     body = re.sub(r"\\[a-zA-Z]+\s*", "", body)  # anything else unknown
@@ -169,21 +175,29 @@ def _is_math(body: str) -> bool:
 def _strip_dollar_latex(text: str) -> str:
     """GLM-OCR's $...$ math, then bare fractions. A $ that doesn't open a math
     span stays a dollar sign and doesn't use up the next $ either."""
+    def dollar(start):                    # next unescaped "$"
+        while (k := text.find("$", start)) > 0 and text[k - 1] == "\\":
+            start = k + 1
+        return k
+
     out, i = [], 0
     while True:
-        j = text.find("$", i)
+        j = dollar(i)
         if j < 0:
             out.append(text[i:])
             break
-        k = text.find("$", j + 1)
+        k = dollar(j + 1)
         nl = text.find("\n", j + 1)
-        if k < 0 or (0 <= nl < k) or k - j > 81 or not _is_math(text[j + 1:k]):
+        # A "$" right before a digit is the next price's sign ("$1\\frac12-$2"):
+        # the span is a price range, not math.
+        if (k < 0 or (0 <= nl < k) or k - j > 81 or text[k + 1:k + 2].isdigit()
+                or not _is_math(text[j + 1:k])):
             out.append(text[i:j + 1])
             i = j + 1
             continue
         out.append(text[i:j] + _flatten_math(text[j + 1:k]))
         i = k + 1
-    return _bare_fractions("".join(out))
+    return _bare_fractions("".join(out)).replace("\\$", "$")   # an escaped "\\$" is a dollar sign
 
 
 _MD_ROW = re.compile(r"^\s*\|.*\|\s*$")

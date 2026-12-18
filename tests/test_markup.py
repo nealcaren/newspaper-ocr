@@ -118,3 +118,27 @@ class TestGlmMarkupDoesNoHarm:
     ])
     def test_tables_only_when_they_are_tables(self, raw, plain):
         assert to_plain(raw) == plain
+
+
+class TestFractionsAndPrices:
+    """Codex round 2 of #70: a mixed fraction must stay the same number, and a
+    price range keeps its dollar signs."""
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$9\\frac{7}{8}$", "9⅞"),
+        ("$9\\frac78$", "9⅞"),
+        ("$10\\frac{1}{16}$", "10 1/16"),           # no glyph: a space, not "101/16"
+        ("$10\\frac{1} {2}$", "10½"),
+    ])
+    def test_mixed_fractions(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$1\\frac12-$2", "$1½-$2"),
+        ("$1\\frac{1}{2}–$2", "$1½–$2"),
+        ("$1\\frac12@$2", "$1½@$2"),
+        ("$1\\frac{1}{2}-$2\\frac{1}{4}", "$1½-$2¼"),
+        ("\\$1\\frac12-\\$2", "$1½-$2"),            # escaped dollars aren't delimiters
+    ])
+    def test_price_ranges_keep_their_dollars(self, raw, plain):
+        assert to_plain(raw) == plain
