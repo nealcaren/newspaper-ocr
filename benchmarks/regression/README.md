@@ -34,6 +34,19 @@ sbatch --export=ALL,CONFIG=mineru-dl,LABEL=main,REPO=$(git rev-parse --show-topl
 Runs land in `/work/.../nocr-test/bench/runs/<config>/<label>/`, and all checkouts
 share one read cache there.
 
+For `doclayout-glm-vllm`, `SPEC_N` sets the server's MTP speculative tokens
+(default 1), and `RECOGNIZER_KW` passes extra `OpenAiCompatRecognizer` options as
+JSON (`"extra_body"` merges into the request, e.g. vLLM's
+`repetition_detection`; credentials and endpoints are refused). Both are part of
+the read-cache key. `bench.py` reads `RECOGNIZER_KW` from the environment (the
+same as `--recognizer-kw`). JSON has commas, so set it in the environment, not
+in `--export`:
+
+```bash
+RECOGNIZER_KW='{"extra_body": {"repetition_detection": {"max_pattern_size": 64, "min_pattern_size": 1, "min_count": 32}}}' \
+  sbatch --export=ALL,CONFIG=doclayout-glm-vllm,LABEL=rd,SPEC_N=3,REPO=$(git rev-parse --show-toplevel) longleaf.sbatch
+```
+
 ## The read cache, and noise
 
 Two uncached runs of the same `main` code (2026-12-11, 19 pages) differ by:

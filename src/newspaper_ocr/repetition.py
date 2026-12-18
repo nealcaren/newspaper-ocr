@@ -90,18 +90,20 @@ def truncate_repetition(text: str, min_len: int = MIN_LEN) -> str:
     return text[: second + len(phrase)].strip()
 
 
-def tail_loop(text: str) -> tuple[int, int] | None:
+def tail_loop(text: str, min_reps: int = LOOP_MIN_REPS,
+              min_chars: int = LOOP_MIN_CHARS) -> tuple[int, int] | None:
     """Return ``(start, period)`` of a loop that runs to the end of *text*.
 
     The tail is periodic when it equals itself shifted by one unit, which also
     holds when generation stopped partway through a unit.  The shortest period
-    wins, and *start* is where the periodic run begins.
+    wins, and *start* is where the periodic run begins.  A loop must repeat
+    *min_reps* times over at least *min_chars* characters.
     """
     t = text.rstrip()
-    if len(t) < LOOP_MIN_CHARS:
+    if len(t) < min_chars:
         return None
     for period in range(1, LOOP_MAX_UNIT + 1):
-        n = max(period * LOOP_MIN_REPS, LOOP_MIN_CHARS)
+        n = max(period * min_reps, min_chars)
         if n > len(t):
             break
         tail = t[-n:]
@@ -138,5 +140,49 @@ def truncate_runaway(text: str, min_len: int = MIN_LEN) -> str:
     loop = tail_loop(text)
     if loop is None:
         return truncate_repetition(text, min_len)
+    start, period = loop
+    return text[: start + 2 * period].strip()
+
+
+# A read the server stopped for repetition (vLLM's repetition_detection) is a
+# confirmed loop, often too short for tail_loop's defaults; its tail is looked
+# for with this lower bar.
+SERVER_LOOP_MIN_REPS = 3
+SERVER_LOOP_MIN_CHARS = 6
+
+
+def _server_tail(text: str) -> tuple[int, int] | None:
+    """``(start, period)`` of the longest periodic run that ends *text* (ties:
+    the shortest period), with at least SERVER_LOOP_MIN_REPS units over
+    SERVER_LOOP_MIN_CHARS characters. Longest, not shortest-period-first as in
+    :func:`tail_loop`: a long loop of "Greenwich . . ." ends in a shorter
+    " ." run that would otherwise be taken for the loop."""
+    t = text.rstrip()
+    best = None
+    for period in range(1, min(LOOP_MAX_UNIT, len(t) // SERVER_LOOP_MIN_REPS) + 1):
+        start = len(t) - period
+        while start > 0 and t[start - 1] == t[start - 1 + period]:
+            start -= 1
+        span = len(t) - start
+        if span >= max(period * SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS) and (
+                best is None or start < best[0]):
+            best = (start, period)
+            if start == 0:
+                break  # the whole text is the loop: no longer run exists
+    return best
+
+
+def truncate_server_loop(text: str) -> str:
+    """Cut a read the server stopped for repetition after two units of the
+    loop its text ends in.
+
+    Unlike :func:`truncate_runaway`, it never falls back to the page-wide most
+    repeated phrase, which can sit well before the loop and cut real text:
+    when the tail isn't periodic in characters (the server compares tokens),
+    the text is kept whole.
+    """
+    loop = _server_tail(text)
+    if loop is None:
+        return text.strip()
     start, period = loop
     return text[: start + 2 * period].strip()

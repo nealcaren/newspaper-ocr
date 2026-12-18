@@ -2,6 +2,7 @@
 
     PYTHONPATH=src python -m pytest benchmarks/regression/test_bench.py
 """
+import json
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -142,3 +143,60 @@ def test_mineru_layout_is_cached(tmp_path):
 
 def test_layout_cache_ignores_other_detectors(tmp_path):
     assert bench.install_layout_cache(object(), tmp_path / "c.sqlite", "x") is None
+
+
+def test_cache_namespace_covers_server_and_recognizer_settings(monkeypatch):
+    from types import SimpleNamespace
+    a = SimpleNamespace(config="doclayout-glm-vllm", recognizer_kw=None)
+    monkeypatch.delenv("SPEC_N", raising=False)
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm"
+    monkeypatch.setenv("SPEC_N", "1")
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm"        # the default server
+    monkeypatch.setenv("SPEC_N", "3")
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm|spec3"
+    a.recognizer_kw = '{"extra_body": {"repetition_detection": {"min_count": 32}}}'
+    assert bench.cache_namespace(a).startswith("doclayout-glm-vllm|spec3|{")
+
+
+def test_recognizer_kw_credentials_are_hashed():
+    kw = bench.public_kw('{"api_key": "sk-secret", "extra_headers": {"Authorization": "Bearer x"}, "max_tokens": 9}')
+    text = json.dumps(kw)
+    assert "sk-secret" not in text and "Bearer" not in text
+    assert kw["max_tokens"] == 9 and kw["api_key"].startswith("sha256:")
+    from types import SimpleNamespace
+    ns = bench.cache_namespace(SimpleNamespace(config="c", recognizer_kw='{"api_key": "sk-secret"}'))
+    assert "sk-secret" not in ns
+
+
+def test_fingerprint_hashes_headers():
+    from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+    rec = OpenAiCompatRecognizer(model="m", api_key="sk-secret",
+                                 extra_headers={"Authorization": "Bearer tok"})
+    text = json.dumps(bench.fingerprint(rec))
+    assert "Bearer tok" not in text and "sk-secret" not in text
+
+
+def test_recognizer_kw_refuses_credentials_and_endpoints():
+    import pytest
+    from types import SimpleNamespace
+    for kw in ('{"api_key": "sk-x"}', '{"extra_headers": {"Authorization": "x"}}', '{"base_url": "http://u:p@h"}'):
+        a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4, recognizer_kw=kw)
+        with pytest.raises(SystemExit):
+            bench.build_pipeline("doclayout-glm-vllm", a)
+
+
+def test_recognizer_kw_only_for_the_vllm_config():
+    import pytest
+    from types import SimpleNamespace
+    a = SimpleNamespace(pipeline_kw=None, recognizer_kw='{"max_tokens": 9}')
+    with pytest.raises(SystemExit):
+        bench.build_pipeline("doclayout-tess", a)
+
+
+def test_recognizer_kw_merges_over_defaults():
+    from types import SimpleNamespace
+    a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4,
+                        recognizer_kw='{"max_tokens": 1024, "extra_body": {"repetition_detection": {"min_count": 32}}}')
+    rec = bench.build_pipeline("doclayout-glm-vllm", a).recognizer
+    assert rec.max_tokens == 1024
+    assert rec.extra_body == {"temperature": 0, "repetition_detection": {"min_count": 32}}
