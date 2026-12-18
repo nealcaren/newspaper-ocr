@@ -73,12 +73,12 @@ def test_entries_that_differ_only_in_a_number_are_both_kept():
     assert "Lot 12" in out and "Lot 13" in out
 
 
-def test_a_misread_in_the_overlap_still_splices():
-    """Codex round 2: an OCR typo in the overlap ("statlon") stopped the exact
-    match and printed the sentence twice."""
-    out = chunking.merge_chunk_texts(["They arrived at the station before sunrise.",
-                                      "They arrived at the statlon before sunrise. Next day"])
-    assert out.count("before sunrise") == 1 and out.endswith("Next day")
+def test_a_misread_that_would_use_up_the_previous_chunk_keeps_both():
+    """Round 2 merged these; since round 5 a fuzzy match may not consume the
+    whole previous chunk (a short entry would vanish into a lookalike). Real
+    bands are far longer than their overlap, so this only costs a duplicate."""
+    a, b = "They arrived at the station before sunrise.", "They arrived at the statlon before sunrise. Next day"
+    assert chunking.merge_chunk_texts([a, b]) == a + "\n" + b
 
 
 class TestSeamsAreLineLevel:
@@ -105,9 +105,9 @@ class TestSeamsAreLineLevel:
         out = chunking.merge_chunk_texts([a, b], overlap_px=60, heights=[500, 500])
         assert out == a + "\n" + b
 
-    def test_a_short_line_cut_at_the_seam_is_kept_once(self):
+    def test_a_short_fuzzy_seam_that_would_use_up_the_previous_chunk_keeps_both(self):
         out = chunking.merge_chunk_texts(["At the station today", "At the statlon today and more"])
-        assert out.count("today") == 1 and out.endswith("and more")
+        assert out == "At the station today\nAt the statlon today and more"
 
     def test_only_the_overlap_lines_are_compared(self):
         """A repeat further back than the overlap is a different entry."""
@@ -157,3 +157,49 @@ class TestSeamsInParagraphs:
         out = chunking.merge_chunk_texts(["John Smith & Co., grocers", "John Smyth & Co., grocers"],
                                          spans=[(0, 500), (900, 1400)])
         assert "Smith" in out and "Smyth" in out
+
+
+class TestSeamsKeepBothWhenUnsure:
+    """Codex round 5: four ways a seam lost text; each now keeps both copies."""
+
+    def test_a_seam_never_reaches_back_past_the_previous_chunk(self):
+        out = chunking.merge_chunk_texts(
+            ["John Smith & Co., grocers", "PUBLIC NOTICE", "John Smyth & Co., grocers\nPUBLIC NOTICE\nmore"],
+            spans=[(0, 500), (450, 950), (900, 1400)])
+        assert "Smith" in out and "Smyth" in out
+
+    def test_a_blank_middle_read_doesnt_open_a_path_either(self):
+        out = chunking.merge_chunk_texts(["John Smith & Co., grocers", "  ", "John Smyth & Co., grocers"],
+                                         spans=[(0, 500), (450, 950), (900, 1400)])
+        assert "Smith" in out and "Smyth" in out
+
+    @pytest.mark.parametrize("a,b", [
+        ("John Smith & Co., grocers", "John Smyth & Co., grocers and bakers"),
+        ("Lots 12\u201313 for sale", "Lots 12.13 for sale today"),
+    ])
+    def test_a_short_entry_isnt_swallowed_by_a_fuzzy_lookalike(self, a, b):
+        out = chunking.merge_chunk_texts([a, b], overlap_px=60, heights=[500, 500])
+        assert out == a + "\n" + b
+
+    def test_a_cut_never_lands_inside_a_number(self):
+        out = chunking.merge_chunk_texts(["112 Main Street", "12 Main Street, apt B"],
+                                         overlap_px=60, heights=[500, 500])
+        assert out == "112 Main Street\n12 Main Street, apt B"
+
+    def test_repeated_copy_keeps_every_copy(self):
+        p = "Buy our soap. "
+        prev = "News of the day. " * 18 + p * 2
+        nxt = p * 2 + "Today only."
+        out = chunking.merge_chunk_texts([prev, nxt], overlap_px=60, heights=[500, 500])
+        assert out.count("Buy our soap.") >= 3
+
+    def test_repeated_directory_copy_with_a_misread_keeps_every_copy(self):
+        e = "Smith & Co., grocers, 14 Bay St. "
+        prev = "News of the day. " * 18 + e * 2
+        nxt = e.replace("grocers", "grocera") + e + "Brown & Co."
+        out = chunking.merge_chunk_texts([prev, nxt], overlap_px=60, heights=[500, 500])
+        assert out.count("& Co., groc") >= 3
+
+    def test_spans_must_match_texts(self):
+        with pytest.raises(ValueError):
+            chunking.merge_chunk_texts(["a", "b"], spans=[(0, 10)])
