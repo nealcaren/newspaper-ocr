@@ -585,3 +585,31 @@ def test_an_empty_display_read_is_retried_with_its_own_block(display_w, gap, nco
     got = _sent(rec, arr.shape, only_read=True)
     col = arr[:, :20 + display_w + 10].min(axis=-1) < 128
     assert (got[:, :20 + display_w + 10][col] >= 1).all()
+
+
+def test_a_small_untouched_block_is_read():
+    """Codex round 4: a two-line notice (256 x 41, 1,565 ink px) passed the
+    gates but fell under the fresh-ink floor (0.25 x min_block_area = 1,990 at
+    a 665-px scale), which is meant for what earlier crops left over."""
+    arr = _page(1240, 800)
+    _type(arr, (100, 300, 200, 341))                 # a short notice: little ink, all of it fresh
+    rec = CropRecorder()
+    res = ResidualOcr(rec)
+    res._set_scale(665)
+    ink = res._ink_mask(Image.fromarray(arr))
+    assert 0 < ink[300:341, 100:200].sum() < res.FRESH_MIN_AREA * res.min_block_area
+    covered = np.zeros_like(ink)
+    out, got, failed = res._recognize_blocks(Image.fromarray(arr), [BBox(96, 296, 204, 345)], covered, ink)
+    assert len(rec.crops) == 1 and len(out) == 1
+
+
+def test_an_exhausted_retry_is_not_rediscovered():
+    """Codex round 4: a block whose retry also failed was found again in later
+    passes and sent each time (4 times over 4 passes)."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(texts=["", "", "", "READ", "", ""])
+    ResidualOcr(rec, max_passes=4).recover(_layout(arr, [_region(merged)]))
+    first = rec.crops[0][0].to_tuple()
+    assert sum(b.to_tuple() == first for b, _, _ in rec.crops) == 2
