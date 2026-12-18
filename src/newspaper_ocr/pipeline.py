@@ -629,7 +629,7 @@ class Pipeline:
                 and region.image is not None
                 and region.image.size[1] > self.chunk_height)
 
-    def _chunk_region(self, region: Region) -> Region:
+    def _chunk_region(self, region: Region, page_image=None) -> Region:
         """Re-OCR a tall region by splitting it into vertical bands.
 
         Called when the primary recognizer timed out or looped on a region
@@ -640,29 +640,74 @@ class Pipeline:
         if any band failed (timed out, errored, or looped) but others produced
         text; if nothing came back the primary's read is kept.
         """
-        width, height = region.image.size
-        spans = chunking.chunk_spans(height, self.chunk_height, self.chunk_overlap)
+        return self._chunk_regions([region], page_image)[0]
 
+    #: Most bands :meth:`_chunk_regions` crops and sends in one call.
+    CHUNK_BATCH = 128
+
+    def _chunk_regions(self, regions: list[Region], page_image=None) -> list[Region]:
+        """:meth:`_chunk_region` for several regions. With a recognizer that has
+        ``recognize_regions`` (concurrent requests, or one batch), the bands of
+        every region go in together, up to :attr:`CHUNK_BATCH` per call, so they
+        are read side by side instead of one after another (issue #69). Each
+        band is the same crop as before. A recognizer without it reads one band
+        at a time, region by region, as before.
+        """
+        batch = getattr(self.recognizer, "recognize_regions", None)
+        plans = [(region, chunking.chunk_spans(region.image.size[1], self.chunk_height,
+                                               self.chunk_overlap)) for region in regions]
+        if batch is None:
+            # one crop alive at a time, as before
+            return [self._merge_bands(region, spans,
+                                      (self._result(self.recognizer.recognize(self._band(region, y0, y1)))
+                                       for y0, y1 in spans))
+                    for region, spans in plans]
+        jobs = [(k, y0, y1) for k, (region, spans) in enumerate(plans) for y0, y1 in spans]
+        reads: list[tuple[str, str]] = []       # (status, text) only: crops are let go per batch
+        for at in range(0, len(jobs), self.CHUNK_BATCH):
+            bands = [self._band(plans[k][0], y0, y1) for k, y0, y1 in jobs[at:at + self.CHUNK_BATCH]]
+            expected = len(bands)
+            got = batch(page_image, bands)
+            if len(got) != expected:
+                raise RuntimeError(f"recognize_regions returned {len(got)} reads for "
+                                   f"{expected} bands")
+            reads.extend(self._result(r) for r in got)
+            del bands, got
+        out, at = [], 0
+        for region, spans in plans:
+            out.append(self._merge_bands(region, spans, reads[at:at + len(spans)]))
+            at += len(spans)
+        return out
+
+    @staticmethod
+    def _band(region: Region, y0: int, y1: int) -> Region:
+        b = region.bbox
+        return Region(
+            bbox=BBox(b.x0, b.y0 + y0, b.x1, b.y0 + y1),
+            image=region.image.crop((0, y0, region.image.size[0], y1)),
+            label=region.label,
+        )
+
+    @staticmethod
+    def _result(band: Region) -> tuple[str, str]:
+        return band.status, band.text
+
+    @staticmethod
+    def _merge_bands(region: Region, spans, bands) -> Region:
+        """Stitch a region's band reads, ``(status, text)`` per span, back
+        together (see :meth:`_chunk_region`)."""
         texts: list[str] = []
         kept: list[tuple[int, int]] = []
         any_incomplete = False
-        for y0, y1 in spans:
-            b = region.bbox
-            band = Region(
-                bbox=BBox(b.x0, b.y0 + y0, b.x1, b.y0 + y1),
-                image=region.image.crop((0, y0, width, y1)),
-                label=region.label,
-            )
-            band = self.recognizer.recognize(band)
+        for (y0, y1), (status, text) in zip(spans, bands):
             # Any non-clean band (timeout, error, repetition) means the merged
             # text may be missing or degraded content -> not a clean "ok".
-            if band.status != "ok":
+            if status != "ok":
                 any_incomplete = True
             # Skip the timeout placeholder; keep real text (incl. truncated).
-            if band.status != "timeout" and band.text:
-                texts.append(band.text)
+            if status != "timeout" and text:
+                texts.append(text)
                 kept.append((y0, y1))
-
         if not texts:
             return region  # keep the primary's text/status
         region.text = chunking.merge_chunk_texts(texts, spans=kept)   # real overlaps: a failed band leaves a gap
@@ -842,27 +887,46 @@ class Pipeline:
                     # bands now; once joined, its region is chunked_partial and
                     # the ladder below would no longer retry it. Regions read
                     # whole (one-band groups) are left to the ladder.
+                    redo: list[int] = []
                     for k, (start, n) in enumerate(groups):
                         if n == 1:
                             continue
                         for j in range(start, start + n):
                             if self._needs_chunking(reads[j]):
-                                reads[j] = self._chunk_region(reads[j])
+                                redo.append(j)
                                 tried.add(k)
+                    if redo:
+                        for j, read in zip(redo, self._chunk_regions(
+                                [reads[j] for j in redo], layout.image)):
+                            reads[j] = read
                 layout.regions = self._join_bands(originals, reads, groups)
             elif batch is not None:
                 layout.regions = batch(layout.image, layout.regions)
-            for i, region in enumerate(layout.regions):
-                if batch is None and groups is None:
-                    region = self.recognizer.recognize(region)
-                # Escalation ladder: primary -> chunked re-OCR (same model, for
-                # a tall region that timed out or looped) -> fallback recognizer.
-                if (self.chunk_tall_regions and self._needs_chunking(region)
-                        and not (groups is not None and i in tried)):
-                    region = self._chunk_region(region)
-                if isinstance(self.fallback, RegionRecognizer):
-                    region = self._apply_region_fallback(region)
-                layout.regions[i] = region
+            if batch is None:
+                # Escalation ladder, region by region: primary -> chunked
+                # re-OCR (same model, for a tall region that timed out or
+                # looped) -> fallback recognizer.
+                for i, region in enumerate(layout.regions):
+                    if groups is None:
+                        region = self.recognizer.recognize(region)
+                    if (self.chunk_tall_regions and self._needs_chunking(region)
+                            and not (groups is not None and i in tried)):
+                        region = self._chunk_region(region)
+                    if isinstance(self.fallback, RegionRecognizer):
+                        region = self._apply_region_fallback(region)
+                    layout.regions[i] = region
+            # The same ladder for a recognizer that batches: every region it
+            # chunks is re-read in one call, then the fallback.
+            elif self.chunk_tall_regions:
+                redo = [i for i, region in enumerate(layout.regions)
+                        if self._needs_chunking(region)
+                        and not (groups is not None and i in tried)]
+                if redo:
+                    for i, region in zip(redo, self._chunk_regions(
+                            [layout.regions[i] for i in redo], layout.image)):
+                        layout.regions[i] = region
+            if batch is not None and isinstance(self.fallback, RegionRecognizer):
+                layout.regions = [self._apply_region_fallback(r) for r in layout.regions]
 
         if self.rescue_empty_reads and layout.alternates:
             layout = self._rescue_empty_reads(layout)

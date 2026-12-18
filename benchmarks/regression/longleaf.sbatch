@@ -51,7 +51,7 @@ case "$CONFIG" in
     [ "${CONDA_PREFIX:-}" = "$ENV" ] || { echo "conda activate $ENV failed"; exit 1; }
     PORT=$((20000 + SLURM_JOB_ID % 20000))
     setsid vllm serve zai-org/GLM-OCR --served-model-name glm-ocr --port "$PORT" \
-      --speculative-config '{"method": "mtp", "num_speculative_tokens": 1}' \
+      --speculative-config "{\"method\": \"mtp\", \"num_speculative_tokens\": ${SPEC_N:-1}}" \
       --gpu-memory-utilization 0.75 --max-model-len 16384 --max-num-seqs 256 \
       --limit-mm-per-prompt '{"image": 1}' > "logs/vllm-$SLURM_JOB_ID.log" 2>&1 &
     SERVER_PID=$!

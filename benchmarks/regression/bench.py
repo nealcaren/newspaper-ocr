@@ -46,6 +46,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -68,6 +69,8 @@ def build_pipeline(config: str, args):
     from newspaper_ocr import Pipeline
     # --pipeline-kw: extra Pipeline options to measure (e.g. an opt-in check).
     Pipeline = functools.partial(Pipeline, **json.loads(args.pipeline_kw or "{}"))
+    if getattr(args, "recognizer_kw", None) and config != "doclayout-glm-vllm":
+        raise SystemExit("--recognizer-kw / RECOGNIZER_KW only applies to doclayout-glm-vllm")
 
     if config == "doclayout-tess":
         return Pipeline(detector="doclayout_yolo", recognizer="tesseract", output="text")
@@ -79,11 +82,23 @@ def build_pipeline(config: str, args):
     if config == "doclayout-glm-vllm":
         # GLM-OCR behind `vllm serve`; --server is the API root (…/v1).
         from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
-        rec = OpenAiCompatRecognizer(
-            base_url=args.server or "http://127.0.0.1:8000/v1",
-            model=args.served_name or "zai-org/GLM-OCR", api_key="none",
-            prompt="Text Recognition:", max_tokens=4096,
-            extra_body={"temperature": 0}, concurrency=args.concurrency)
+        kw = dict(base_url=args.server or "http://127.0.0.1:8000/v1",
+                  model=args.served_name or "zai-org/GLM-OCR", api_key="none",
+                  prompt="Text Recognition:", max_tokens=4096,
+                  extra_body={"temperature": 0}, concurrency=args.concurrency)
+        user = json.loads(args.recognizer_kw or "{}")
+        # The harness talks to a local `vllm serve` (--server); options that carry
+        # credentials or endpoints would end up in _run.json, the cache key and
+        # the job's command line, so they aren't accepted here.
+        barred = sorted(set(user) & {"api_key", "api_key_env", "extra_headers",
+                                     "base_url", "model"})
+        if barred:
+            raise SystemExit(f"--recognizer-kw can't set {', '.join(barred)}; "
+                             "use --server / --served-name")
+        # extra_body adds request fields (e.g. vLLM's repetition_detection)
+        kw["extra_body"].update(user.pop("extra_body", {}))
+        kw.update(user)
+        rec = OpenAiCompatRecognizer(**kw)
         return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
     if config == "mineru-dl":
         return Pipeline(detector="mineru-vllm", hole_fill_detector="doclayout_yolo",
@@ -119,6 +134,10 @@ def _settings(obj) -> dict:
     # port per job, and the served model name stays in the key.
     for k in ("base_url", "endpoint", "api_url", "api_key"):
         out.pop(k, None)
+    # Headers can carry credentials (Authorization): keyed by a hash only.
+    if out.get("extra_headers"):
+        out["extra_headers"] = "sha256:" + hashlib.sha256(
+            json.dumps(out["extra_headers"], sort_keys=True).encode()).hexdigest()[:12]
     return out
 
 
@@ -331,11 +350,40 @@ def _git_rev() -> str:
         return "unknown"
 
 
+SECRET_KW = ("api_key", "extra_headers")
+
+
+def public_kw(text: str | None) -> dict | None:
+    """--recognizer-kw with credentials (api_key, extra_headers) replaced by a
+    short hash, for _run.json and the cache namespace."""
+    if not text:
+        return None
+    kw = json.loads(text)
+    for k in SECRET_KW:
+        if k in kw:
+            kw[k] = "sha256:" + hashlib.sha256(
+                json.dumps(kw[k], sort_keys=True).encode()).hexdigest()[:12]
+    return kw
+
+
+def cache_namespace(args) -> str:
+    """The read cache's namespace: the config, plus anything that changes
+    reads without changing the crop or the recognizer's code: the server's
+    speculative tokens (``SPEC_N`` in longleaf.sbatch) and --recognizer-kw."""
+    ns = args.config
+    spec = os.environ.get("SPEC_N")
+    if spec and spec != "1":
+        ns += f"|spec{spec}"
+    if args.recognizer_kw:
+        ns += "|" + json.dumps(public_kw(args.recognizer_kw), sort_keys=True)
+    return ns
+
+
 def cmd_run(args):
     pipe = build_pipeline(args.config, args)
     stats = layout_stats = None
     if not args.no_cache:
-        stats = install_cache(pipe.recognizer, Path(args.cache), args.config)
+        stats = install_cache(pipe.recognizer, Path(args.cache), cache_namespace(args))
         layout_stats = install_layout_cache(pipe.detector, Path(args.cache), args.config)
     out = Path(args.out or HERE / "runs" / args.config / args.label)
     old = [f for f in out.glob("*") if f.suffix in (".txt", ".json")] if out.exists() else []
@@ -363,7 +411,8 @@ def cmd_run(args):
               f"{len(regions)} regions", flush=True)
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
                 pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
-                layout_cache=layout_stats, pipeline_kw=args.pipeline_kw)
+                layout_cache=layout_stats, pipeline_kw=args.pipeline_kw,
+                recognizer_kw=public_kw(args.recognizer_kw), spec_n=os.environ.get("SPEC_N"))
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
@@ -516,6 +565,8 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
+    r.add_argument("--recognizer-kw", default=os.environ.get("RECOGNIZER_KW"), help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm as '
+                   'JSON, e.g. \'{"max_retries": 0}\'; "extra_body" merges into the request fields')
     r.add_argument("--pipeline-kw", help='extra Pipeline options as JSON, e.g. \'{"short_read_check": true}\'')
     s = sub.add_parser("score", help="compare runs (first = baseline)")
     s.add_argument("runs", nargs="+")
