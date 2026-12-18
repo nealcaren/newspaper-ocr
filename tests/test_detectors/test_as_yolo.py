@@ -320,20 +320,21 @@ class TestCudaFallback:
         assert det._line_session is not None
         assert "using CPU" in caplog.text
 
-    def test_a_broken_model_is_not_retried_on_cpu(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("name", ["InvalidProtobuf", "InvalidGraph", "NoSuchFile", "NoModel"])
+    def test_a_broken_model_is_not_retried_on_cpu(self, monkeypatch, tmp_path, name):
         import newspaper_ocr.detectors.as_yolo as m
-        InvalidProtobuf = type("InvalidProtobuf", (Exception,), {})
+        ModelError = type(name, (Exception,), {})
         calls = []
 
         def fake_session(path, sess_options=None, providers=None):
             calls.append(providers)
-            raise InvalidProtobuf("Protobuf parsing failed")
+            raise ModelError("bad model file")
 
         monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
         monkeypatch.setattr(m.ort, "get_available_providers",
                             lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
         (tmp_path / "layout.onnx").write_bytes(b"junk")
-        with pytest.raises(InvalidProtobuf):
+        with pytest.raises(ModelError):
             m.AsYoloDetector(layout_model=tmp_path / "layout.onnx", skip_lines=True)
         assert len(calls) == 1
 
