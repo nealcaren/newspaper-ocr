@@ -176,6 +176,15 @@ def test_fingerprint_hashes_headers():
     assert "Bearer tok" not in text and "sk-secret" not in text
 
 
+def test_recognizer_kw_refuses_credentials_and_endpoints():
+    import pytest
+    from types import SimpleNamespace
+    for kw in ('{"api_key": "sk-x"}', '{"extra_headers": {"Authorization": "x"}}', '{"base_url": "http://u:p@h"}'):
+        a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4, recognizer_kw=kw)
+        with pytest.raises(SystemExit):
+            bench.build_pipeline("doclayout-glm-vllm", a)
+
+
 def test_recognizer_kw_merges_over_defaults():
     from types import SimpleNamespace
     a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4,

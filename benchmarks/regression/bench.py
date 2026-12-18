@@ -85,6 +85,14 @@ def build_pipeline(config: str, args):
                   prompt="Text Recognition:", max_tokens=4096,
                   extra_body={"temperature": 0}, concurrency=args.concurrency)
         user = json.loads(args.recognizer_kw or "{}")
+        # The harness talks to a local `vllm serve` (--server); options that carry
+        # credentials or endpoints would end up in _run.json, the cache key and
+        # the job's command line, so they aren't accepted here.
+        barred = sorted(set(user) & {"api_key", "api_key_env", "extra_headers",
+                                     "base_url", "model"})
+        if barred:
+            raise SystemExit(f"--recognizer-kw can't set {', '.join(barred)}; "
+                             "use --server / --served-name")
         # extra_body adds request fields (e.g. vLLM's repetition_detection)
         kw["extra_body"].update(user.pop("extra_body", {}))
         kw.update(user)
