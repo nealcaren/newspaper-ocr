@@ -229,7 +229,7 @@ class TestBandTallRegions:
                      layout_processing=False, residual_ocr=False, short_read_check=False,
                      region_dedup=False)  # the test boxes overlap
         tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
-        assert sorted(rec.seen_heights) == [300, 300, 500, 500]   # 0-500, 450-950, 900-1200; 300 whole
+        assert sorted(rec.seen_heights) == [300, 432, 434, 434]   # three even bands; 300 whole
         assert tall.status == "ok" and tall.text.count("band") == 3
         assert short.text == "band300"
 
@@ -252,7 +252,7 @@ class TestBandTallRegions:
                      region_dedup=False)  # the test boxes overlap
         tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
         assert Batched.calls == 1
-        assert Batched.sizes == [500, 500, 300, 300]
+        assert Batched.sizes == [434, 434, 432, 300]
         assert tall.status == "ok" and short.text == "read300"
 
     def test_a_looping_band_marks_the_region_partial(self):
@@ -275,7 +275,7 @@ class TestBandTallRegions:
         (r,) = self._analyze(pipe, [_region(1200, "ok", "")])
         assert r.status == "chunked_partial"
         assert "part1" in r.text and "part3" in r.text
-        assert r.text_primary == "x x x x x x"
+        assert r.text_primary == "part1\nx x x x x x\npart3"     # the whole raw read, not only the looping band
 
     def test_off_by_default(self):
         rec = _HeightSensitive(tall_px=10_000)
@@ -283,3 +283,49 @@ class TestBandTallRegions:
                      region_dedup=False)  # the test boxes overlap
         self._analyze(pipe, [_region(1200, "ok", "")])
         assert rec.seen_heights == [1200]
+
+
+class TestBandTallRegionsChecks:
+    """Codex review of #65: argument checks, even bands, the full raw read."""
+
+    @pytest.mark.parametrize("bad", [0, -1, True, 2.5, "1000"])
+    def test_band_height_must_be_a_positive_int(self, bad):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), band_tall_regions=bad)
+
+    def test_overlap_must_be_under_half_a_band(self):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), band_tall_regions=100, chunk_overlap=50)
+
+    def test_band_tall_regions_is_the_last_parameter(self):
+        """Inserting it mid-signature turned a positional residual_ocr into a band height."""
+        import inspect
+        assert list(inspect.signature(Pipeline.__init__).parameters)[-1] == "band_tall_regions"
+
+    def test_no_sliver_band(self):
+        pipe = _pipe(_Fixed("x", "ok"), band_tall_regions=1000, chunk_overlap=50)
+        spans = pipe._even_spans(1001)
+        assert len(spans) == 2 and min(b - a for a, b in spans) > 500
+        assert spans[0][0] == 0 and spans[-1][1] == 1001
+        assert all(spans[k][1] - spans[k + 1][0] == 50 for k in range(len(spans) - 1))
+
+    def test_raw_read_covers_every_band(self):
+        class LoopsOnSecond(RegionRecognizer):
+            n = 0
+
+            def recognize(self, region):
+                LoopsOnSecond.n += 1
+                if LoopsOnSecond.n == 2:
+                    region.text_primary = "middle middle middle middle"
+                    region.text, region.status = "middle", "repetition"
+                else:
+                    region.text, region.status = f"part{LoopsOnSecond.n}", "ok"
+                return region
+
+        pipe = _pipe(LoopsOnSecond(), band_tall_regions=500, chunk_overlap=20,
+                     layout_processing=False, residual_ocr=False, short_read_check=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 1200)), regions=[_region(1200, "ok", "")],
+                            width=300, height=1200)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 1200))).regions
+        assert "part1" in r.text_primary and "middle middle" in r.text_primary and "part3" in r.text_primary
