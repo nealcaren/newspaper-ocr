@@ -167,6 +167,8 @@ def _server_tail(text: str) -> tuple[int, int] | None:
         if span >= max(period * SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS) and (
                 best is None or start < best[0]):
             best = (start, period)
+            if start == 0:
+                break  # the whole text is the loop: no longer run exists
     return best
 
 

@@ -190,6 +190,24 @@ def test_glm_empty_retry_does_not_replace_a_looped_read():
     assert out.status == "repetition"
 
 
+def test_empty_looped_retry_does_not_replace_a_real_one():
+    for rec in (_compat([(SHORT_LOOP, "repetition"), ("\n" * 32, "repetition")], max_retries=1),
+                GlmOcrRecognizer(mode="api", max_retries=1)):
+        if isinstance(rec, GlmOcrRecognizer):
+            rec._client = _Client([(SHORT_LOOP, "repetition"), ("\n" * 32, "repetition")])
+        out = rec.recognize(_region())
+        assert out.status == "repetition"
+        assert out.text_primary == SHORT_LOOP
+
+
+def test_whole_text_loop_is_cut_quickly():
+    import time
+    from newspaper_ocr import repetition
+    t = time.perf_counter()
+    assert repetition.truncate_server_loop("x" * 16384) == "xx"
+    assert time.perf_counter() - t < 0.05
+
+
 def test_default_request_has_no_repetition_detection():
     rec = _compat([("x", "stop")], max_retries=0)
     rec.recognize(_region())

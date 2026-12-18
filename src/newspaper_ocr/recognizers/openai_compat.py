@@ -349,7 +349,8 @@ class OpenAiCompatRecognizer(RegionRecognizer):
                 if attempt < self.max_retries:
                     continue
                 break
-            looped = (text, server_loop)
+            if text.strip() or looped is None:
+                looped = (text, server_loop)  # an empty loop doesn't replace a real one
             # At temperature 0 the server would stop the same read again.
             if server_loop and self.extra_body.get("temperature") == 0:
                 break

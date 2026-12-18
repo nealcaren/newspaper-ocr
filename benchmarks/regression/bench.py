@@ -336,6 +336,22 @@ def _git_rev() -> str:
         return "unknown"
 
 
+SECRET_KW = ("api_key", "extra_headers")
+
+
+def public_kw(text: str | None) -> dict | None:
+    """--recognizer-kw with credentials (api_key, extra_headers) replaced by a
+    short hash, for _run.json and the cache namespace."""
+    if not text:
+        return None
+    kw = json.loads(text)
+    for k in SECRET_KW:
+        if k in kw:
+            kw[k] = "sha256:" + hashlib.sha256(
+                json.dumps(kw[k], sort_keys=True).encode()).hexdigest()[:12]
+    return kw
+
+
 def cache_namespace(args) -> str:
     """The read cache's namespace: the config, plus anything that changes
     reads without changing the crop or the recognizer's code: the server's
@@ -345,7 +361,7 @@ def cache_namespace(args) -> str:
     if spec and spec != "1":
         ns += f"|spec{spec}"
     if args.recognizer_kw:
-        ns += "|" + json.dumps(json.loads(args.recognizer_kw), sort_keys=True)
+        ns += "|" + json.dumps(public_kw(args.recognizer_kw), sort_keys=True)
     return ns
 
 
@@ -382,7 +398,7 @@ def cmd_run(args):
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
                 pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
                 layout_cache=layout_stats, pipeline_kw=args.pipeline_kw,
-                recognizer_kw=args.recognizer_kw, spec_n=os.environ.get("SPEC_N"))
+                recognizer_kw=public_kw(args.recognizer_kw), spec_n=os.environ.get("SPEC_N"))
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 

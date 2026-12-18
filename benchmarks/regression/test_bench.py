@@ -2,6 +2,7 @@
 
     PYTHONPATH=src python -m pytest benchmarks/regression/test_bench.py
 """
+import json
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -155,6 +156,16 @@ def test_cache_namespace_covers_server_and_recognizer_settings(monkeypatch):
     assert bench.cache_namespace(a) == "doclayout-glm-vllm|spec3"
     a.recognizer_kw = '{"extra_body": {"repetition_detection": {"min_count": 32}}}'
     assert bench.cache_namespace(a).startswith("doclayout-glm-vllm|spec3|{")
+
+
+def test_recognizer_kw_credentials_are_hashed():
+    kw = bench.public_kw('{"api_key": "sk-secret", "extra_headers": {"Authorization": "Bearer x"}, "max_tokens": 9}')
+    text = json.dumps(kw)
+    assert "sk-secret" not in text and "Bearer" not in text
+    assert kw["max_tokens"] == 9 and kw["api_key"].startswith("sha256:")
+    from types import SimpleNamespace
+    ns = bench.cache_namespace(SimpleNamespace(config="c", recognizer_kw='{"api_key": "sk-secret"}'))
+    assert "sk-secret" not in ns
 
 
 def test_recognizer_kw_merges_over_defaults():

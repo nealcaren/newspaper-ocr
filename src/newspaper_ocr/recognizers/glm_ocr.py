@@ -331,7 +331,8 @@ class GlmOcrRecognizer(RegionRecognizer):
                 if attempt < self.max_retries:
                     continue
                 break
-            looped = (text, server_loop)
+            if text.strip() or looped is None:
+                looped = (text, server_loop)  # an empty loop doesn't replace a real one
             if attempt < self.max_retries:
                 continue
         text, server_loop = looped
