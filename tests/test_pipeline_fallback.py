@@ -229,7 +229,7 @@ class TestBandTallRegions:
                      layout_processing=False, residual_ocr=False, short_read_check=False,
                      region_dedup=False)  # the test boxes overlap
         tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
-        assert sorted(rec.seen_heights) == [300, 432, 434, 434]   # three even bands; 300 whole
+        assert sorted(rec.seen_heights) == [300, 433, 433, 434]   # three even bands; 300 whole
         assert tall.status == "ok" and tall.text.count("band") == 3
         assert short.text == "band300"
 
@@ -252,7 +252,7 @@ class TestBandTallRegions:
                      region_dedup=False)  # the test boxes overlap
         tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
         assert Batched.calls == 1
-        assert Batched.sizes == [434, 434, 432, 300]
+        assert Batched.sizes == [433, 433, 434, 300]
         assert tall.status == "ok" and short.text == "read300"
 
     def test_a_looping_band_marks_the_region_partial(self):
@@ -352,12 +352,24 @@ class TestBandTallRegionsChecks:
         import inspect
         assert list(inspect.signature(Pipeline.__init__).parameters)[-1] == "band_tall_regions"
 
-    def test_no_sliver_band(self):
-        pipe = _pipe(_Fixed("x", "ok"), band_tall_regions=1000, chunk_overlap=50)
-        spans = pipe._even_spans(1001)
-        assert len(spans) == 2 and min(b - a for a, b in spans) > 500
-        assert spans[0][0] == 0 and spans[-1][1] == 1001
-        assert all(spans[k][1] - spans[k + 1][0] == 50 for k in range(len(spans) - 1))
+    @pytest.mark.parametrize("height,band,ov", [(1001, 1000, 50), (2501, 50, 0), (6421, 100, 20),
+                                                (1200, 500, 50), (999, 1000, 60), (3000, 101, 50)])
+    def test_bands_are_even_and_cover_the_region(self, height, band, ov):
+        pipe = _pipe(_Fixed("x", "ok"), band_tall_regions=band, chunk_overlap=ov)
+        spans = pipe._even_spans(height)
+        sizes = [b - a for a, b in spans]
+        assert spans[0][0] == 0 and spans[-1][1] == height
+        assert max(sizes) <= band and max(sizes) - min(sizes) <= 1
+        assert all(spans[k][1] - spans[k + 1][0] == ov for k in range(len(spans) - 1))
+
+    def test_overlap_just_under_half_a_band_is_allowed(self):
+        _pipe(_Fixed("x", "ok"), band_tall_regions=101, chunk_overlap=50)
+
+    @pytest.mark.parametrize("kw", [{"chunk_height": 0}, {"chunk_height": -5},
+                                    {"chunk_overlap": 2.5}, {"chunk_overlap": True}])
+    def test_chunk_settings_are_checked(self, kw):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), **kw)
 
     def test_raw_read_covers_every_band(self):
         class LoopsOnSecond(RegionRecognizer):

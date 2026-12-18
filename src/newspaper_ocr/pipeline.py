@@ -140,8 +140,12 @@ class Pipeline:
         ):
             raise ValueError(f"band_tall_regions must be a positive int (pixels) or None, "
                              f"got {band_tall_regions!r}")
-        if band_tall_regions is not None and not 0 <= chunk_overlap < band_tall_regions // 2:
-            raise ValueError(f"chunk_overlap ({chunk_overlap}) must be at least 0 and under half of "
+        if isinstance(chunk_overlap, bool) or not isinstance(chunk_overlap, int) or chunk_overlap < 0:
+            raise ValueError(f"chunk_overlap must be an int >= 0, got {chunk_overlap!r}")
+        if isinstance(chunk_height, bool) or not isinstance(chunk_height, int) or chunk_height <= 0:
+            raise ValueError(f"chunk_height must be a positive int, got {chunk_height!r}")
+        if band_tall_regions is not None and not 2 * chunk_overlap < band_tall_regions:
+            raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
 
@@ -578,16 +582,15 @@ class Pipeline:
         return reads, groups
 
     def _even_spans(self, height: int) -> list[tuple[int, int]]:
-        """Bands of equal height, at most ``band_height`` tall and overlapping
-        by ``chunk_overlap``: the fewest that cover *height*, so the last band
-        isn't a sliver (1001 px in 1000-px bands is two ~530-px bands, not a
-        1000-px and a 51-px one)."""
-        import math
+        """The fewest bands, at most ``band_height`` tall and overlapping by
+        ``chunk_overlap``, that cover *height*, with boundaries spread evenly
+        (start k = floor(k*D/n), D = height - overlap), so no band is a sliver:
+        1001 px in 1000-px bands is two ~525-px bands, not 1000 + 51."""
         ov = self.chunk_overlap
-        n = max(1, math.ceil((height - ov) / (self.band_height - ov)))
-        size = math.ceil((height + (n - 1) * ov) / n)
-        step = size - ov
-        return [(k * step, height if k == n - 1 else k * step + size) for k in range(n)]
+        d = height - ov
+        n = max(1, -(-d // (self.band_height - ov)))
+        cuts = [k * d // n for k in range(n + 1)]
+        return [(cuts[k], cuts[k + 1] + ov) for k in range(n)]
 
     @staticmethod
     def _join_bands(originals: list[Region], reads: list[Region],
