@@ -151,6 +151,25 @@ SERVER_LOOP_MIN_REPS = 3
 SERVER_LOOP_MIN_CHARS = 6
 
 
+def _server_tail(text: str) -> tuple[int, int] | None:
+    """``(start, period)`` of the longest periodic run that ends *text* (ties:
+    the shortest period), with at least SERVER_LOOP_MIN_REPS units over
+    SERVER_LOOP_MIN_CHARS characters. Longest, not shortest-period-first as in
+    :func:`tail_loop`: a long loop of "Greenwich . . ." ends in a shorter
+    " ." run that would otherwise be taken for the loop."""
+    t = text.rstrip()
+    best = None
+    for period in range(1, min(LOOP_MAX_UNIT, len(t) // SERVER_LOOP_MIN_REPS) + 1):
+        start = len(t) - period
+        while start > 0 and t[start - 1] == t[start - 1 + period]:
+            start -= 1
+        span = len(t) - start
+        if span >= max(period * SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS) and (
+                best is None or start < best[0]):
+            best = (start, period)
+    return best
+
+
 def truncate_server_loop(text: str) -> str:
     """Cut a read the server stopped for repetition after two units of the
     loop its text ends in.
@@ -160,7 +179,7 @@ def truncate_server_loop(text: str) -> str:
     when the tail isn't periodic in characters (the server compares tokens),
     the text is kept whole.
     """
-    loop = tail_loop(text, SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS)
+    loop = _server_tail(text)
     if loop is None:
         return text.strip()
     start, period = loop

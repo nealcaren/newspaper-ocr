@@ -393,8 +393,10 @@ rec = OpenAiCompatRecognizer(
   repeat (`finish_reason "repetition"`), instead of letting a loop run to
   `max_tokens`. Those reads (about one region in 450 on these pages, mostly
   dot leaders) are what set the slowest page's time. The recognizer treats such a
-  read as a loop: it is truncated at the loop, flagged `repetition`, and, with
-  `chunk_tall_regions=True`, re-read in bands. Keep `min_count` well above a
+  read as a loop: it is cut after two units of the loop its text ends in (kept
+  whole if the tail isn't periodic in characters), flagged `repetition`, and,
+  with `chunk_tall_regions=True` and a crop taller than `chunk_height`, re-read
+  in bands. Keep `min_count` well above a
   line's worth of spaced dots (`. . .` is one token per dot); 16 lost words
   that 32 didn't.
 

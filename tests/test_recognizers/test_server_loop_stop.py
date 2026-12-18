@@ -163,8 +163,34 @@ def test_glm_flags_are_per_thread():
     assert out["clean"].status == "ok"
 
 
-def test_glm_null_content_is_empty_text():
-    rec = GlmOcrRecognizer(mode="api", max_retries=0)
-    rec._client = _Client([(None, "stop")])
+def test_glm_null_content_is_retried_as_before():
+    rec = GlmOcrRecognizer(mode="api", max_retries=1)
+    rec._client = _Client([(None, "stop"), ("clean", "stop")])
     out = rec.recognize(_region())
-    assert out.status == "ok" and out.text == ""
+    assert out.status == "ok" and out.text == "clean"
+
+
+def test_long_loop_cut_at_its_own_unit_not_a_shorter_suffix():
+    text = "First line" + " Greenwich . . ." * 32
+    out = _compat([(text, "repetition")], max_retries=0).recognize(_region())
+    assert out.text.count("Greenwich") == 2
+
+
+def test_empty_retry_does_not_replace_a_looped_read():
+    rec = _compat([(SHORT_LOOP, "repetition"), ("", "stop")], max_retries=1)
+    out = rec.recognize(_region())
+    assert out.status == "repetition"
+    assert out.text_primary == SHORT_LOOP
+
+
+def test_glm_empty_retry_does_not_replace_a_looped_read():
+    rec = GlmOcrRecognizer(mode="api", max_retries=1)
+    rec._client = _Client([(SHORT_LOOP, "repetition"), ("", "stop")])
+    out = rec.recognize(_region())
+    assert out.status == "repetition"
+
+
+def test_default_request_has_no_repetition_detection():
+    rec = _compat([("x", "stop")], max_retries=0)
+    rec.recognize(_region())
+    assert "repetition_detection" not in rec._client.bodies[0]
