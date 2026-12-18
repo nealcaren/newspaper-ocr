@@ -94,8 +94,6 @@ class GlmOcrRecognizer(RegionRecognizer):
         self.max_new_tokens = max_new_tokens
         self.repetition_min_len = repetition_min_len
         self.repetition_min_reps = repetition_min_reps
-        self._hit_limit = False  # last API response stopped at max_tokens
-        self._server_loop = False  # last API response stopped by the server's loop check
 
         # Lazy-loaded for local mode
         self._model = None
@@ -125,6 +123,16 @@ class GlmOcrRecognizer(RegionRecognizer):
                 )
         else:
             raise ValueError(f"Unknown mode: {mode!r}. Use 'api' or 'local'.")
+
+    @property
+    def _flags(self) -> threading.local:
+        """Per thread: did the last API response stop at max_tokens
+        (``hit_limit``), or because the server's repetition_detection saw a
+        loop (``server_loop``)? Made on first use."""
+        flags = self.__dict__.get("_flags_local")
+        if flags is None:
+            flags = self.__dict__.setdefault("_flags_local", threading.local())
+        return flags
 
     def _recognize_api(self, image: Image.Image) -> str:
         """Call MLX/vLLM server. Returns text."""
@@ -158,10 +166,10 @@ class GlmOcrRecognizer(RegionRecognizer):
         )
         resp.raise_for_status()
         choice = resp.json()["choices"][0]
-        self._hit_limit = choice.get("finish_reason") == "length"
+        self._flags.hit_limit = choice.get("finish_reason") == "length"
         # a vLLM server with repetition_detection ended the read on a loop
-        self._server_loop = choice.get("finish_reason") == "repetition"
-        return choice["message"]["content"].strip()
+        self._flags.server_loop = choice.get("finish_reason") == "repetition"
+        return (choice["message"].get("content") or "").strip()
 
     def _load_model(self):
         """Lazy-load the transformers model."""
@@ -287,9 +295,10 @@ class GlmOcrRecognizer(RegionRecognizer):
         return "\n".join(lines).strip()
 
     def recognize(self, region: Region) -> Region:
+        looped = None  # the last read that looped: (text, stopped by the server)
         for attempt in range(self.max_retries + 1):
-            self._hit_limit = False
-            self._server_loop = False
+            self._flags.hit_limit = False
+            self._flags.server_loop = False
             try:
                 if self.mode == "api":
                     text = self._recognize_api(region.image)
@@ -299,24 +308,27 @@ class GlmOcrRecognizer(RegionRecognizer):
             except Exception as exc:
                 if attempt < self.max_retries:
                     continue
+                if looped is not None:
+                    break  # a looped read beats none
                 timed_out = is_timeout(exc)
                 region.text = TIMEOUT_TEXT if timed_out else ""
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not self._server_loop and not repetition.is_runaway(
+            server_loop = getattr(self._flags, "server_loop", False)
+            if not server_loop and not repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps,
-                hit_limit=self._hit_limit,
+                hit_limit=getattr(self._flags, "hit_limit", False),
             ):
                 region.text = text
                 region.status = "ok"
                 return region
+            looped = (text, server_loop)
             if attempt < self.max_retries:
                 continue
-            region.text_primary = text  # the untruncated read, for auditing
-            region.text = repetition.truncate_runaway(
-                text, self.repetition_min_len
-            )
-            region.status = "repetition"
-            return region
+        text, server_loop = looped
+        region.text_primary = text  # the untruncated read, for auditing
+        region.text = (repetition.truncate_server_loop(text) if server_loop
+                       else repetition.truncate_runaway(text, self.repetition_min_len))
+        region.status = "repetition"
         return region

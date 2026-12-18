@@ -542,19 +542,22 @@ class Pipeline:
         plans = [(region, chunking.chunk_spans(region.image.size[1], self.chunk_height,
                                                self.chunk_overlap)) for region in regions]
         if batch is None:
+            # one crop alive at a time, as before
             return [self._merge_bands(region, spans,
-                                      [self.recognizer.recognize(self._band(region, y0, y1))
-                                       for y0, y1 in spans])
+                                      (self._result(self.recognizer.recognize(self._band(region, y0, y1)))
+                                       for y0, y1 in spans))
                     for region, spans in plans]
         jobs = [(k, y0, y1) for k, (region, spans) in enumerate(plans) for y0, y1 in spans]
-        reads: list[Region] = []
+        reads: list[tuple[str, str]] = []       # (status, text) only: crops are let go per batch
         for at in range(0, len(jobs), self.CHUNK_BATCH):
             bands = [self._band(plans[k][0], y0, y1) for k, y0, y1 in jobs[at:at + self.CHUNK_BATCH]]
+            expected = len(bands)
             got = batch(page_image, bands)
-            if len(got) != len(bands):
+            if len(got) != expected:
                 raise RuntimeError(f"recognize_regions returned {len(got)} reads for "
-                                   f"{len(bands)} bands")
-            reads.extend(got)
+                                   f"{expected} bands")
+            reads.extend(self._result(r) for r in got)
+            del bands, got
         out, at = [], 0
         for region, spans in plans:
             out.append(self._merge_bands(region, spans, reads[at:at + len(spans)]))
@@ -571,19 +574,24 @@ class Pipeline:
         )
 
     @staticmethod
-    def _merge_bands(region: Region, spans, bands: list[Region]) -> Region:
-        """Stitch a region's band reads back together (see :meth:`_chunk_region`)."""
+    def _result(band: Region) -> tuple[str, str]:
+        return band.status, band.text
+
+    @staticmethod
+    def _merge_bands(region: Region, spans, bands) -> Region:
+        """Stitch a region's band reads, ``(status, text)`` per span, back
+        together (see :meth:`_chunk_region`)."""
         texts: list[str] = []
         kept: list[tuple[int, int]] = []
         any_incomplete = False
-        for (y0, y1), band in zip(spans, bands):
+        for (y0, y1), (status, text) in zip(spans, bands):
             # Any non-clean band (timeout, error, repetition) means the merged
             # text may be missing or degraded content -> not a clean "ok".
-            if band.status != "ok":
+            if status != "ok":
                 any_incomplete = True
             # Skip the timeout placeholder; keep real text (incl. truncated).
-            if band.status != "timeout" and band.text:
-                texts.append(band.text)
+            if status != "timeout" and text:
+                texts.append(text)
                 kept.append((y0, y1))
         if not texts:
             return region  # keep the primary's text/status

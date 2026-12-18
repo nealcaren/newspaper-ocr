@@ -204,6 +204,35 @@ class TestChunkBatch:
         assert out[0].status == "chunked_partial" and "y0" in out[0].text and "y900" in out[0].text
         assert out[1].status == "ok" and "y5000" in out[1].text and "y0" not in out[1].text
 
+    def test_batch_that_shortens_its_input_in_place_still_raises(self):
+        class _Shrink(_Batching):
+            def recognize_regions(self, page_image, regions):
+                out = super().recognize_regions(page_image, regions)
+                del regions[-1]
+                return regions
+
+        pipe = _pipe(_Shrink(tall_px=500), chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        with pytest.raises(RuntimeError, match="4 reads for 5 bands"):
+            pipe._chunk_regions([_region(1200), _region(800)])
+
+    def test_crops_released_between_batches(self, monkeypatch):
+        import gc
+        import weakref
+        alive = []
+
+        class _Track(_Batching):
+            def recognize_regions(self, page_image, regions):
+                gc.collect()
+                self.calls.append(sum(r() is not None for r in alive))
+                alive.extend(weakref.ref(r.image) for r in regions)
+                return [self.recognize(r) for r in regions]
+
+        rec = _Track(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        monkeypatch.setattr(Pipeline, "CHUNK_BATCH", 2)
+        pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [0, 0, 0]          # no earlier batch's crops still alive
+
     def test_without_recognize_regions_bands_read_one_by_one(self):
         rec = _HeightSensitive(tall_px=500)
         pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)

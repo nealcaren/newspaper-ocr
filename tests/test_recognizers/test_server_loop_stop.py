@@ -89,3 +89,82 @@ def test_glm_ocr_api_mode_treats_server_stop_as_loop():
     assert out.status == "repetition"
     rec._client = _Client([(SHORT_LOOP, "stop")])
     assert rec.recognize(_region()).status == "ok"
+
+
+def test_short_server_loop_cut_after_two_units():
+    out = _compat([(SHORT_LOOP, "repetition")], max_retries=0).recognize(_region())
+    assert out.text == "Thomas Somerville . ."
+
+
+def test_repeated_text_before_a_short_loop_is_kept():
+    # truncate_repetition would cut at the page's most repeated phrase, well
+    # before the loop; the server's loop is cut at its own start instead
+    text = "Public sale to be held at noon.\n" * 4 + "UNIQUE LOT 47 sold for $356.50." + " ." * 32
+    out = _compat([(text, "repetition")], max_retries=0).recognize(_region())
+    assert "UNIQUE LOT 47 sold for $356.50." in out.text
+    assert out.text.count("Public sale") == 4
+
+
+def test_tail_not_periodic_in_characters_is_kept_whole():
+    text = "A list of names and places, nothing periodic at the end"
+    out = _compat([(text, "repetition")], max_retries=0).recognize(_region())
+    assert out.status == "repetition"
+    assert out.text == text
+
+
+def test_no_retry_of_a_server_stop_at_temperature_zero():
+    rec = _compat([(SHORT_LOOP, "repetition")] * 3, max_retries=2, extra_body={"temperature": 0})
+    assert rec.recognize(_region()).status == "repetition"
+    assert len(rec._client.bodies) == 1
+
+
+def test_looped_read_kept_when_the_retry_errors():
+    class _Then(_Client):
+        def post(self, url, headers=None, json=None):
+            self.bodies.append(json)
+            if len(self.bodies) > 1:
+                raise RuntimeError("connection reset")
+            return _Resp(SHORT_LOOP, "repetition")
+
+    rec = OpenAiCompatRecognizer(model="m", api_key="k", max_retries=1)
+    rec._client = _Then([])
+    out = rec.recognize(_region())
+    assert out.status == "repetition"
+    assert out.text_primary == SHORT_LOOP
+
+
+def test_glm_flags_are_per_thread():
+    import threading
+    rec = GlmOcrRecognizer(mode="api", max_retries=0)
+    gate = threading.Barrier(2)
+
+    class _ByThread:
+        def post(self, url, json=None, **kw):
+            loop = threading.current_thread().name == "loop"
+            return _Resp(SHORT_LOOP if loop else "clean", "repetition" if loop else "stop")
+
+    rec._client = _ByThread()
+    real = rec._recognize_api
+
+    def api(image):
+        text = real(image)
+        gate.wait()          # both responses parsed before either is classified
+        return text
+
+    rec._recognize_api = api
+    out = {}
+    ts = [threading.Thread(name=n, target=lambda n=n: out.__setitem__(n, rec.recognize(_region())))
+          for n in ("loop", "clean")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert out["loop"].status == "repetition"
+    assert out["clean"].status == "ok"
+
+
+def test_glm_null_content_is_empty_text():
+    rec = GlmOcrRecognizer(mode="api", max_retries=0)
+    rec._client = _Client([(None, "stop")])
+    out = rec.recognize(_region())
+    assert out.status == "ok" and out.text == ""
