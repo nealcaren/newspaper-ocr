@@ -94,9 +94,6 @@ class GlmOcrRecognizer(RegionRecognizer):
         self.max_new_tokens = max_new_tokens
         self.repetition_min_len = repetition_min_len
         self.repetition_min_reps = repetition_min_reps
-        # Per thread: did the last API response stop at max_tokens, or because
-        # the server's repetition_detection saw a loop?
-        self._flags = threading.local()
 
         # Lazy-loaded for local mode
         self._model = None
@@ -126,6 +123,16 @@ class GlmOcrRecognizer(RegionRecognizer):
                 )
         else:
             raise ValueError(f"Unknown mode: {mode!r}. Use 'api' or 'local'.")
+
+    @property
+    def _flags(self) -> threading.local:
+        """Per thread: did the last API response stop at max_tokens
+        (``hit_limit``), or because the server's repetition_detection saw a
+        loop (``server_loop``)? Made on first use."""
+        flags = self.__dict__.get("_flags_local")
+        if flags is None:
+            flags = self.__dict__.setdefault("_flags_local", threading.local())
+        return flags
 
     def _recognize_api(self, image: Image.Image) -> str:
         """Call MLX/vLLM server. Returns text."""
