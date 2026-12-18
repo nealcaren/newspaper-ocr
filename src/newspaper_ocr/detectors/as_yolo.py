@@ -433,6 +433,17 @@ class AsYoloDetector(Detector):
         Explicit path to the layout detection ONNX model.
     line_model : str or Path, optional
         Explicit path to the line detection ONNX model.
+    threads : int, optional
+        ONNX Runtime intra-op threads per session (default 1).  ONNX
+        Runtime's own default is a thread per core of the whole machine,
+        pinned; on a shared cluster node that is several times the job's
+        CPUs (36 threads in a 10-CPU Longleaf job, with
+        ``pthread_setaffinity_np`` errors), and with several page workers it
+        made layout ~3x slower.  One thread was no slower than two on a
+        single page.  ``None`` keeps ONNX Runtime's default.
+    providers : list of str, optional
+        ONNX Runtime execution providers.  Default: CUDA first when this
+        ONNX Runtime build has it (``onnxruntime-gpu``), then CPU.
     """
 
     def __init__(
@@ -441,8 +452,20 @@ class AsYoloDetector(Detector):
         layout_model: str | Path | None = None,
         line_model: str | Path | None = None,
         skip_lines: bool = False,
+        threads: int | None = 1,
+        providers: list[str] | None = None,
     ):
         self._skip_lines = skip_lines
+        opts = ort.SessionOptions()
+        if threads is not None:
+            opts.intra_op_num_threads = threads
+            opts.inter_op_num_threads = 1
+        if providers is None:
+            available = ort.get_available_providers()
+            providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
+                         if p in available] or None
+        session = lambda path: ort.InferenceSession(str(path), sess_options=opts,
+                                                    providers=providers)
         model_dir_path = Path(model_dir) if model_dir is not None else None
 
         layout_path = _resolve_model_path(
@@ -450,7 +473,7 @@ class AsYoloDetector(Detector):
         )
 
         logger.info("Loading layout model from %s", layout_path)
-        self._layout_session = ort.InferenceSession(str(layout_path))
+        self._layout_session = session(layout_path)
         self._layout_input_name, self._layout_input_size = _model_input_spec(
             self._layout_session, LAYOUT_INPUT_SIZE
         )
@@ -460,7 +483,7 @@ class AsYoloDetector(Detector):
                 line_model, LINE_MODEL_FILENAME, model_dir_path
             )
             logger.info("Loading line model from %s", line_path)
-            self._line_session = ort.InferenceSession(str(line_path))
+            self._line_session = session(line_path)
             self._line_input_name, self._line_input_size = _model_input_spec(
                 self._line_session, LINE_INPUT_SIZE
             )

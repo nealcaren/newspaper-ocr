@@ -243,3 +243,42 @@ class TestDetectorAdoptsModelSizes:
 
         assert detector._layout_input_size == layout_shape[-1]
         assert detector._line_input_size == line_shape[-1]
+
+
+class TestSessionSettings:
+    """Sessions get explicit thread counts and a provider list (CUDA when the
+    ONNX Runtime build has it)."""
+
+    @staticmethod
+    def _build(monkeypatch, tmp_path, available, **kw):
+        import newspaper_ocr.detectors.as_yolo as m
+        seen = []
+
+        def fake_session(path, sess_options=None, providers=None):
+            seen.append((sess_options, providers))
+            return _FakeSession([1, 3, 1280, 1280])
+
+        monkeypatch.setattr(m.ort, "InferenceSession", fake_session)
+        monkeypatch.setattr(m.ort, "get_available_providers", lambda: available)
+        model = tmp_path / "layout.onnx"
+        model.write_bytes(b"")
+        m.AsYoloDetector(layout_model=model, skip_lines=True, **kw)
+        return seen[0]
+
+    def test_one_thread_by_default(self, monkeypatch, tmp_path):
+        opts, _ = self._build(monkeypatch, tmp_path, ["CPUExecutionProvider"])
+        assert opts.intra_op_num_threads == 1 and opts.inter_op_num_threads == 1
+
+    def test_cuda_first_when_available(self, monkeypatch, tmp_path):
+        _, providers = self._build(monkeypatch, tmp_path,
+                                   ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        assert providers == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    def test_cpu_only_build(self, monkeypatch, tmp_path):
+        _, providers = self._build(monkeypatch, tmp_path,
+                                   ["AzureExecutionProvider", "CPUExecutionProvider"])
+        assert providers == ["CPUExecutionProvider"]
+
+    def test_threads_none_keeps_onnx_runtime_default(self, monkeypatch, tmp_path):
+        opts, _ = self._build(monkeypatch, tmp_path, ["CPUExecutionProvider"], threads=None)
+        assert opts.intra_op_num_threads == 0      # ONNX Runtime's "use its default"
