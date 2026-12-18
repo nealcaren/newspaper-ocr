@@ -67,7 +67,7 @@ newspaper layout post-processing.
 |----------|--------------|-------|----------|
 | `doclayout_yolo` **(recommended)** | Regions only (10 categories) | varies | Newspapers/broadsheets; region-level OCR — best accuracy (DocLayout-YOLO, 1280px checkpoint) |
 | `paddlex` | Regions only (20 categories) | varies | Newspapers/broadsheets; region-level OCR, detailed layout analysis |
-| `as_yolo` | Regions + lines | ~8s/page | Line-level OCR (Tesseract, EffOCR) on simple layouts |
+| `as_yolo` | Regions + lines | ~2.5s/page on CPU (1 thread); ~0.1s on a GPU | Line-level OCR (Tesseract, EffOCR); Chronicling America-like pages (see below) |
 | `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer for the best NewsBench score. CUDA GPU; `[mineru]` extra |
 
 The default is **`detector="auto"`**, which prefers `doclayout_yolo` when it is
@@ -77,6 +77,15 @@ pages (see the results table in the [README](../README.md)). DocLayout-YOLO
 proposes finer, more complete regions, so it needs no residual recovery — but it
 makes more recognizer calls (≈2× slower). Install the recommended detector with
 `pip install "newspaper-ocr[doclayout]"` (or `[paddlex]`).
+
+**AS-YOLO** was trained on Chronicling America. It ranks last on NewsBench with
+GLM-OCR, but on 120 Chronicling America pages, scored against the words LoC's
+ALTO and American Stories agree on, it missed the fewest of the detectors tried
+and gave the best reading order (#64), so check it on pages like yours. Its ONNX
+sessions use one thread by default (`AsYoloDetector(threads=1)`; ONNX Runtime's
+own default starts a pinned thread per core of the whole machine, which slowed
+page workers ~3×), and the CUDA provider when `onnxruntime-gpu` is installed,
+falling back to CPU if CUDA fails to start.
 
 The DocLayout-YOLO checkpoints are the official ones from the Hugging Face Hub —
 [`juliozhao/DocLayout-YOLO-DocStructBench-imgsz1280-2501`](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench-imgsz1280-2501)
@@ -182,6 +191,29 @@ and a clean read that isn't mostly CJK replaces the blank: the blanked regions
 are mostly tiny headings (median 65 × 14 px on a 2,800 px page). A real CJK page
 is left alone. On by default for every recognizer; `Pipeline(cjk_filter=False)`
 turns it off.
+
+GLM-OCR does something subtler: inside an English sentence it writes the
+Chinese translation of one printed word ("Steam船 are on the way" for
+"Steamers", "quiet and 甜菜 market" for "steady"). Stripping the CJK loses the
+word, so such a region is read again from a 1.5× upscaled crop, which came back
+CJK-free 96% of the time on 300 Chronicling America boxes. Only the recovered
+word is taken from the re-read: it is spliced in between the first read's own
+text either side of the CJK, so a re-read that differs elsewhere (a name, an
+amount) changes nothing else. If no word is recovered, the CJK is just removed.
+
+**Refusals.** Given a blank or blurry crop, a VLM may answer about the image
+instead of reading it: "The image provided is too blurry to accurately
+recognize any text.", "I'm sorry, but I can't read the text in this image."
+These are cut sentence by sentence from a list of 518 seen in real output
+(`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
+and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
+The words they use are everywhere in real papers ("any case of Catarrh that
+cannot be cured", "the image of God", "We are sorry to learn that Mr."), so
+there are no patterns: a wording no model has been seen to write stays, and can
+be added to the list. A region left with nothing else is blanked (status
+`hallucination`, read in `text_primary`). On that corpus the list cut 5.7
+sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
+sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out
@@ -643,9 +675,13 @@ By default (`markup="plain"`) it is stripped to newspaper text:
 | `a subscription of \(500 presented` (a `$` misread as math) | `a subscription of $500 presented` |
 | `the floor \(4^{12}\) hours`, `\(\frac{1}{2}\)` | `4½ hours`, `½` |
 | `Dennis Rash  ⏎Receive…`, `## Head`, `**Bold**` | hard break, heading and bold markers removed |
+| GLM-OCR: `$10\frac{1}{2}$ o'clock`, `7:43\frac12`, `N^{1/2}`, `$10\frac{1}{16}$` | `10½ o'clock`, `7:43½`, `N½`, `10 1/16` |
+| GLM-OCR: `\| Bid. \| Asked \|` ⏎ `\| :--- \| :--- \|` ⏎ `\| N.C. 6's \| 137½ \|` | one line per row, cells tab-separated |
 
 Text without markup passes through unchanged (`<` in prose, `$2 fee`, single-`*`
-asterisks). Pass `markup="raw"` or `--markup raw` to keep the model's HTML,
+asterisks). A `$…$` span counts as math only if it holds a LaTeX command and no
+plain words, so prices stay prices (`$1.25 to $1.30`, `$1\frac12-$2` →
+`$1½-$2`); a `|` in running text or a bare `-----` divider isn't a table. Pass `markup="raw"` or `--markup raw` to keep the model's HTML,
 LaTeX and Markdown — e.g. to render tables. The repetition detector always
 looks at tag-free text, so a table's repeated `</td><td>` is never mistaken for
 a generation loop.
@@ -790,7 +826,8 @@ the placeholder `[OCR timeout]`), `repetition` means the model looped and the
 text was truncated, `error` means recognition raised, and `chunked_partial`
 means a tall region was split into bands and at least one band still failed, so
 the merged text is real but incomplete. `hallucination` means the read was in a
-script the page doesn't use (CJK on an English page) and was blanked.
+script the page doesn't use (CJK on an English page), or only a VLM's refusal,
+and was blanked.
 
 ## Review Site
 
