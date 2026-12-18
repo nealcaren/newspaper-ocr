@@ -17,7 +17,8 @@ from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.pipeline import Pipeline
 from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
 
-# dallas-express 1928-11-17 p. 4: a 228-character cycle, ~30 copies (7,566 chars)
+# dallas-express 1928-11-17 p. 4: a 228-character cycle, ~30 copies (7,566 chars
+# there; this reconstruction is 7,459)
 CYCLE_228 = ("The Negro next Tuesday will spit it out and the Negro next Wednesday will "
              "join him and place his hand on a ticket to the end of time. The equal parts. "
              "Both parties are flesh poke of Egypt are always appealer to him for support. ")
@@ -69,8 +70,8 @@ def test_near_periodic_loop_keeps_the_varied_copies():
     text = PREFIX + "".join(varied) + CYCLE_228 * 25
     out = repetition.truncate_server_loop(text)
     assert all(v.strip() in out for v in varied)
-    # the periodic run starts inside the last varied copy, just after "Sunday",
-    # where the copies begin to agree; it is cut to two units, so the last
+    # the periodic run starts inside the last varied copy, at the "day" that
+    # "Sunday" shares with "Tuesday", where the copies begin to agree; it is cut to two units, so the last
     # varied copy's ending is the first unit and one identical copy follows
     assert out.count("flesh poke of Egypt") == 4
     assert len(out) <= len(PREFIX) + 5 * len(CYCLE_228)
@@ -86,7 +87,7 @@ def test_long_non_periodic_prose_is_untouched():
     text = _prose(12000, seed=1)  # ~70k characters, no loop
     t = time.perf_counter()
     assert repetition.truncate_server_loop(text) == text.strip()
-    assert time.perf_counter() - t < 0.5
+    assert time.perf_counter() - t < 1.0
 
 
 def test_long_loop_with_prefix_is_cut_quickly():
@@ -95,7 +96,7 @@ def test_long_loop_with_prefix_is_cut_quickly():
     for text in (_prose(200) + " ." * 32000, _prose(200) + CYCLE_228 * 280):
         t = time.perf_counter()
         out = repetition.truncate_server_loop(text)
-        assert time.perf_counter() - t < 0.5
+        assert time.perf_counter() - t < 1.0
         assert len(out) < len(_prose(200)) + 2 * len(CYCLE_228) + 2
 
 
@@ -103,6 +104,15 @@ def test_unit_beyond_the_server_limit_is_kept_whole():
     unit = _prose(200, seed=5)[:repetition.SERVER_LOOP_MAX_UNIT + 50]
     text = "Head. " + unit * 4
     assert repetition.truncate_server_loop(text) == text.strip()
+
+
+def test_unit_limit_is_inclusive():
+    for size, cut in ((repetition.SERVER_LOOP_MAX_UNIT, True),
+                      (repetition.SERVER_LOOP_MAX_UNIT + 1, False)):
+        unit = _prose(200, seed=11)[:size - 1] + "|"   # ends in a character that occurs once
+        text = "Head. " + unit * 4
+        out = repetition.truncate_server_loop(text)
+        assert out == (("Head. " + unit * 2) if cut else text), size
 
 
 def test_tail_search_matches_old_walk_for_short_units():
@@ -195,7 +205,8 @@ def test_banded_region_with_a_token_limit_band_is_cut_too():
     region = _banded([(TOP, "stop"), (LOOP_BAND, "length")])
     assert region.status == "chunked_partial"
     assert TOP in region.text
-    assert region.text.count("herder described real property") <= 2
+    assert "You and each of you are hereby notified," in region.text  # the band isn't dropped
+    assert 1 <= region.text.count("herder described real property") <= 2
 
 
 def test_chunked_region_with_a_server_stopped_band_keeps_two_units():

@@ -219,8 +219,10 @@ def truncate_server_loop(text: str) -> str:
 
     Unlike :func:`truncate_runaway`, it never falls back to the page-wide most
     repeated phrase, which can sit well before the loop and cut real text:
-    when the tail isn't periodic in characters (the server compares tokens),
-    or its unit is longer than SERVER_LOOP_MAX_UNIT, the text is kept whole.
+    when no periodic tail of at least SERVER_LOOP_MIN_REPS units, each at
+    most SERVER_LOOP_MAX_UNIT characters, is found (the server compares
+    tokens, so the text may not be periodic in characters), the text is kept
+    whole. Trailing whitespace is ignored when looking for the tail.
     The loop is found anywhere up to SERVER_LOOP_MAX_UNIT, not LOOP_MAX_UNIT,
     because the server stops loops whose unit is up to max_pattern_size
     tokens long (issue #73).
