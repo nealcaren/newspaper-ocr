@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import statistics
 import subprocess
@@ -73,9 +74,14 @@ def tesseract_words(image: Image.Image, lang: str = "eng",
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         image.convert("L").save(f.name)
         try:
+            # One thread per call: the crops are read in a thread pool, and
+            # Tesseract 4 otherwise starts an OpenMP thread per core in each
+            # call, which with several page workers on one node made the check
+            # ~5x slower and pushed pages past a 600-s timeout.
             out = subprocess.run(
                 ["tesseract", f.name, "stdout", "--psm", "6", "-l", lang, "tsv"],
-                capture_output=True, text=True, timeout=timeout, check=True).stdout
+                capture_output=True, text=True, timeout=timeout, check=True,
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
         except (FileNotFoundError, subprocess.SubprocessError):
             return None
         finally:

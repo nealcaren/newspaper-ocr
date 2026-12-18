@@ -40,27 +40,141 @@ def chunk_spans(
     return spans
 
 
-def merge_chunk_texts(texts: list[str], overlap_chars: int = 80) -> str:
+#: Seam text read twice must agree to this similarity (difflib ratio), with at
+#: most one edited character per ``SEAM_CHARS_PER_EDIT`` (minimum one: an OCR
+#: misread, not a different word) and the same numbers.
+SEAM_SIMILARITY = 0.9
+SEAM_CHARS_PER_EDIT = 20
+#: Most characters searched on each side of a seam (see merge_chunk_texts).
+MAX_SEAM_CHARS = 600
+
+
+def _digits(s: str) -> list[str]:
+    import re
+    return re.findall(r"\d+", s)
+
+
+def _agree(a: str, b: str) -> bool:
+    """*a* and *b* are one stretch of print read twice (see SEAM_SIMILARITY)."""
+    import difflib
+    if _digits(a) != _digits(b):
+        return False
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    edits = sum(max(i2 - i1, j2 - j1) for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal")
+    return sm.ratio() >= SEAM_SIMILARITY and edits <= max(1, len(a) // SEAM_CHARS_PER_EDIT)
+
+
+#: The first this-many characters of an aligned overlap must occur only once in
+#: the previous chunk's searched text; repeated copy (ads, directory runs) can't
+#: tell which occurrence the next chunk starts at.
+SEAM_UNIQUE_CHARS = 20
+
+
+def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
+    """Where *nxt* starts inside *prev* (an index into *prev*), or None.
+
+    VLMs return a paragraph as one line, so the text printed in the pixel
+    overlap sits mid-line at the end of *prev* and the start of *nxt*. Only
+    ``prev[lo:]`` (the previous chunk's own text) is searched, at most its last
+    *window* chars. The longest stretches it shares with the start of *nxt* are
+    tried as anchors: each puts the start of *nxt* at some point of *prev*,
+    which passes if what follows agrees with the start of *nxt* (exactly, from
+    11 chars, or by :func:`_agree` from 12). Anything ambiguous keeps both
+    texts (a duplicate is cheap, lost text is silent):
+
+    - an alignment that uses up all of the previous chunk's text, unless exact
+      (a short entry would vanish into a longer lookalike);
+    - a cut inside a number, at either end ("112" / "12 Main Street",
+      "Entry for 12" / "Entry for 123");
+    - an overlap whose opening recurs in the searched text, or more than one
+      passing alignment (repeated copy).
+    """
+    import difflib
+    first = max(lo, len(prev) - window)
+    tail, head = prev[first:], nxt[:window]
+    sm = difflib.SequenceMatcher(None, tail, head, autojunk=False)
+    anchors = sorted((m for m in sm.get_matching_blocks() if m.size >= 6), key=lambda m: -m.size)[:3]
+    passed = set()
+    for m in anchors:
+        start = m.a - m.b                       # where nxt[0] falls in tail
+        if start < 0:
+            continue
+        span = len(tail) - start
+        cut = first + start
+        if span < 11:
+            continue
+        if span < len(nxt) and nxt[span - 1].isdigit() and nxt[span].isdigit():
+            continue                            # "Entry for 12" isn't the start of "Entry for 123"
+        if cut > 0 and prev[cut - 1].isdigit() and (prev[cut].isdigit() or nxt[:1].isdigit()):
+            continue                            # nor is "12 Main Street" the end of "112 Main Street"
+        exact = tail[start:] == nxt[:span]
+        if not exact and (cut <= lo or span < 12 or not _agree(tail[start:], nxt[:span])):
+            continue
+        opening = tail[start:start + SEAM_UNIQUE_CHARS]
+        if tail.count(opening) > 1 or _shifted_alignment(tail, nxt, start, span):
+            return None
+        passed.add(cut)
+    return passed.pop() if len(passed) == 1 else None
+
+
+def _shifted_alignment(tail: str, nxt: str, start: int, span: int) -> bool:
+    """Whether *nxt* would also line up with *tail* starting later than
+    *start*: repeated copy, where it can't be told which occurrence the next
+    chunk begins at."""
+    for d in range(1, span - 10):
+        s2 = start + d
+        if tail[s2:s2 + 6] != nxt[:6]:
+            continue
+        rest = len(tail) - s2
+        if tail[s2:] == nxt[:rest] or (rest >= 12 and _agree(tail[s2:], nxt[:rest])):
+            return True
+    return False
+
+
+def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
+                      overlap_px: int | None = None,
+                      heights: list[int] | None = None,
+                      spans: list[tuple[int, int]] | None = None) -> str:
     """Concatenate chunk *texts*, removing the text duplicated across the seam.
 
-    For each adjoining pair, find the longest suffix of the accumulated result
-    that reappears at the start of the next chunk (down to 11 chars) and splice
-    there; if none is found, join with a newline.
+    Only text printed in the pixel overlap can repeat across a seam. *spans*
+    (each chunk's (y0, y1) in one coordinate frame) gives each seam's real
+    overlap, so chunks that don't overlap, such as the two either side of a
+    band whose read failed, are joined as is; *overlap_px* and *heights* say the
+    same for evenly overlapping chunks. With no pixel overlap the texts are
+    joined with a newline. Otherwise the end of one chunk is aligned with the
+    start of the next (:func:`_seam_cut`) within a window sized to the overlap:
+    about overlap / height of each chunk's text, x2.5 plus 40 chars (at most
+    ``MAX_SEAM_CHARS``), or ``2 * overlap_chars`` when the caller gives no
+    geometry. Only the text the previous chunk contributed is searched: a seam
+    never reaches back into a chunk that doesn't touch this one. Where they
+    agree the overlap is kept once; otherwise both are kept: a duplicated line
+    is cheap, a deleted directory entry is silent loss.
     """
     if not texts:
         return ""
-
+    if spans is not None:
+        if len(spans) != len(texts):
+            raise ValueError(f"merge_chunk_texts: {len(texts)} texts but {len(spans)} spans")
+        heights = [y1 - y0 for y0, y1 in spans]
     result = texts[0]
-    for text in texts[1:]:
-        best_overlap = 0
-        upper = min(overlap_chars, len(result), len(text))
-        for length in range(upper, 10, -1):
-            if result.endswith(text[:length]) or text[:length] in result[-overlap_chars * 2:]:
-                best_overlap = length
-                break
-        if best_overlap > 0:
-            idx = result.rfind(text[:best_overlap])
-            result = result[:idx] + text if idx >= 0 else result + "\n" + text
+    own = 0                                     # where the previous chunk's own text starts in result
+    for i, text in enumerate(texts[1:], 1):
+        ov = overlap_px
+        if spans is not None:
+            ov = max(0, spans[i - 1][1] - spans[i][0])
+        if ov == 0:
+            result, own = result + "\n" + text, len(result) + 1
+            continue
+        window = 2 * overlap_chars
+        if ov is not None and heights is not None:
+            exp = [ov / h * len(t) for t, h in ((texts[i - 1], heights[i - 1]), (text, heights[i])) if h]
+            if exp:
+                window = min(MAX_SEAM_CHARS, int(2.5 * max(exp)) + 40)
+        base = result.rstrip()
+        cut = _seam_cut(base, text, window, lo=min(own, len(base)))
+        if cut is not None:
+            result, own = base[:cut] + text, cut
         else:
-            result = result + "\n" + text
+            result, own = result + "\n" + text, len(result) + 1
     return result

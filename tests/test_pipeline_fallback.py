@@ -211,3 +211,189 @@ class TestAnalyzeIntegration:
         assert r.status == "ok"
         assert "band" in r.text and "loop" not in r.text
         assert r.text_primary == "start loop loop loop loop"
+
+
+class TestBandTallRegions:
+    """band_tall_regions: regions taller than N px are read as bands up front."""
+
+    @staticmethod
+    def _analyze(pipe, regions, h=1200):
+        layout = PageLayout(image=Image.new("RGB", (300, h)), regions=regions,
+                            width=300, height=h)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        return pipe.analyze(Image.new("RGB", (300, h))).regions
+
+    def test_tall_regions_are_read_in_bands_and_short_ones_whole(self):
+        class Distinct(_HeightSensitive):
+            # each band's text names its top, so the seam merge sees different lines
+            def recognize(self, region):
+                r = super().recognize(region)
+                if r.image.size[1] != 300:
+                    r.text = f"band{r.image.size[1]} from y={r.bbox.y0}"
+                return r
+
+        rec = Distinct(tall_px=10_000)
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
+        assert sorted(rec.seen_heights) == [300, 433, 433, 434]   # three even bands; 300 whole
+        assert tall.status == "ok" and tall.text.count("band") == 3
+        assert short.text == "band300"
+
+    def test_bands_go_through_one_batched_call(self):
+        class Batched(RegionRecognizer):
+            calls, sizes = 0, []
+
+            def recognize(self, region):
+                raise AssertionError("per-region path should not run")
+
+            def recognize_regions(self, page_image, regions):
+                Batched.calls += 1
+                Batched.sizes = [r.image.size[1] for r in regions]
+                for r in regions:
+                    r.text, r.status = f"read{r.image.size[1]}", "ok"
+                return regions
+
+        pipe = _pipe(Batched(), band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        tall, short = self._analyze(pipe, [_region(1200, "ok", ""), _region(300, "ok", "")])
+        assert Batched.calls == 1
+        assert Batched.sizes == [433, 433, 434, 300]
+        assert tall.status == "ok" and short.text == "read300"
+
+    def test_a_looping_band_marks_the_region_partial(self):
+        class LoopsOnSecond(RegionRecognizer):
+            def __init__(self):
+                self.n = 0
+
+            def recognize(self, region):
+                self.n += 1
+                if self.n == 2:
+                    region.text_primary = "x x x x x x"
+                    region.text, region.status = "x x", "repetition"
+                else:
+                    region.text, region.status = f"part{self.n}", "ok"
+                return region
+
+        pipe = _pipe(LoopsOnSecond(), band_tall_regions=500, chunk_overlap=50,
+                     layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        (r,) = self._analyze(pipe, [_region(1200, "ok", "")])
+        assert r.status == "chunked_partial"
+        assert "part1" in r.text and "part3" in r.text
+        assert r.text_primary == "part1\nx x x x x x\npart3"     # the whole raw read, not only the looping band
+
+    def test_off_by_default(self):
+        rec = _HeightSensitive(tall_px=10_000)
+        pipe = _pipe(rec, layout_processing=False, residual_ocr=False, short_read_check=False,
+                     region_dedup=False)  # the test boxes overlap
+        self._analyze(pipe, [_region(1200, "ok", "")])
+        assert rec.seen_heights == [1200]
+
+
+class TestBandTallRegionsChecks:
+    """Codex review of #65: argument checks, even bands, the full raw read."""
+
+    @pytest.mark.parametrize("bad", [0, -1, True, 2.5, "1000"])
+    def test_band_height_must_be_a_positive_int(self, bad):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), band_tall_regions=bad)
+
+    def test_overlap_must_be_under_half_a_band(self):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), band_tall_regions=100, chunk_overlap=50)
+
+    def test_band_tall_regions_is_the_last_parameter(self):
+        """Inserting it mid-signature turned a positional residual_ocr into a band height."""
+        import inspect
+        assert list(inspect.signature(Pipeline.__init__).parameters)[-1] == "band_tall_regions"
+
+    @pytest.mark.parametrize("height,band,ov", [(1001, 1000, 50), (2501, 50, 0), (6421, 100, 20),
+                                                (1200, 500, 50), (999, 1000, 60), (3000, 101, 50)])
+    def test_bands_are_even_and_cover_the_region(self, height, band, ov):
+        pipe = _pipe(_Fixed("x", "ok"), band_tall_regions=band, chunk_overlap=ov)
+        spans = pipe._even_spans(height)
+        sizes = [b - a for a, b in spans]
+        assert spans[0][0] == 0 and spans[-1][1] == height
+        assert max(sizes) <= band and max(sizes) - min(sizes) <= 1
+        assert all(spans[k][1] - spans[k + 1][0] == ov for k in range(len(spans) - 1))
+
+    def test_overlap_just_under_half_a_band_is_allowed(self):
+        _pipe(_Fixed("x", "ok"), band_tall_regions=101, chunk_overlap=50)
+
+    @pytest.mark.parametrize("kw", [{"chunk_height": 0}, {"chunk_height": -5},
+                                    {"chunk_overlap": 2.5}, {"chunk_overlap": True}])
+    def test_chunk_settings_are_checked(self, kw):
+        with pytest.raises(ValueError):
+            _pipe(_Fixed("x", "ok"), **kw)
+
+    def test_raw_read_covers_every_band(self):
+        class LoopsOnSecond(RegionRecognizer):
+            n = 0
+
+            def recognize(self, region):
+                LoopsOnSecond.n += 1
+                if LoopsOnSecond.n == 2:
+                    region.text_primary = "middle middle middle middle"
+                    region.text, region.status = "middle", "repetition"
+                else:
+                    region.text, region.status = f"part{LoopsOnSecond.n}", "ok"
+                return region
+
+        pipe = _pipe(LoopsOnSecond(), band_tall_regions=500, chunk_overlap=20,
+                     layout_processing=False, residual_ocr=False, short_read_check=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 1200)), regions=[_region(1200, "ok", "")],
+                            width=300, height=1200)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 1200))).regions
+        assert "part1" in r.text_primary and "middle middle" in r.text_primary and "part3" in r.text_primary
+
+
+def test_bands_with_no_pixel_overlap_keep_lookalike_entries():
+    """Codex round 3: with chunk_overlap=0 two disjoint bands shared no line,
+    yet "John Smyth & Co." replaced "John Smith & Co." with status ok."""
+    class Directory(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "John Smith & Co., grocers" if region.bbox.y0 == 0 else "John Smyth & Co., grocers"
+            region.status = "ok"
+            return region
+
+    pipe = _pipe(Directory(), band_tall_regions=500, chunk_overlap=0, layout_processing=False,
+                 residual_ocr=False, short_read_check=False, region_dedup=False)
+    layout = PageLayout(image=Image.new("RGB", (300, 1000)), regions=[_region(1000, "ok", "")],
+                        width=300, height=1000)
+    pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+    (r,) = pipe.analyze(Image.new("RGB", (300, 1000))).regions
+    assert "Smith" in r.text and "Smyth" in r.text
+
+
+class TestAFailedBandLeavesAGap:
+    """Codex round 4: with the middle band timed out, the bands either side
+    were merged as if they overlapped, and "John Smith & Co." was lost."""
+
+    class Directory(RegionRecognizer):
+        def recognize(self, region):
+            y = region.bbox.y0
+            region.status = "ok"
+            if region.image.size[1] > 520 or 400 < y < 600:
+                region.text, region.status = "", "timeout"
+            elif y < 400:
+                region.text = "John Smith & Co., grocers"
+            else:
+                region.text = "John Smyth & Co., grocers"
+            return region
+
+    def _run(self, **kw):
+        pipe = _pipe(self.Directory(), layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False, **kw)
+        layout = PageLayout(image=Image.new("RGB", (300, 1400)), regions=[_region(1400, "ok", "")],
+                            width=300, height=1400)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 1400))).regions
+        return r
+
+    def test_in_band_join(self):
+        r = self._run(band_tall_regions=500, chunk_overlap=50)
+        assert "Smith" in r.text and "Smyth" in r.text
