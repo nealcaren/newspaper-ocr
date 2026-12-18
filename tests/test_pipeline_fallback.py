@@ -379,3 +379,42 @@ class TestBandTallRegionsChecks:
         pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
         (r,) = pipe.analyze(Image.new("RGB", (300, 1200))).regions
         assert "part1" in r.text_primary and "middle middle" in r.text_primary and "part3" in r.text_primary
+
+
+class TestLoopBandRetryBudget:
+    """Codex review of #67: with a recognizer that always times out, no region is
+    re-read more than once (a whole read, its bands, and one chunk retry each)."""
+
+    class AlwaysTimesOut(RegionRecognizer):
+        def __init__(self):
+            self.heights, self.boxes = [], []
+
+        def recognize(self, region):
+            self.heights.append(region.image.size[1]); self.boxes.append(region.bbox)
+            region.text, region.status = "", "timeout"
+            return region
+
+    def _run(self, h):
+        rec = self.AlwaysTimesOut()
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=20, chunk_tall_regions=True,
+                     chunk_height=250, layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False)
+        layout = PageLayout(image=Image.new("RGB", (300, h)), regions=[_region(h, "ok", "")],
+                            width=300, height=h)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        pipe.analyze(Image.new("RGB", (300, h)))
+        return rec
+
+    def test_an_unbanded_region_is_chunked_once(self):
+        rec = self._run(400)                      # read whole, then one chunk retry: 400, 250, 170
+        assert rec.heights == [400, 250, 170]
+
+    def test_a_banded_region_is_chunked_once_per_band(self):
+        rec = self._run(900)                      # two bands, each re-read in 250-px chunks once
+        bands = [h for h in rec.heights if h > 250]
+        assert len(bands) == 2
+        assert len(rec.heights) == 2 + 2 * 2      # no ladder retry after the join
+
+    def test_retry_crops_carry_their_own_page_box(self):
+        rec = self._run(400)
+        assert [(b.y0, b.y1) for b in rec.boxes[1:]] == [(0, 250), (230, 400)]

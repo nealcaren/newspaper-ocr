@@ -527,8 +527,9 @@ class Pipeline:
         texts: list[str] = []
         any_incomplete = False
         for y0, y1 in spans:
+            b = region.bbox
             band = Region(
-                bbox=region.bbox,
+                bbox=BBox(b.x0, b.y0 + y0, b.x1, b.y0 + y1),
                 image=region.image.crop((0, y0, width, y1)),
                 label=region.label,
             )
@@ -703,7 +704,7 @@ class Pipeline:
             # MinerU) reads them all up front; the recovery ladder still runs
             # per region on the results.
             batch = getattr(self.recognizer, "recognize_regions", None)
-            groups = None
+            groups, tried = None, set()
             if self.band_height:
                 # Tall regions go in as bands, read in the same call as every
                 # other region so a batching recognizer still batches them.
@@ -713,12 +714,19 @@ class Pipeline:
                     reads = batch(layout.image, reads)
                 else:
                     reads = [self.recognizer.recognize(r) for r in reads]
+                tried: set[int] = set()
                 if self.chunk_tall_regions:
                     # A band that looped or timed out is re-read in smaller
                     # bands now; once joined, its region is chunked_partial and
-                    # the ladder below would no longer retry it.
-                    reads = [self._chunk_region(r) if self._needs_chunking(r) else r
-                             for r in reads]
+                    # the ladder below would no longer retry it. Regions read
+                    # whole (one-band groups) are left to the ladder.
+                    for k, (start, n) in enumerate(groups):
+                        if n == 1:
+                            continue
+                        for j in range(start, start + n):
+                            if self._needs_chunking(reads[j]):
+                                reads[j] = self._chunk_region(reads[j])
+                                tried.add(k)
                 layout.regions = self._join_bands(originals, reads, groups)
             elif batch is not None:
                 layout.regions = batch(layout.image, layout.regions)
@@ -727,7 +735,8 @@ class Pipeline:
                     region = self.recognizer.recognize(region)
                 # Escalation ladder: primary -> chunked re-OCR (same model, for
                 # a tall region that timed out or looped) -> fallback recognizer.
-                if self.chunk_tall_regions and self._needs_chunking(region):
+                if (self.chunk_tall_regions and self._needs_chunking(region)
+                        and not (groups is not None and i in tried)):
                     region = self._chunk_region(region)
                 if isinstance(self.fallback, RegionRecognizer):
                     region = self._apply_region_fallback(region)
