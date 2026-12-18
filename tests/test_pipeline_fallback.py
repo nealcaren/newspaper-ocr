@@ -113,6 +113,70 @@ class TestChunkRegion:
         assert "top text" in out.text and "bottom text" in out.text
 
 
+class _Batching(_HeightSensitive):
+    """_HeightSensitive with a ``recognize_regions`` that records each call's size."""
+
+    def __init__(self, tall_px=500):
+        super().__init__(tall_px)
+        self.calls = []
+
+    def recognize_regions(self, page_image, regions):
+        self.calls.append(len(regions))
+        return [self.recognize(r) for r in regions]
+
+
+class _OneDetector(Detector):
+    def __init__(self, heights):
+        self.heights = heights
+
+    def detect(self, image):
+        regions, y = [], 0
+        for h in self.heights:            # stacked, one column, no overlaps
+            regions.append(Region(bbox=BBox(0, y, 300, y + h), image=image.crop((0, y, 300, y + h)),
+                                  label="plain_text", confidence=0.9))
+            y += h + 20
+        return PageLayout(image=image, regions=regions, width=image.width, height=image.height)
+
+
+class TestChunkBatch:
+    def test_bands_of_every_region_go_in_one_call(self):
+        # two tall regions time out whole; their 3 + 2 bands are re-read in one batch
+        rec = _Batching(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [5]
+        assert [r.status for r in out] == ["ok", "ok"]
+        assert rec.seen_heights == [500, 500, 300, 500, 350]
+
+    def test_ladder_batches_chunk_rereads_on_a_page(self):
+        rec = _Batching(tall_px=500)
+        pipe = Pipeline(detector=_OneDetector([1200, 300, 800]), recognizer=rec, output="text",
+                        chunk_tall_regions=True, chunk_height=500, chunk_overlap=50,
+                        residual_ocr=False, short_read_check=False)
+        layout = pipe.analyze(Image.new("RGB", (300, 2400), "gray"))
+        # first pass: all 3 regions in one call; then both timed-out regions' bands in one call
+        assert rec.calls == [3, 5]
+        assert all(r.status == "ok" for r in layout.regions)
+
+    def test_looping_bands_rechunked_in_one_call(self):
+        # band_tall_regions splits the 1,800-px region into bands that all time out
+        # (> 500 px); every band's sub-bands are then re-read in a single call
+        rec = _Batching(tall_px=500)
+        pipe = Pipeline(detector=_OneDetector([1800]), recognizer=rec, output="text",
+                        band_tall_regions=1000, chunk_tall_regions=True, chunk_height=500,
+                        chunk_overlap=50, residual_ocr=False, short_read_check=False)
+        layout = pipe.analyze(Image.new("RGB", (300, 2400), "gray"))
+        assert len(rec.calls) == 2 and rec.calls[0] == 2
+        assert layout.regions[0].status == "ok"
+
+    def test_without_recognize_regions_bands_read_one_by_one(self):
+        rec = _HeightSensitive(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert [r.status for r in out] == ["ok", "ok"]
+        assert rec.seen_heights == [500, 500, 300, 500, 350]
+
+
 class TestRegionFallback:
     def test_timeout_replaced_by_any_usable_read(self):
         pipe = _pipe(_Fixed("x", "ok"), fallback=_Fixed("recovered text", "ok"))
