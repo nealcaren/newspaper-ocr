@@ -43,7 +43,6 @@ class Pipeline:
         chunk_tall_regions: bool = False,
         chunk_height: int = chunking.CHUNK_HEIGHT,
         chunk_overlap: int = chunking.CHUNK_OVERLAP,
-        band_tall_regions: int | None = None,
         residual_ocr: bool | str = "auto",
         hole_fill_detector: Detector | str | None = None,
         markup: str = "plain",
@@ -53,6 +52,7 @@ class Pipeline:
         picture_text_filter: bool | str = "auto",
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
+        band_tall_regions: int | None = None,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -134,6 +134,15 @@ class Pipeline:
         # Read regions taller than this many pixels as overlapping bands from
         # the start, not only after a loop or timeout (see _split_tall).
         # None reads every region whole.
+        if band_tall_regions is not None and (
+            isinstance(band_tall_regions, bool) or not isinstance(band_tall_regions, int)
+            or band_tall_regions <= 0
+        ):
+            raise ValueError(f"band_tall_regions must be a positive int (pixels) or None, "
+                             f"got {band_tall_regions!r}")
+        if band_tall_regions is not None and not 0 <= chunk_overlap < band_tall_regions // 2:
+            raise ValueError(f"chunk_overlap ({chunk_overlap}) must be at least 0 and under half of "
+                             f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
 
         # Layout post-processing
@@ -558,7 +567,7 @@ class Pipeline:
                 reads.append(r)
                 continue
             width = img.size[0]
-            spans = chunking.chunk_spans(img.size[1], self.band_height, self.chunk_overlap)
+            spans = self._even_spans(img.size[1])
             groups.append((len(reads), len(spans)))
             for y0, y1 in spans:
                 reads.append(Region(
@@ -566,6 +575,18 @@ class Pipeline:
                     image=img.crop((0, y0, width, y1)), label=r.label,
                     confidence=r.confidence))
         return reads, groups
+
+    def _even_spans(self, height: int) -> list[tuple[int, int]]:
+        """Bands of equal height, at most ``band_height`` tall and overlapping
+        by ``chunk_overlap``: the fewest that cover *height*, so the last band
+        isn't a sliver (1001 px in 1000-px bands is two ~530-px bands, not a
+        1000-px and a 51-px one)."""
+        import math
+        ov = self.chunk_overlap
+        n = max(1, math.ceil((height - ov) / (self.band_height - ov)))
+        size = math.ceil((height + (n - 1) * ov) / n)
+        step = size - ov
+        return [(k * step, height if k == n - 1 else k * step + size) for k in range(n)]
 
     @staticmethod
     def _join_bands(originals: list[Region], reads: list[Region],
@@ -586,9 +607,11 @@ class Pipeline:
                 region.status = bad[0] if bad else "ok"
             else:
                 region.status = "chunked_partial" if bad else "ok"
-            raw = [b.text_primary for b in bands if b.text_primary]
-            if raw:
-                region.text_primary = "\n".join(raw)
+            if any(b.text_primary for b in bands):
+                # the whole region's raw read: each band's untruncated read where it
+                # has one, its kept text otherwise, stitched like the text
+                region.text_primary = chunking.merge_chunk_texts(
+                    [b.text_primary or b.text for b in bands if b.text_primary or b.text])
             out.append(region)
         return out
 

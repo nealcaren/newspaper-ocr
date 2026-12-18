@@ -443,3 +443,71 @@ def test_ink_scale_leaves_a_well_boxed_page_alone():
     res = ResidualOcr(FakeRecognizer(), min_gain_ink=1.0)
     res.recover(layout)
     assert not any(a[0] == "ink_scale" for a in res.actions)
+
+
+def _display(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
+    """Large display type: rows of 26 x 38 px glyphs (too tall for the ink scale's glyph gate)."""
+    x0, y0, x1, y1 = box
+    for i, y in enumerate(range(y0, y1 - 38 + 1, 52)):
+        for x in range(x0 + (i * 11) % 34, x1 - 26 + 1, 34):
+            arr[y:y + 38, x:x + 26] = 0
+
+
+class CropRecorder(FakeRecognizer):
+    """FakeRecognizer that also keeps each crop, to count ink sent more than once."""
+
+    def __init__(self, text="READ"):
+        super().__init__(text=text)
+        self.crops = []
+
+    def recognize(self, region):
+        self.crops.append((region.bbox, np.asarray(region.image.convert("L"))))
+        return super().recognize(region)
+
+
+def _ink_read_twice(rec: CropRecorder) -> int:
+    """Page pixels whose ink reached the recognizer in more than one crop."""
+    seen = {}
+    for b, a in rec.crops:
+        ys, xs = np.nonzero(a < 128)
+        for y, x in zip((ys + b.y0).tolist(), (xs + b.x0).tolist()):
+            seen[y, x] = seen.get((y, x), 0) + 1
+    return sum(1 for n in seen.values() if n > 1)
+
+
+def test_two_unboxed_columns_are_each_read_once():
+    """Codex review of #66: a box-scale block spanning both ink-scale columns was
+    kept too (it overlapped neither by > 50%), so both columns were read twice."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(text="COL")
+    res = ResidualOcr(rec, min_gain_ink=1.0)
+    res.recover(_layout(arr, [_region(merged)]))
+    assert any(a[0] == "ink_scale" for a in res.actions)
+    assert len(rec.seen) == 2, rec.seen
+    assert _ink_read_twice(rec) == 0
+    assert all(b.x1 <= cols[2][0] for b in rec.seen)
+
+
+def test_display_type_only_the_box_scale_finds_is_still_read():
+    """Codex review of #66: type above display type in a wide unboxed column. The
+    ink scale reads the type; the display type below it, which only the box
+    scale's glyph sizes accept, must still be read, and nothing read twice."""
+    arr = _page(1400, 800)
+    wide = (20, 40, 300, 760)                       # unboxed: type above, display type below
+    _type(arr, (wide[0], 40, wide[2], 500))
+    _display(arr, (wide[0], 540, wide[2], 770))
+    cols = []
+    for i in range(6):                              # six boxed 160-px columns, merged into one box
+        x0 = 340 + i * 175
+        _type(arr, (x0, 40, x0 + 160, 760)); cols.append((x0, 40, x0 + 160, 760))
+    merged = (cols[0][0], 40, cols[-1][2], 760)
+    rec = CropRecorder(text="READ")
+    res = ResidualOcr(rec, min_gain_ink=1.0)
+    out = res.recover(_layout(arr, [_region(merged)]))
+    assert any(a[0] == "ink_scale" for a in res.actions), res.actions
+    ink = res._ink_mask(Image.fromarray(arr))
+    left = ink & ~res._covered_mask(ink.shape, out.regions)
+    assert left[540:770, wide[0]:wide[2]].sum() == 0, rec.seen      # the display type is covered
+    assert _ink_read_twice(rec) == 0                                 # and no ink was read twice
