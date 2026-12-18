@@ -111,8 +111,10 @@ class OpenAiCompatRecognizer(RegionRecognizer):
     field through ``extra_body``, e.g. ``extra_body={"repetition_detection":
     {"max_pattern_size": 64, "min_pattern_size": 1, "min_count": 32}}``. A
     read the server ends that way (``finish_reason == "repetition"``) is
-    treated as a loop: truncated, retried, and flagged ``repetition`` like one
-    the client detected (issue #69).
+    treated as a loop like one the client detected (issue #69): retried
+    (except at ``temperature`` 0 in ``extra_body``, where the server would stop
+    it again), cut after two units of the loop its text ends in (kept whole
+    if the tail isn't periodic), and flagged ``repetition``.
 
     Attributes
     ----------
@@ -339,9 +341,14 @@ class OpenAiCompatRecognizer(RegionRecognizer):
                 text, self.repetition_min_len, self.repetition_min_reps,
                 hit_limit=self._local.hit_limit,
             ):
-                region.text = text
-                region.status = "ok"
-                return region
+                if text.strip() or looped is None:
+                    region.text = text
+                    region.status = "ok"
+                    return region
+                # an empty read is no better than the earlier looped one
+                if attempt < self.max_retries:
+                    continue
+                break
             looped = (text, server_loop)
             # At temperature 0 the server would stop the same read again.
             if server_loop and self.extra_body.get("temperature") == 0:

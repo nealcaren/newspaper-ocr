@@ -142,3 +142,25 @@ def test_mineru_layout_is_cached(tmp_path):
 
 def test_layout_cache_ignores_other_detectors(tmp_path):
     assert bench.install_layout_cache(object(), tmp_path / "c.sqlite", "x") is None
+
+
+def test_cache_namespace_covers_server_and_recognizer_settings(monkeypatch):
+    from types import SimpleNamespace
+    a = SimpleNamespace(config="doclayout-glm-vllm", recognizer_kw=None)
+    monkeypatch.delenv("SPEC_N", raising=False)
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm"
+    monkeypatch.setenv("SPEC_N", "1")
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm"        # the default server
+    monkeypatch.setenv("SPEC_N", "3")
+    assert bench.cache_namespace(a) == "doclayout-glm-vllm|spec3"
+    a.recognizer_kw = '{"extra_body": {"repetition_detection": {"min_count": 32}}}'
+    assert bench.cache_namespace(a).startswith("doclayout-glm-vllm|spec3|{")
+
+
+def test_recognizer_kw_merges_over_defaults():
+    from types import SimpleNamespace
+    a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4,
+                        recognizer_kw='{"max_tokens": 1024, "extra_body": {"repetition_detection": {"min_count": 32}}}')
+    rec = bench.build_pipeline("doclayout-glm-vllm", a).recognizer
+    assert rec.max_tokens == 1024
+    assert rec.extra_body == {"temperature": 0, "repetition_detection": {"min_count": 32}}

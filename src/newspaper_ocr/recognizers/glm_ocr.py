@@ -169,7 +169,10 @@ class GlmOcrRecognizer(RegionRecognizer):
         self._flags.hit_limit = choice.get("finish_reason") == "length"
         # a vLLM server with repetition_detection ended the read on a loop
         self._flags.server_loop = choice.get("finish_reason") == "repetition"
-        return (choice["message"].get("content") or "").strip()
+        content = choice["message"].get("content")
+        if content is None:
+            raise ValueError("GLM-OCR server returned no content")  # retried, as before
+        return content.strip()
 
     def _load_model(self):
         """Lazy-load the transformers model."""
@@ -320,9 +323,14 @@ class GlmOcrRecognizer(RegionRecognizer):
                 text, self.repetition_min_len, self.repetition_min_reps,
                 hit_limit=getattr(self._flags, "hit_limit", False),
             ):
-                region.text = text
-                region.status = "ok"
-                return region
+                if text.strip() or looped is None:
+                    region.text = text
+                    region.status = "ok"
+                    return region
+                # an empty read is no better than the earlier looped one
+                if attempt < self.max_retries:
+                    continue
+                break
             looped = (text, server_loop)
             if attempt < self.max_retries:
                 continue
