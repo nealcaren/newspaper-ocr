@@ -82,9 +82,12 @@ def _strip_html(text: str) -> str:
 
 
 # Superscript digit pairs MinerU writes for printed fractions, e.g. "4\(^{12}\)".
-_FRACTIONS = {"12": "½", "14": "¼", "34": "¾", "13": "⅓", "23": "⅔", "18": "⅛",
-              "38": "⅜", "58": "⅝", "78": "⅞", "15": "⅕", "25": "⅖", "35": "⅗", "45": "⅘",
-              "16": "⅙", "56": "⅚"}
+_FRACTIONS = {"12": "½", "14": "¼", "34": "¾", "13": "⅓", "23": "⅔", "18": "⅛"}
+# Where the fraction is explicit (\frac, ^{a/b}, <sup>a/b</sup>), more glyphs are
+# safe; an inferred superscript pair ("4^{12}") keeps to the six above, since
+# "x^{15}" is a power far more often than ⅕.
+_EXPLICIT_FRACTIONS = {**_FRACTIONS, "38": "⅜", "58": "⅝", "78": "⅞", "15": "⅕", "25": "⅖",
+                       "35": "⅗", "45": "⅘", "16": "⅙", "56": "⅚"}
 _SYMBOLS = {
     r"\therefore": "∴", r"\circ": "°", r"\times": "×", r"\cdot": "·",
     r"\prime": "′", r"\pm": "±", r"\div": "÷", r"\lbrack": "[", r"\rbrack": "]",
@@ -93,19 +96,18 @@ _SYMBOLS = {
 _MATH_SPAN = re.compile(r"\\\((.*?)\\\)|\\\[(.*?)\\\]", re.DOTALL)
 _FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{([^{}]*)\}")
-_SUPER_PAIR = re.compile(r"\^\s*\{?\s*(\d)\s*(\d)\s*\}?")
+_SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
 # "N^{1/2}", "\frac12": fraction forms GLM-OCR writes inline.
 _SUPER_SLASH = re.compile(r"\^\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
 _FRAC_BARE = re.compile(r"\\[dt]?frac\s*(\d)(\d)(?!\d)")
 # GLM-OCR wraps math in $...$; printed dollar signs are far commoner, so only a
-# span with a LaTeX command or a ^{ / _{ group in it is math.
-_DOLLAR_SPAN = re.compile(r"\$([^$\n]{1,80}?)\$")
+# span with a LaTeX command or a ^{ / _{ group in it (and no plain words) is math.
 _SUP_FRAC = re.compile(r"<sup>\s*(\d)\s*/\s*(\d+)\s*</sup>", re.I)
 _LATEXY = re.compile(r"\\[a-zA-Z]|[\^_]\s*\{")
 
 
 def _fraction(a: str, b: str) -> str:
-    return _FRACTIONS.get(a.strip() + b.strip(), f"{a.strip()}/{b.strip()}")
+    return _EXPLICIT_FRACTIONS.get(a.strip() + b.strip(), f"{a.strip()}/{b.strip()}")
 
 
 def _bare_fractions(text: str) -> str:
@@ -116,6 +118,9 @@ def _bare_fractions(text: str) -> str:
 
 
 def _flatten_math(body: str) -> str:
+    # Explicit fractions first: the generic "\\word" cleanup below would strip
+    # "\\frac" from "\\frac12" and leave "12".
+    body = _FRAC_BARE.sub(lambda m: _fraction(m[1], m[2]), body)
     body = _SUPER_SLASH.sub(lambda m: _fraction(m[1], m[2]), body)
     for cmd, sym in _SYMBOLS.items():
         body = body.replace(cmd, sym)
@@ -132,7 +137,7 @@ def _flatten_math(body: str) -> str:
                                  f"{m[1].strip()}/{m[2].strip()}"),
         body,
     )
-    body = _SUPER_PAIR.sub(lambda m: _FRACTIONS.get(m[1] + m[2], m[0]), body)
+    body = _SUPER_PAIR.sub(lambda m: _FRACTIONS.get((m[1] or m[3]) + (m[2] or m[4]), m[0]), body)
     body = re.sub(r"\^\s*(?=[°′])", "", body)  # "32^{\circ}" -> "32°"
     body = re.sub(r"\\[a-zA-Z]+\s*", "", body)  # anything else unknown
     body = body.replace("{", "").replace("}", "")
@@ -149,35 +154,77 @@ def _strip_latex(text: str) -> str:
     return re.sub(r"\\\(\s*", "$", text)
 
 
+_PLAIN_WORD = re.compile(r"(?<![\\A-Za-z])[A-Za-z]{2,}")
+
+
+def _is_math(body: str) -> bool:
+    """A $...$ span is math only with LaTeX in it and no plain words outside
+    commands: "$1\\frac{1}{2} to $" is a price, a fraction and a price."""
+    if not _LATEXY.search(body) or body != body.strip():
+        return False
+    bare = re.sub(r"\\[a-zA-Z]+|\{[^{}]*\}", " ", body)
+    return not _PLAIN_WORD.search(bare)
+
+
 def _strip_dollar_latex(text: str) -> str:
-    """GLM-OCR's $...$ math (only spans that hold LaTeX), then bare fractions."""
-    text = _DOLLAR_SPAN.sub(lambda m: _flatten_math(m[1]) if _LATEXY.search(m[1]) else m[0], text)
-    return _bare_fractions(text)
+    """GLM-OCR's $...$ math, then bare fractions. A $ that doesn't open a math
+    span stays a dollar sign and doesn't use up the next $ either."""
+    out, i = [], 0
+    while True:
+        j = text.find("$", i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        k = text.find("$", j + 1)
+        nl = text.find("\n", j + 1)
+        if k < 0 or (0 <= nl < k) or k - j > 81 or not _is_math(text[j + 1:k]):
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        out.append(text[i:j] + _flatten_math(text[j + 1:k]))
+        i = k + 1
+    return _bare_fractions("".join(out))
 
 
 _MD_ROW = re.compile(r"^\s*\|.*\|\s*$")
-_MD_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_MD_RULE_CELL = re.compile(r"^\s*:?-{3,}:?\s*$")
+
+
+def _md_cells(line: str) -> list[str]:
+    """Cells of a |-row: exactly one outer pipe stripped per side, so an empty
+    first or last cell keeps its place."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") else s
+    return [c.strip() for c in s.split("|")]
+
+
+def _is_md_rule(line: str, header: str | None) -> bool:
+    """A |---|---| rule (pipes required) with as many cells as the row above it."""
+    if "|" not in line or header is None or not _MD_ROW.match(header):
+        return False
+    cells = _md_cells(line)
+    return all(_MD_RULE_CELL.match(c) for c in cells) and len(cells) == len(_md_cells(header))
 
 
 def _strip_md_tables(text: str) -> str:
     """Markdown pipe tables (timetables, returns, price lists) to one line per
-    row with tab-separated cells, as HTML tables are. Only a run of |-rows with
-    a |---| rule in it counts as a table; a stray "|" in text is left alone."""
+    row with tab-separated cells, as HTML tables are. A table is a |-row, a
+    |---| rule with the same number of cells, and the |-rows after it; a bare
+    "-----" divider or a stray "|" in text is left alone."""
     lines = text.split("\n")
     out, i = [], 0
     while i < len(lines):
-        j = i
-        while j < len(lines) and (_MD_ROW.match(lines[j]) or _MD_RULE.match(lines[j])) and lines[j].strip():
-            j += 1
-        block = lines[i:j]
-        if j > i and any(_MD_RULE.match(ln) for ln in block):
-            for ln in block:
-                if _MD_RULE.match(ln):
-                    continue
-                cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-                row = "\t".join(cells).rstrip("\t ")
-                if row.strip():
-                    out.append(row)
+        if i + 1 < len(lines) and _MD_ROW.match(lines[i]) and _is_md_rule(lines[i + 1], lines[i]):
+            rows = [lines[i]]
+            j = i + 2
+            while j < len(lines) and _MD_ROW.match(lines[j]):
+                rows.append(lines[j])
+                j += 1
+            for ln in rows:
+                cells = _md_cells(ln)
+                if any(cells):
+                    out.append("\t".join(cells).rstrip("\t "))
             i = j
         else:
             out.append(lines[i])
@@ -199,8 +246,9 @@ def to_plain(text: str) -> str:
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
-    if "\\" in text or "^{" in text:
+    if "\\" in text or "^{" in text or "_{" in text:
         text = _strip_dollar_latex(text)
     if "|" in text:
         text = _strip_md_tables(text)
-    return _strip_markdown(text).strip()
+    # Not tabs: a table's empty first cell keeps its column.
+    return _strip_markdown(text).strip(" \n\r")

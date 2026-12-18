@@ -85,3 +85,36 @@ class TestGlmOcrMarkup:
     def test_prices_are_not_math(self):
         t = "Wheat $1.25 to $1.30; corn $9.99 and $10."
         assert to_plain(t) == t
+
+
+class TestGlmMarkupDoesNoHarm:
+    """Codex review of #70: numbers, prices, MinerU superscripts and pipes that
+    aren't tables must come through unchanged (or correctly converted)."""
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$10\\frac12$ o'clock", "10½ o'clock"),                 # fraction before command stripping
+        ("$1\\frac{1}{2} to $2", "$1½ to $2"),                   # prices around a fraction
+        ("$1 \\cash {only}   to $2", "$1 \\cash {only}   to $2"),  # not math: left alone
+        ("$x_{2}$", "x_2"),
+        ("Pay $3 or $4 at the door.", "Pay $3 or $4 at the door."),
+    ])
+    def test_wrapped_fractions_and_prices(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("\\(x^{15} y^{16}\\)", "x^15 y^16"),                    # powers, as on main
+        ("\\(10^{150}\\)", "10^150"),
+        ("\\(4^{12}\\)", "4½"),                                   # MinerU's printed fraction, as on main
+    ])
+    def test_mineru_superscripts_as_on_main(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("A | B\n-----\nC", "A | B\n-----\nC"),                  # a bare divider isn't a table rule
+        ("| NEWS |\n-----", "| NEWS |\n-----"),
+        ("|A|B|\n|---|---|\n||7|", "A\tB\n\t7"),                  # an empty cell keeps its column
+        ("| | Bid. | Asked |\n| :--- | :--- | :--- |\n| N.C. 6's | — | 137½ |", "\tBid.\tAsked\nN.C. 6's\t—\t137½"),
+        ("|A|B|\n|---|---|---|\n|1|2|", "|A|B|\n|---|---|---|\n|1|2|"),  # rule doesn't fit the header
+    ])
+    def test_tables_only_when_they_are_tables(self, raw, plain):
+        assert to_plain(raw) == plain

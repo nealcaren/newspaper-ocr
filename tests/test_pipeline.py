@@ -631,18 +631,66 @@ def test_a_vlm_refusal_is_blanked_and_reread():
             return region
 
     pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
-                    residual_ocr=False, layout_processing=False)
+                    residual_ocr=False, layout_processing=False, chatter_filter=True)
     top, bottom = pipe.analyze(_page_img()).regions
     assert top.text == "The council met on Tuesday evening."
     assert bottom.text == "CITY NEWS" and bottom.text_primary == "This image contains no text."
 
 
-def test_the_chatter_filter_can_be_turned_off():
+def test_the_chatter_filter_is_off_by_default():
     class Refuses(RegionRecognizer):
         def recognize(self, region):
             region.text = "This image contains no text." if region.bbox.y0 else "The council met."
             return region
 
     pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
-                    residual_ocr=False, layout_processing=False, chatter_filter=False)
+                    residual_ocr=False, layout_processing=False, cjk_filter=False)
     assert pipe.analyze(_page_img()).regions[1].text == "This image contains no text."
+
+
+def test_a_refusal_repeated_by_the_reread_is_not_accepted():
+    """Codex review of #70: the bigger-crop re-read gave the same refusal and it
+    was taken as an ok read."""
+    class AlwaysRefuses(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "This image contains no text." if region.bbox.y0 else "The council met."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=AlwaysRefuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, chatter_filter=True, cjk_filter=False)
+    r = pipe.analyze(_page_img()).regions[1]
+    assert r.text == "" and r.status == "hallucination"
+
+
+def test_a_short_cjk_region_accepts_the_recovered_word():
+    """Codex review of #70: "甜菜 market" re-read as "steady market" scored 0.63
+    against the stripped text and was refused."""
+    rec = StrayCjk()
+    rec.recognize = lambda region, _r=rec: _short(region, _r)
+    r = _stray_pipeline(rec).analyze(_page_img()).regions[0]
+    assert r.text == "steady market"
+
+
+def _short(region, rec):
+    rec.sizes.append(region.image.size)
+    if region.bbox.y0:
+        region.text = "The council met on Tuesday evening."
+    elif len(rec.sizes) > 2:
+        region.text = "steady market"
+    else:
+        region.text = "甜菜 market"
+    region.status = "ok"
+    return region
+
+
+def test_a_stray_cjk_reread_keeps_the_earlier_raw_read():
+    """text_primary from before (a loop's raw read) isn't overwritten by the CJK filter."""
+    from newspaper_ocr.script_filter import drop_cjk_hallucinations
+    page = _page_img()
+    w, h = page.size
+    regions = [Region(bbox=BBox(0, 0, w, h // 2), image=page, label="text"),
+               Region(bbox=BBox(0, h // 2, w, h), image=page, label="text")]
+    regions[0].text, regions[0].text_primary = "Steam船 are on the way.", "Steam船 are on the way. loop loop loop"
+    regions[1].text = "The council met on Tuesday evening."
+    out = drop_cjk_hallucinations(PageLayout(image=page, regions=regions, width=w, height=h))
+    assert out.regions[0].text_primary == "Steam船 are on the way. loop loop loop"

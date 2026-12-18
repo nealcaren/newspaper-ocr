@@ -60,7 +60,7 @@ def drop_cjk_hallucinations(layout: PageLayout,
         c, l = _counts(r.text or "")
         if c == 0:
             continue
-        r.text_primary = r.text
+        r.text_primary = r.text_primary or r.text      # keep an earlier raw read (a loop's, a fallback's)
         if is_mostly_cjk(r.text, region_cjk_max):
             r.text, r.status = "", "hallucination"
         else:
