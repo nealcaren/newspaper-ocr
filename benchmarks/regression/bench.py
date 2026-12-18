@@ -69,6 +69,8 @@ def build_pipeline(config: str, args):
     from newspaper_ocr import Pipeline
     # --pipeline-kw: extra Pipeline options to measure (e.g. an opt-in check).
     Pipeline = functools.partial(Pipeline, **json.loads(args.pipeline_kw or "{}"))
+    if getattr(args, "recognizer_kw", None) and config != "doclayout-glm-vllm":
+        raise SystemExit("--recognizer-kw / RECOGNIZER_KW only applies to doclayout-glm-vllm")
 
     if config == "doclayout-tess":
         return Pipeline(detector="doclayout_yolo", recognizer="tesseract", output="text")
@@ -563,7 +565,7 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
-    r.add_argument("--recognizer-kw", help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm as '
+    r.add_argument("--recognizer-kw", default=os.environ.get("RECOGNIZER_KW"), help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm as '
                    'JSON, e.g. \'{"max_retries": 0}\'; "extra_body" merges into the request fields')
     r.add_argument("--pipeline-kw", help='extra Pipeline options as JSON, e.g. \'{"short_read_check": true}\'')
     s = sub.add_parser("score", help="compare runs (first = baseline)")

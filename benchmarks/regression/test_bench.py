@@ -185,6 +185,14 @@ def test_recognizer_kw_refuses_credentials_and_endpoints():
             bench.build_pipeline("doclayout-glm-vllm", a)
 
 
+def test_recognizer_kw_only_for_the_vllm_config():
+    import pytest
+    from types import SimpleNamespace
+    a = SimpleNamespace(pipeline_kw=None, recognizer_kw='{"max_tokens": 9}')
+    with pytest.raises(SystemExit):
+        bench.build_pipeline("doclayout-tess", a)
+
+
 def test_recognizer_kw_merges_over_defaults():
     from types import SimpleNamespace
     a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4,

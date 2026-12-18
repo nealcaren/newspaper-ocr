@@ -38,8 +38,9 @@ For `doclayout-glm-vllm`, `SPEC_N` sets the server's MTP speculative tokens
 (default 1), and `RECOGNIZER_KW` passes extra `OpenAiCompatRecognizer` options as
 JSON (`"extra_body"` merges into the request, e.g. vLLM's
 `repetition_detection`; credentials and endpoints are refused). Both are part of
-the read-cache key. JSON has commas, so set it in the environment, not in
-`--export`:
+the read-cache key. `bench.py` reads `RECOGNIZER_KW` from the environment (the
+same as `--recognizer-kw`). JSON has commas, so set it in the environment, not
+in `--export`:
 
 ```bash
 RECOGNIZER_KW='{"extra_body": {"repetition_detection": {"max_pattern_size": 64, "min_pattern_size": 1, "min_count": 32}}}' \
