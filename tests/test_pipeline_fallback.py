@@ -169,6 +169,41 @@ class TestChunkBatch:
         assert len(rec.calls) == 2 and rec.calls[0] == 2
         assert layout.regions[0].status == "ok"
 
+    def test_short_batch_result_raises_instead_of_shifting_text(self):
+        class _Short(_Batching):
+            def recognize_regions(self, page_image, regions):
+                return super().recognize_regions(page_image, regions)[:-1]
+
+        pipe = _pipe(_Short(tall_px=500), chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        with pytest.raises(RuntimeError, match="4 reads for 5 bands"):
+            pipe._chunk_regions([_region(1200), _region(800)])
+
+    def test_bands_sent_in_bounded_batches(self, monkeypatch):
+        rec = _Batching(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        monkeypatch.setattr(Pipeline, "CHUNK_BATCH", 2)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [2, 2, 1]
+        assert [r.status for r in out] == ["ok", "ok"]
+
+    def test_bands_of_each_region_keep_their_own_text(self):
+        # distinct text per band, a failed middle band in the first region
+        class _ByHeight(_Batching):
+            def recognize(self, region):
+                self.seen_heights.append(region.image.size[1])
+                y = region.bbox.y0
+                region.text, region.status = (("", "error") if (region.bbox.y1 - region.bbox.y0 == 500 and y == 450)
+                                              else (f"y{y}", "ok"))
+                return region
+
+        rec = _ByHeight()
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        a, b = _region(1200), _region(800)
+        b.bbox = BBox(0, 5000, 300, 5800)
+        out = pipe._chunk_regions([a, b])
+        assert out[0].status == "chunked_partial" and "y0" in out[0].text and "y900" in out[0].text
+        assert out[1].status == "ok" and "y5000" in out[1].text and "y0" not in out[1].text
+
     def test_without_recognize_regions_bands_read_one_by_one(self):
         rec = _HeightSensitive(tall_px=500)
         pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
