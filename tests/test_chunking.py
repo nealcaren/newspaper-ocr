@@ -115,3 +115,45 @@ class TestSeamsAreLineLevel:
         out = chunking.merge_chunk_texts([prev, "John Smyth & Co., grocers\nmore"],
                                          overlap_px=20, heights=[450, 450])
         assert "Smith" in out and "Smyth" in out
+
+
+class TestSeamsInParagraphs:
+    """VLMs return a paragraph as one line: the overlap sits mid-line (round 3's
+    line-level merge duplicated it on NewsBench), and digits anywhere in the
+    aligned text must agree (Codex round 4)."""
+
+    def test_a_hyphen_split_overlap_mid_paragraph_is_kept_once(self):
+        prev = ("Politicians may talk to you about the cause of the war. But first put down the "
+                "insurgents—first whip them, and then talk about the")
+        nxt = ("gents-first whip them, and then talk about the cause, if you have nothing else "
+               "to engage your attention.")
+        out = chunking.merge_chunk_texts([prev, nxt], overlap_px=60, heights=[1000, 1000])
+        assert out.count("whip them") == 1 and out.endswith("attention.") and "Politicians" in out
+
+    def test_a_misread_in_a_mid_paragraph_overlap_is_kept_once(self):
+        prev = "x " * 200 + "He has been the friend and correspondent of General Neal Dow, and has given a wide circulation in Great Britain to"
+        nxt = "the friend and correspondent of General Near Dow, and has given a wide circulation in Great Britain to the letters sent"
+        out = chunking.merge_chunk_texts([prev, nxt], overlap_px=60, heights=[1000, 1000])
+        assert out.count("wide circulation") == 1 and out.endswith("letters sent")
+
+    def test_an_exact_long_overlap_mid_paragraph_is_kept_once(self):
+        shared = "and the committee resolved that the bridge be built at once, the cost to be met by a county levy of"
+        prev = "y " * 300 + "At the meeting on Tuesday " + shared
+        nxt = shared + " two mills on the dollar."
+        out = chunking.merge_chunk_texts([prev, nxt], overlap_px=60, heights=[1000, 1000])
+        assert out.count("county levy") == 1 and out.endswith("dollar.")
+
+    def test_long_lines_that_differ_only_in_a_late_number_are_both_kept(self):
+        common = "The following described property will be sold at public auction to the highest bidder for cash " * 2
+        a, b = common + "Lot 12", common + "Lot 13"
+        out = chunking.merge_chunk_texts(["Notices\n" + a, b + "\nMore notices"], overlap_px=60, heights=[500, 500])
+        assert "Lot 12" in out and "Lot 13" in out
+
+    def test_a_short_entry_isnt_swallowed_by_a_longer_one(self):
+        out = chunking.merge_chunk_texts(["Entry for 12", "Entry for 123 Main Street"], overlap_px=60, heights=[500, 500])
+        assert "Entry for 12\n" in out and "123 Main Street" in out
+
+    def test_chunks_that_dont_overlap_are_joined_as_is(self):
+        out = chunking.merge_chunk_texts(["John Smith & Co., grocers", "John Smyth & Co., grocers"],
+                                         spans=[(0, 500), (900, 1400)])
+        assert "Smith" in out and "Smyth" in out
