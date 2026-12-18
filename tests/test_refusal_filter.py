@@ -64,7 +64,7 @@ def test_every_listed_sentence_is_cut_on_its_own():
     "I am sorry, I cannot provide the text content of the image.",
     "The text is cut off and cannot be accurately transcribed.",
     "The text in the image is too blurry to be accurately transcribed. It appears to be a blank or partially obscured page.",
-    "1. The image contains a blank space where text should be placed.",
+    "Please provide a clearer image.\n1.",
     "It appears to be a grayscale background with no discernible features.",
 ])
 def test_glm_refusals_are_cut_whole(text):
@@ -133,3 +133,38 @@ def test_cuts_are_counted_and_logged(caplog):
 
 def test_normalize():
     assert normalize("  The Image—provided: is  TOO blurry! ") == "the image provided is too blurry"
+
+
+# --- Codex round 3 of #70 ------------------------------------------------------
+
+R = "Please provide a clearer image."
+
+
+def test_short_real_text_is_not_blanked():
+    layout = drop_refusals(_layout("The text in the image is: $25"))
+    assert layout.regions[0].text == "$25" and layout.regions[0].status == "ok"
+
+
+@pytest.mark.parametrize("text,kept", [
+    (f"{R} 1.\nFlour", "1.\nFlour"),               # a real list marker stays
+    (f"{R} -\nFlour", "-\nFlour"),
+    (f"{R} 1.\tFlour\t$5", "1.\tFlour\t$5"),        # and so does the tab after it
+    (f"{R}\n1.", ""),                               # a marker alone is what's left of the item
+])
+def test_markers_and_spacing(text, kept):
+    assert strip_refusals(text)[0] == kept
+
+
+@pytest.mark.parametrize("text", [
+    # GLM-OCR writes these, but a caption or editorial could print them: not listed
+    "The image shows a building surrounded by trees. It burned in 1890.",
+    "The background is indistinct and blurry.",
+    "What is the purpose of the image?",
+    "The sky is not visible in the image.",
+    "The image contains a blank space where text should be placed.",
+    # a listed "... text." sentence doesn't match one ending in ":"
+    "The image contains a single line of text: John Smith, grocer",
+    "The image does not contain any text: see page 4.",
+])
+def test_caption_like_sentences_are_kept(text):
+    assert strip_refusals(text) == (text, 0)

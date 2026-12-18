@@ -14,9 +14,9 @@ recognize the prisoner"), and every pattern tried cut some of it.  The model
 sentences, on the other hand, recur word for word, so
 :data:`~newspaper_ocr.refusal_sentences.REFUSALS` lists the ones seen in real
 output, and a sentence is cut only if it is one of them (compared ignoring case,
-spacing and punctuation).  A region left with no real text is blanked and its
-status set to ``hallucination``; the original read is kept in
-``Region.text_primary``.
+spacing and punctuation, except that a ":" ending matches only a ":").  A region
+left with nothing but punctuation is blanked and its status set to
+``hallucination``; the original read is kept in ``Region.text_primary``.
 """
 from __future__ import annotations
 
@@ -28,15 +28,12 @@ from newspaper_ocr.refusal_sentences import REFUSALS
 
 logger = logging.getLogger(__name__)
 
-#: Blank the region when fewer than this many letters/digits survive.
-MIN_KEPT = 4
-
-_BREAK = re.compile(r"(?<=[.!?:])\s+")
+_BREAK = re.compile(r"(?<=[.!?:])(\s+)")
 # Not a sentence end: a title, an abbreviation or an initial ("Mr. Smith at No. 4").
 _ABBREV = re.compile(
     r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
-# A list marker left alone on its line once its item was cut ("1.", "-"): not a year.
+# A list marker that is all a region has left once its item was cut ("1.", "-").
 _MARKER = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*$")
 
 
@@ -45,43 +42,59 @@ def normalize(sentence: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", sentence.lower()).split())
 
 
-_KNOWN = frozenset(normalize(s) for s in REFUSALS)
+def _key(sentence: str) -> tuple[str, bool]:
+    # A listed sentence ending in ":" (a preamble: "The text in the image is:")
+    # matches only one ending in ":", and the rest only sentences that don't:
+    # "The image contains a single line of text: John Smith, grocer" isn't a
+    # listed "... text." sentence.
+    return normalize(sentence), sentence.rstrip().endswith(":")
 
 
-def _sentences(line: str) -> list[str]:
-    out: list[str] = []
-    for piece in _BREAK.split(line):
-        if out and _ABBREV.search(out[-1]):
-            out[-1] += " " + piece
+_KNOWN = frozenset(_key(s) for s in REFUSALS)
+
+
+def _sentences(line: str) -> list[tuple[str, str]]:
+    """(sentence, the whitespace after it) for each sentence of *line*."""
+    parts = _BREAK.split(line)                    # sentence, gap, sentence, gap, ...
+    out: list[list[str]] = []
+    for k in range(0, len(parts), 2):
+        piece, gap = parts[k], parts[k + 1] if k + 1 < len(parts) else ""
+        if out and _ABBREV.search(out[-1][0]):
+            out[-1][0] += out[-1][1] + piece
+            out[-1][1] = gap
         else:
-            out.append(piece)
-    return out
+            out.append([piece, gap])
+    return [(p, g) for p, g in out]
 
 
 def is_refusal(sentence: str) -> bool:
-    return normalize(sentence) in _KNOWN
+    return _key(sentence) in _KNOWN
 
 
 def strip_refusals(text: str) -> tuple[str, int]:
-    """Return ``text`` without the listed sentences, and how many were cut."""
+    """Return ``text`` without the listed sentences, and how many were cut.
+
+    Everything else stays as read, including the whitespace between the
+    sentences that remain (a table's tabs)."""
     if not text:
         return text, 0
     out, cut = [], 0
     for line in text.split("\n"):
         parts = _sentences(line)
-        kept = [p for p in parts if not is_refusal(p)]
+        kept = [(p, g) for p, g in parts if not is_refusal(p)]
         if len(kept) != len(parts):
             cut += len(parts) - len(kept)
-            line = " ".join(kept).strip()
-            if not line or _MARKER.match(line):
+            line = "".join(p + g for p, g in kept).rstrip(" ")
+            if not line.strip():
                 continue
         out.append(line)
     if not cut:
         return text, 0
-    return "\n".join(out).strip(" \n\r"), cut       # not tabs: a table's empty first cell
+    rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
+    return ("" if _MARKER.match(rest) else rest), cut
 
 
-def drop_refusals(layout: PageLayout, min_kept: int = MIN_KEPT) -> PageLayout:
+def drop_refusals(layout: PageLayout) -> PageLayout:
     """Cut listed sentences; blank regions that held nothing else. Logs how many
     were cut, and keeps each changed region's read in ``text_primary``, so a
     batch's removals can be counted and checked."""
@@ -93,7 +106,7 @@ def drop_refusals(layout: PageLayout, min_kept: int = MIN_KEPT) -> PageLayout:
         sentences += cut
         regions += 1
         r.text_primary = r.text_primary or r.text
-        if sum(c.isalnum() for c in text) < min_kept:
+        if not any(c.isalnum() for c in text):    # nothing real left ("$25" is real)
             r.text, r.status = "", "hallucination"
             blanked += 1
         else:

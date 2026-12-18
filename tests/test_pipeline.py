@@ -742,3 +742,18 @@ class TestStrayCjkSplice:
 
     def test_a_refusal_as_the_reread_recovers_nothing(self):
         assert self._run("Steam船 are on the way.", "This image contains no text.") == "Steam are on the way."
+
+
+@pytest.mark.parametrize("first,reread,expected", [
+    # Codex round 3 of #70: the recovery sits between the first read's own context
+    ("The head船 appeared", "The headland appeared", "The headland appeared"),
+    ("The 船market rose", "The stock market rose", "The stock market rose"),
+    ("Steam船 1,000", "Steam room 1,000", "Steam room 1,000"),
+    ("The 船-水 fell", "The A-B fell", "The A-B fell"),
+    ("Steam\t\tboats 船 here", "Steam\t\tboats dock here", "Steam\t\tboats dock here"),   # tabs untouched
+    ("a 船 b", "a ship ship b", None),                                 # a repeated word
+    ("The 船 rose", "The a b c d e f g h rose", None),                  # more than 3 words
+    ("The the 船 the", "The the dock the", None),                       # an anchor that isn't unique
+])
+def test_splice_by_context(first, reread, expected):
+    assert Pipeline._splice_recovered(first, reread) == expected

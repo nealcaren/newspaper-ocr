@@ -511,49 +511,66 @@ class Pipeline:
         from newspaper_ocr.refusal_filter import strip_refusals
         return strip_refusals(text)
 
-    #: A recovered word: Latin letters, at most 30 chars.
-    _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’.\- ]{0,29}")
+    #: A recovered word: Latin letters, spaces, ' and -; at most 30 chars, 3 words.
+    _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’ \-]*")
+    #: Characters of first-read text either side of a CJK run that anchor it in the re-read.
+    SPLICE_ANCHOR = 8
 
     @classmethod
     def _splice_recovered(cls, cjk_read: str, new: str) -> str | None:
-        """*cjk_read* with each CJK run replaced by the word *new* has there.
+        """*cjk_read* with each CJK run replaced by what *new* has in its place.
 
-        Only the recovered word is taken from the re-read: everything else stays
-        as first read, so a re-read that also changes a name or an amount
-        elsewhere ("John Smyth paid $925") can't rewrite it. The re-read must
-        line up with the first read (at most 10% of it, at least 2 chars,
-        differing outside the CJK spots) and put Latin text where the CJK was;
-        a CJK run with nothing there is dropped. None if nothing was recovered.
+        A run is anchored by the first read's text just before and after it
+        (``SPLICE_ANCHOR`` chars, not past a neighbouring run). Each anchor must
+        occur in the re-read exactly once, in order; what lies between them is
+        the recovered text, with its own spacing ("The head船 appeared" +
+        "The headland appeared" -> "land"). It must be Latin letters (spaces,
+        ' and - allowed), at most 30 chars and 3 words, with no word repeated.
+        Nothing outside the runs changes, so a re-read that differs elsewhere
+        (a name, an amount) can't rewrite it. A run with no recovery is dropped;
+        None if no run was recovered.
         """
-        import difflib
         from newspaper_ocr.script_filter import _CJK
         runs = list(re.finditer(f"(?:{_CJK.pattern})+", cjk_read))
-        a, holes, last = "", [], 0
-        for m in runs:
-            a += cjk_read[last:m.start()]
-            holes.append(len(a))
-            last = m.end()
-        a += cjk_read[last:]
+        k = cls.SPLICE_ANCHOR
         words: dict[int, str] = {}
-        edits = 0
-        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, new, autojunk=False).get_opcodes():
-            if op == "equal":
+        for n, m in enumerate(runs):
+            lo = runs[n - 1].end() if n else 0
+            hi = runs[n + 1].start() if n + 1 < len(runs) else len(cjk_read)
+            before = cjk_read[max(lo, m.start() - k):m.start()]
+            after = cjk_read[m.end():min(hi, m.end() + k)]
+            if not before.strip() and not after.strip():
                 continue
-            h = next((k for k, pos in enumerate(holes) if op == "insert" and abs(i1 - pos) <= 1), None)
-            word = new[j1:j2]
-            if h is not None and h not in words and cls._RECOVERED.fullmatch(word.strip() or "-"):
-                words[h] = word
+            if before:
+                if new.count(before) != 1:
+                    continue
+                i = new.index(before) + len(before)
+            elif m.start() == 0:
+                i = 0
+            else:
                 continue
-            edits += max(i2 - i1, j2 - j1)
-        if not words or edits > max(2, 0.1 * len(a)):
+            if after:
+                if new.count(after) != 1 or new.index(after) < i:
+                    continue
+                j = new.index(after)
+            elif m.end() == len(cjk_read):
+                j = len(new)
+            else:
+                continue
+            got = new[i:j]
+            w = got.split()
+            if (got.strip() and cls._RECOVERED.fullmatch(got.strip()) and len(got.strip()) <= 30
+                    and len(w) <= 3 and len({x.lower() for x in w}) == len(w)):
+                words[n] = got
+        if not words:
             return None
         out, last = [], 0
-        for k, m in enumerate(runs):
+        for n, m in enumerate(runs):
             out.append(cjk_read[last:m.start()])
-            out.append(words.get(k, ""))
+            out.append(words.get(n, ""))
             last = m.end()
         out.append(cjk_read[last:])
-        return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+        return "".join(out)
 
     def _reread_stray_cjk(self, layout: PageLayout,
                           stray: list[tuple[Region, str]]) -> PageLayout:
