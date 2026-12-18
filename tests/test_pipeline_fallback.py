@@ -486,3 +486,12 @@ class TestAFailedBandLeavesAGap:
     def test_in_band_join(self):
         r = self._run(band_tall_regions=500, chunk_overlap=50)
         assert "Smith" in r.text and "Smyth" in r.text
+
+
+class TestAFailedChunkLeavesAGap(TestAFailedBandLeavesAGap):
+    """The same, in the chunk ladder's retry (needs retry crops with their own
+    page box, which this branch adds)."""
+
+    def test_in_chunk_retry(self):
+        r = self._run(chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        assert "Smith" in r.text and "Smyth" in r.text
