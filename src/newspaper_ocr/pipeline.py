@@ -53,7 +53,7 @@ class Pipeline:
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
-        refusal_filter: bool | str = True,
+        refusal_filter: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -149,13 +149,10 @@ class Pipeline:
             raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
-        # Cut refusals a VLM writes instead of a reading (refusal_filter):
-        # True (default) cuts refusals; "descriptions" also "The image shows
-        # ..." lines; False keeps all. On 6.3M GLM-OCR boxes from Chronicling
-        # America the refusal rule touched 179, all VLM text in a 120-box
-        # sample (as-reocr); zero matches on the NewsBench gold pages (#36).
-        if refusal_filter not in (False, True, "descriptions"):
-            raise ValueError(f"refusal_filter must be False, True or 'descriptions'; got {refusal_filter!r}")
+        # Cut the sentences a VLM writes about the image instead of a reading,
+        # from a list of ones seen in real output (refusal_filter).
+        if refusal_filter not in (False, True):
+            raise ValueError(f"refusal_filter must be True or False; got {refusal_filter!r}")
         self.refusal_filter = refusal_filter
 
         # Layout post-processing
@@ -508,11 +505,11 @@ class Pipeline:
     #: Upscale for re-reading a region where one word came back in CJK.
     STRAY_SCALE = 1.5
 
-    def _strip_refusals(self, text: str) -> tuple[str, bool]:
+    def _strip_refusals(self, text: str) -> tuple[str, int]:
         if not self.refusal_filter:
-            return text, False
+            return text, 0
         from newspaper_ocr.refusal_filter import strip_refusals
-        return strip_refusals(text, descriptions=self.refusal_filter == "descriptions")
+        return strip_refusals(text)
 
     #: A recovered word: Latin letters, at most 30 chars.
     _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’.\- ]{0,29}")
@@ -901,7 +898,7 @@ class Pipeline:
             # instead of a reading (refusal_filter). A region that held nothing
             # else is blanked as a hallucination and gets the bigger-crop re-read.
             from newspaper_ocr.refusal_filter import drop_refusals
-            layout = drop_refusals(layout, descriptions=self.refusal_filter == "descriptions")
+            layout = drop_refusals(layout)
 
         stray = []
         if self.cjk_filter:

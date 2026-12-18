@@ -1,4 +1,4 @@
-"""Tests for cutting VLM refusals and image descriptions."""
+"""Cutting the sentences VLMs write about the image, by exact list (refusal_sentences)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import pytest
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
-from newspaper_ocr.refusal_filter import drop_refusals, strip_refusals
+from newspaper_ocr.refusal_filter import drop_refusals, normalize, strip_refusals
+from newspaper_ocr.refusal_sentences import REFUSALS
 
 
 def _layout(*texts):
@@ -34,16 +35,7 @@ def test_refusal_sentence_is_cut_from_real_text():
 
 
 def test_transcription_preamble_is_cut():
-    text, cut = strip_refusals("The text in the image is:\nLOST, a gray mare.")
-    assert cut and text == "LOST, a gray mare."
-
-
-def test_newspaper_prose_about_images_is_kept():
-    for text in ["We are told that man was made in the image of God; that, although finite.",
-                 "though the image of his Creator has been lost by transgression",
-                 "I cannot see in your Constitution any grounds for the claim.",
-                 "I am sorry to say the text of the bill was not printed."]:
-        assert strip_refusals(text) == (text, False)
+    assert strip_refusals("The text in the image is:\nLOST, a gray mare.") == ("LOST, a gray mare.", 1)
 
 
 def test_page_without_refusals_is_unchanged():
@@ -52,20 +44,28 @@ def test_page_without_refusals_is_unchanged():
     assert all(r.text_primary == "" for r in layout.regions)
 
 
-# --- GLM-OCR on Chronicling America (as-reocr, #70) ---------------------------
+def test_matching_ignores_case_spacing_and_punctuation():
+    assert strip_refusals("THE IMAGE PROVIDED IS TOO BLURRY TO ACCURATELY RECOGNIZE ANY TEXT")[0] == ""
+    assert strip_refusals("[No text visible in the image]")[0] == ""
+    assert strip_refusals("I'm sorry, but I can't read the text in this image.")[0] == ""     # straight quotes
+
+
+def test_every_listed_sentence_is_cut_on_its_own():
+    for s in REFUSALS:
+        assert strip_refusals(s)[0] == "", s
+
+
+# --- GLM-OCR on Chronicling America (as-reocr) --------------------------------
 
 @pytest.mark.parametrize("text", [
-    "I am sorry, I cannot provide the text content of the image.",
+    "The image provided is too blurry to accurately recognize any text.\nTherefore, no text can be extracted from this image.",
     "This image contains no text.",
-    "This image contains no text content.",
     "No text is visible in the provided image.",
-    "I am unable to recognize the text in the image.",
+    "I am sorry, I cannot provide the text content of the image.",
     "The text is cut off and cannot be accurately transcribed.",
-    "This image contains no text. This image contains no text.",
     "The text in the image is too blurry to be accurately transcribed. It appears to be a blank or partially obscured page.",
-    "1. The image contains a blank space where text should be placed.\n2. The text is likely a paragraph or a section title.",
-    "This is a sample image of a document. The text is not clearly visible due to the blurry quality of the image.",
-    "This image is too blurry to read. Please provide a clearer image.",
+    "1. The image contains a blank space where text should be placed.",
+    "It appears to be a grayscale background with no discernible features.",
 ])
 def test_glm_refusals_are_cut_whole(text):
     assert strip_refusals(text)[0] == ""
@@ -74,38 +74,62 @@ def test_glm_refusals_are_cut_whole(text):
 @pytest.mark.parametrize("text,kept", [
     ("THE MOUNTAIN\nThis image contains no text.", "THE MOUNTAIN"),
     ("The image does not contain any text.\nCHARD STOCK LATHE.\nIn armory museum.", "CHARD STOCK LATHE.\nIn armory museum."),
-    ("Gowns for Sum\nThe image is too blurry to read.", "Gowns for Sum"),
+    ("This image contains no text.\nThe picture shows our new courthouse.\nMayor Jones in the background.",
+     "The picture shows our new courthouse.\nMayor Jones in the background."),
+    ("1912. This image contains no text.\nCity returns", "1912.\nCity returns"),
+    ("This image contains no text.\n\tBid\tAsked\n\t7\t9", "\tBid\tAsked\n\t7\t9"),
 ])
-def test_a_caption_beside_a_refusal_stays(text, kept):
-    assert strip_refusals(text) == (kept, True)
-
-
-def test_descriptions_only_when_asked():
-    t = ("The image shows a ship with a steering wheel, navigating through rough waters. The waves are depicted "
-         "with a rough, textured appearance.\nED STATES NAVY.")
-    assert strip_refusals(t) == (t, False)
-    assert strip_refusals(t, descriptions=True) == ("ED STATES NAVY.", True)
+def test_only_listed_sentences_go(text, kept):
+    assert strip_refusals(text)[0] == kept
 
 
 @pytest.mark.parametrize("text", [
-    # real paragraphs, which GLM-OCR returns as one line each (Codex review of #70)
+    # #36's newspaper prose about images
+    "We are told that man was made in the image of God; that, although finite.",
+    "though the image of his Creator has been lost by transgression",
+    "I cannot see in your Constitution any grounds for the claim.",
+    "I am sorry to say the text of the bill was not printed.",
+    # Codex reviews of #70
     "I am sorry to say that the council has again refused to act on the petition of the residents of Second street.",
     "There are no words to express our grief at the loss of our beloved brother, who was called home on the 14th.",
     "I cannot see any reason why the bill should not pass.",
     "Unfortunately, I was unable to attend the meeting on Tuesday.",
     "I am unable to accept your kind invitation.",
     "The image is a fine likeness of the late president.",
-    # real text from the gated reads
-    '"I cannot tell how the truth may be, I tell the tale as \'was told to me.\'',
-    '"I can\'t tell you where Beulah is, John. She left here last night."',
-    "I CAN'T REFUSE A MAN\nA LITTLE OF MY REAL\nTOBACCO CHEW",
+    "Dear Sir: I'm sorry, but I must decline your offer. Yours truly, Brown.",
+    "Mr. Jones was unable to recognize the prisoner. He was released.",
+    "The court reporter was unable to transcribe the testimony. Court adjourned.",
+    "The text is cut off at the foot of the column.",
+    "The characters in this picture are all local actors.",
+    "The witness was unable to recognize Mr. Smith at No. 4 Main St. yesterday.",
+    # the gated reads (DP): the same words in real prose, many of them repeated
+    "We offer One Hundred Dollars Reward for any case of Catarrh that cannot be cured by Hall's Catarrh Cure.",
+    "WRITE moving picture plays; $50 each; all or spare time; no experience nor correspondence course.",
+    "We are sorry to learn that Mrs. Brown is ill.",
+    "The spot, in fact, is left by the image of the sun upon the retina and therefore moves with it.",
+    "To the north, the smoke of a liner was just discernible through the thickening mist.",
+    "This image was secured on an extremely sensitive plate, the making of which is Mr. Brown's own process.",
     "This picture shows one of the daintiest of spring models.",
-    "The illustration shows a dinner gown of black chantilly made over white taffeta.",
-    "I cannot speak for other States, but I do assert that the oath is loosely administered.",
-    "The image of a dove lies prone upon the stone.",
-    "Sorry to hear the picture show at the opera house was poorly attended.",
-    "This photograph shows the enlarged figures for the colossal group, \"Nations of the East,\" to crown the Arch.",
+    "This photograph shows the enlarged figures for the colossal group, \"Nations of the East.\"",
+    "I CAN'T REFUSE A MAN\nA LITTLE OF MY REAL\nTOBACCO CHEW",
 ])
 def test_newspaper_text_is_kept(text):
-    assert strip_refusals(text) == (text, False)
-    assert strip_refusals(text, descriptions=True) == (text, False)
+    assert strip_refusals(text) == (text, 0)
+
+
+def test_a_refusal_not_on_the_list_is_kept():
+    """The price of matching by list: a wording no model has been seen to write
+    stays (add it to refusal_sentences when it turns up)."""
+    t = "Regrettably the scan is too faint for me to make out."
+    assert strip_refusals(t) == (t, 0)
+
+
+def test_cuts_are_counted_and_logged(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="newspaper_ocr.refusal_filter")
+    drop_refusals(_layout(STORY, "This image contains no text.", "THE MOUNTAIN\nThis image contains no text."))
+    assert "cut 2 sentence(s) from 2 region(s), 1 blanked" in caplog.text
+
+
+def test_normalize():
+    assert normalize("  The Image—provided: is  TOO blurry! ") == "the image provided is too blurry"
