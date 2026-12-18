@@ -79,12 +79,14 @@ def build_pipeline(config: str, args):
     if config == "doclayout-glm-vllm":
         # GLM-OCR behind `vllm serve`; --server is the API root (…/v1).
         from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+        kw = json.loads(args.recognizer_kw or "{}")
+        # extra_body adds request fields (e.g. vLLM's repetition_detection)
+        extra_body = {"temperature": 0, **kw.pop("extra_body", {})}
         rec = OpenAiCompatRecognizer(
             base_url=args.server or "http://127.0.0.1:8000/v1",
             model=args.served_name or "zai-org/GLM-OCR", api_key="none",
             prompt="Text Recognition:", max_tokens=4096,
-            extra_body={"temperature": 0}, concurrency=args.concurrency,
-            **json.loads(args.recognizer_kw or "{}"))
+            extra_body=extra_body, concurrency=args.concurrency, **kw)
         return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
     if config == "mineru-dl":
         return Pipeline(detector="mineru-vllm", hole_fill_detector="doclayout_yolo",
