@@ -495,6 +495,12 @@ class Pipeline:
             return [self.recognizer.recognize(r) for r in regions]
         return []  # a line-only recognizer can't read a bare region
 
+    def _needs_chunking(self, region: Region) -> bool:
+        """A read that looped or timed out on a crop taller than ``chunk_height``."""
+        return (region.status in ("timeout", "repetition")
+                and region.image is not None
+                and region.image.size[1] > self.chunk_height)
+
     def _chunk_region(self, region: Region) -> Region:
         """Re-OCR a tall region by splitting it into vertical bands.
 
@@ -684,6 +690,12 @@ class Pipeline:
                     reads = batch(layout.image, reads)
                 else:
                     reads = [self.recognizer.recognize(r) for r in reads]
+                if self.chunk_tall_regions:
+                    # A band that looped or timed out is re-read in smaller
+                    # bands now; once joined, its region is chunked_partial and
+                    # the ladder below would no longer retry it.
+                    reads = [self._chunk_region(r) if self._needs_chunking(r) else r
+                             for r in reads]
                 layout.regions = self._join_bands(originals, reads, groups)
             elif batch is not None:
                 layout.regions = batch(layout.image, layout.regions)
@@ -692,12 +704,7 @@ class Pipeline:
                     region = self.recognizer.recognize(region)
                 # Escalation ladder: primary -> chunked re-OCR (same model, for
                 # a tall region that timed out or looped) -> fallback recognizer.
-                if (
-                    self.chunk_tall_regions
-                    and region.status in ("timeout", "repetition")
-                    and region.image is not None
-                    and region.image.size[1] > self.chunk_height
-                ):
+                if self.chunk_tall_regions and self._needs_chunking(region):
                     region = self._chunk_region(region)
                 if isinstance(self.fallback, RegionRecognizer):
                     region = self._apply_region_fallback(region)

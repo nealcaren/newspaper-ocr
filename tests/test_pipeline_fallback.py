@@ -283,3 +283,53 @@ class TestBandTallRegions:
                      region_dedup=False)  # the test boxes overlap
         self._analyze(pipe, [_region(1200, "ok", "")])
         assert rec.seen_heights == [1200]
+
+
+class TestLoopingBandsAreReread:
+    """With chunk_tall_regions, a band that loops is re-read in chunk_height bands
+    before the region's bands are joined."""
+
+    def test_a_looping_band_is_reread_smaller(self):
+        class LoopsAbove(RegionRecognizer):
+            def __init__(self, px):
+                self.px, self.heights = px, []
+
+            def recognize(self, region):
+                h = region.image.size[1]
+                self.heights.append(h)
+                if h > self.px:
+                    region.text_primary = "loop loop loop loop"
+                    region.text, region.status = "loop", "repetition"
+                else:
+                    region.text, region.status = f"line{len(self.heights)}", "ok"
+                return region
+
+        rec = LoopsAbove(px=250)
+        pipe = _pipe(rec, band_tall_regions=500, chunk_overlap=20, chunk_tall_regions=True,
+                     chunk_height=250, layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 900)),
+                            regions=[_region(900, "ok", "")], width=300, height=900)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 900))).regions
+        assert r.status == "ok"
+        assert "loop" not in r.text and "line" in r.text
+        assert max(h for h in rec.heights[2:]) <= 250      # the re-reads were small bands
+
+    def test_without_chunk_tall_regions_the_loop_stands(self):
+        class AlwaysLoops(RegionRecognizer):
+            calls = 0
+
+            def recognize(self, region):
+                AlwaysLoops.calls += 1
+                region.text, region.status = "loop", "repetition"
+                return region
+
+        pipe = _pipe(AlwaysLoops(), band_tall_regions=500, chunk_overlap=20,
+                     layout_processing=False, residual_ocr=False, short_read_check=False)
+        layout = PageLayout(image=Image.new("RGB", (300, 900)),
+                            regions=[_region(900, "ok", "")], width=300, height=900)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 900))).regions
+        assert r.status == "chunked_partial"
+        assert AlwaysLoops.calls == 2                        # the two bands, no re-reads
