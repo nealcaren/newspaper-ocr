@@ -362,6 +362,52 @@ token-limit field is auto-detected — it sends `max_tokens` and transparently
 switches to `max_completion_tokens` for models that require it (o1 / gpt-5
 family).
 
+**Serving GLM-OCR faster with vLLM (0.31+).** Three settings cut GLM-OCR's
+time per page by about a third on 60 Chronicling America pages (8 page workers,
+one L40S), with no change in accuracy (issue #69):
+
+```bash
+vllm serve zai-org/GLM-OCR --served-model-name glm-ocr \
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
+  --api-server-count 2 \
+  --gpu-memory-utilization 0.75 --max-model-len 16384 --max-num-seqs 256 \
+  --limit-mm-per-prompt '{"image": 1}'
+```
+
+```python
+rec = OpenAiCompatRecognizer(
+    base_url="http://localhost:8000/v1", model="glm-ocr", api_key="none",
+    prompt="Text Recognition:", concurrency=48,
+    extra_body={"temperature": 0,
+                "repetition_detection": {"max_pattern_size": 64,
+                                         "min_pattern_size": 1, "min_count": 32}},
+)
+```
+
+- GLM-OCR's MTP head accepts 2.5 of 3 drafted tokens per step on newspaper
+  text (one token accepts 0.94 of 1); four tokens was no faster than three.
+- A second API server process: the front end decodes and preprocesses every
+  crop, and with one process the GPU sat at about half its compute. Four
+  processes were no faster than two.
+- `repetition_detection` makes the server end a read whose output tokens
+  repeat (`finish_reason "repetition"`), instead of letting a loop run to
+  `max_tokens`. Those reads (about one region in 450 on these pages, mostly
+  dot leaders) are what set the slowest page's time. The recognizer treats such a
+  read as a loop: it is truncated at the loop, flagged `repetition`, and, with
+  `chunk_tall_regions=True`, re-read in bands. Keep `min_count` well above a
+  line's worth of spaced dots (`. . .` is one token per dot); 16 lost words
+  that 32 didn't.
+
+| | s/page | slowest page (s) |
+|---|---|---|
+| MTP 1 token (as before) | 1.79 | 60–83 |
+| + loop stop | 1.45 | 60 |
+| MTP 3 + 2 API servers | 1.49 | 74 |
+| all three | 1.26 | 35 |
+
+FP8 weights (`--quantization fp8`) ran no faster and lost words; more page
+workers (16) and client-side streaming with an early stop didn't help either.
+
 Token usage is tracked per instance so you can price a run. `rec.last_usage`
 holds the most recent response's `usage`, `rec.usage_totals` accumulates across
 the run, and `rec.cost(input_per_mtok, output_per_mtok)` estimates spend:
