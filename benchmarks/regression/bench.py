@@ -46,6 +46,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -79,14 +80,15 @@ def build_pipeline(config: str, args):
     if config == "doclayout-glm-vllm":
         # GLM-OCR behind `vllm serve`; --server is the API root (…/v1).
         from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
-        kw = json.loads(args.recognizer_kw or "{}")
+        kw = dict(base_url=args.server or "http://127.0.0.1:8000/v1",
+                  model=args.served_name or "zai-org/GLM-OCR", api_key="none",
+                  prompt="Text Recognition:", max_tokens=4096,
+                  extra_body={"temperature": 0}, concurrency=args.concurrency)
+        user = json.loads(args.recognizer_kw or "{}")
         # extra_body adds request fields (e.g. vLLM's repetition_detection)
-        extra_body = {"temperature": 0, **kw.pop("extra_body", {})}
-        rec = OpenAiCompatRecognizer(
-            base_url=args.server or "http://127.0.0.1:8000/v1",
-            model=args.served_name or "zai-org/GLM-OCR", api_key="none",
-            prompt="Text Recognition:", max_tokens=4096,
-            extra_body=extra_body, concurrency=args.concurrency, **kw)
+        kw["extra_body"].update(user.pop("extra_body", {}))
+        kw.update(user)
+        rec = OpenAiCompatRecognizer(**kw)
         return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
     if config == "mineru-dl":
         return Pipeline(detector="mineru-vllm", hole_fill_detector="doclayout_yolo",
@@ -334,11 +336,24 @@ def _git_rev() -> str:
         return "unknown"
 
 
+def cache_namespace(args) -> str:
+    """The read cache's namespace: the config, plus anything that changes
+    reads without changing the crop or the recognizer's code: the server's
+    speculative tokens (``SPEC_N`` in longleaf.sbatch) and --recognizer-kw."""
+    ns = args.config
+    spec = os.environ.get("SPEC_N")
+    if spec and spec != "1":
+        ns += f"|spec{spec}"
+    if args.recognizer_kw:
+        ns += "|" + json.dumps(json.loads(args.recognizer_kw), sort_keys=True)
+    return ns
+
+
 def cmd_run(args):
     pipe = build_pipeline(args.config, args)
     stats = layout_stats = None
     if not args.no_cache:
-        stats = install_cache(pipe.recognizer, Path(args.cache), args.config)
+        stats = install_cache(pipe.recognizer, Path(args.cache), cache_namespace(args))
         layout_stats = install_layout_cache(pipe.detector, Path(args.cache), args.config)
     out = Path(args.out or HERE / "runs" / args.config / args.label)
     old = [f for f in out.glob("*") if f.suffix in (".txt", ".json")] if out.exists() else []
@@ -367,7 +382,7 @@ def cmd_run(args):
     meta = dict(config=args.config, label=args.label, rev=_git_rev(),
                 pages=sorted(seconds), limit=args.limit, seconds=seconds, cache=stats,
                 layout_cache=layout_stats, pipeline_kw=args.pipeline_kw,
-                recognizer_kw=args.recognizer_kw)
+                recognizer_kw=args.recognizer_kw, spec_n=os.environ.get("SPEC_N"))
     (out / "_run.json").write_text(json.dumps(meta, indent=2))
     print(f"wrote {out}  rev={meta['rev']}  cache={stats}")
 
@@ -520,8 +535,8 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
-    r.add_argument("--recognizer-kw", help='extra OpenAiCompatRecognizer options for '
-                   'doclayout-glm-vllm as JSON, e.g. \'{"stop_loops": true}\'')
+    r.add_argument("--recognizer-kw", help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm as '
+                   'JSON, e.g. \'{"max_retries": 0}\'; "extra_body" merges into the request fields')
     r.add_argument("--pipeline-kw", help='extra Pipeline options as JSON, e.g. \'{"short_read_check": true}\'')
     s = sub.add_parser("score", help="compare runs (first = baseline)")
     s.add_argument("runs", nargs="+")
