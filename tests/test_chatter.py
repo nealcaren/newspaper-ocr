@@ -58,3 +58,24 @@ def test_a_refusal_in_a_long_region_is_left_alone():
 
 def test_only_the_refusal_sentence_is_removed():
     assert strip_chatter("No text is visible in the image. CITY NEWS") == ("CITY NEWS", True)
+
+
+@pytest.mark.parametrize("text,kept", [
+    # from the 179 gated boxes the refusal rule touches
+    ("The text in the image is too blurry to be accurately transcribed. It appears to be a blank or partially obscured page.", ""),
+    ("1. The image contains a blank space where text should be placed.\n2. The text is likely a paragraph or a section title.", ""),
+    ("This is a sample image of a document. The text is not clearly visible due to the blurry quality of the image.", ""),
+    ("THE MOUNTAIN\nThis image contains no text.", "THE MOUNTAIN"),
+    ("The image does not contain any text.\nCHARD STOCK LATHE.\nIn armory museum.", "CHARD STOCK LATHE.\nIn armory museum."),
+    ("Gowns for Sum\nThe image is too blurry to read.", "Gowns for Sum"),
+])
+def test_chatter_around_a_refusal_goes_captions_stay(text, kept):
+    assert strip_chatter(text) == (kept, True)
+
+
+@pytest.mark.parametrize("text", [
+    "This photograph shows the enlarged figures for the colossal group, \"Nations of the East,\" to crown the Arch of the Rising Sun.",
+    "This photograph shows part of the destruction wrought in the Dutch town of Zierikzee by an aviator of unknown nationality.",
+])
+def test_photograph_captions_are_not_descriptions(text):
+    assert strip_chatter(text, descriptions=True) == (text, False)
