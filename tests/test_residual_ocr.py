@@ -388,3 +388,58 @@ def test_double_line_border_starts_no_read():
     rec = FakeRecognizer()
     ResidualOcr(rec).recover(layout)
     assert rec.seen == []
+
+
+def _type(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
+    """Like _ink, but each row of glyphs starts at a different offset, as real
+    lines of type do; _ink's glyphs line up in every row, so the gaps between
+    them read as empty pixel columns in a vertical ink profile."""
+    x0, y0, x1, y1 = box
+    for i, y in enumerate(range(y0, y1 - 12 + 1, 20)):
+        for x in range(x0 + (i * 5) % 12, x1 - 8 + 1, 12):
+            arr[y:y + 12, x:x + 8] = 0
+
+
+def _columns(arr: np.ndarray, n: int = 6, col_w: int = 160, gutter: int = 40,
+             y0: int = 40, y1: int = 760) -> list[tuple[int, int, int, int]]:
+    """Paint *n* columns of type; return their boxes."""
+    boxes = []
+    for i in range(n):
+        x0 = 20 + i * (col_w + gutter)
+        box = (x0, y0, x0 + col_w, y1)
+        _type(arr, box)
+        boxes.append(box)
+    return boxes
+
+
+def test_ink_column_width_measures_the_columns():
+    arr = _page(1240, 800)
+    _columns(arr)
+    ink = ResidualOcr(FakeRecognizer())._ink_mask(Image.fromarray(arr))
+    est = ResidualOcr._ink_column_width(ink)
+    assert est is not None and 140 <= est <= 180
+
+
+def test_merged_columns_dont_hide_an_unboxed_column():
+    """One box over five columns makes the box-measured column width several
+    times too wide, so the unboxed first column looked like a strip of line
+    ends; the ink-measured width lets it through (a 1901 Potosi Journal page)."""
+    arr = _page(1240, 800)
+    cols = _columns(arr)
+    merged = (cols[1][0], cols[1][1], cols[-1][2], cols[-1][3])
+    layout = _layout(arr, [_region(merged)])
+    res = ResidualOcr(FakeRecognizer(text="COLUMN ONE"), min_gain_ink=1.0)
+    out = res.recover(layout)
+    assert any(a[0] == "ink_scale" for a in res.actions)
+    recovered = [r for r in out.regions if r.engine == "residual"]
+    assert recovered and all(r.bbox.x1 <= cols[1][0] for r in recovered)
+    assert recovered[0].text == "COLUMN ONE"
+
+
+def test_ink_scale_leaves_a_well_boxed_page_alone():
+    arr = _page(1240, 800)
+    cols = _columns(arr)
+    layout = _layout(arr, [_region(c) for c in cols[1:]])
+    res = ResidualOcr(FakeRecognizer(), min_gain_ink=1.0)
+    res.recover(layout)
+    assert not any(a[0] == "ink_scale" for a in res.actions)

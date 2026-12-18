@@ -51,6 +51,13 @@ from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
 
 
+def _overlap(a: BBox, b: BBox) -> float:
+    """Fraction of box *a* inside box *b*."""
+    ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0))
+    iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0))
+    return ix * iy / max(1, (a.x1 - a.x0) * (a.y1 - a.y0))
+
+
 class ResidualOcr:
     """Recover detector-missed text via a mask-and-re-OCR second pass.
 
@@ -208,13 +215,64 @@ class ResidualOcr:
                 colW = float(np.median(widths))
             elif median_w > 0:
                 colW = float(median_w)
-        self.colW = colW
+        self._set_scale(colW)
 
+    def _set_scale(self, colW: float) -> None:
+        """Set the column width and every un-pinned geometry knob from it."""
+        self.colW = colW
         for name, frac in self._SCALE_FRAC.items():
             if self._overrides[name] is None:
                 setattr(self, name, max(1, round(frac * colW)))
         if self._overrides["min_block_area"] is None:
             self.min_block_area = round(self._AREA_FRAC * colW ** 2)
+
+    #: The ink-measured column width replaces the box-measured one when the
+    #: boxes say columns are more than this many times wider (see recover).
+    INK_SCALE_RATIO = 1.6
+
+    @staticmethod
+    def _ink_column_width(ink: np.ndarray, n_strips: int = 12) -> float | None:
+        """Median width of the page's text columns, measured from the ink
+        itself rather than from the detected boxes.
+
+        The page is cut into *n_strips* horizontal strips; in each, the
+        vertical ink profile's gutters (runs under 15% of that strip's own
+        median ink) separate column spans, and spans 3-35% of the page wide are
+        kept.  Strips are profiled separately so a headline or cut that bridges
+        a gutter in one strip doesn't erase it everywhere; the median over all
+        strips' spans is the estimate.  On 60 Chronicling America pages it came
+        within 0.75-1.33x of the box-measured width on 93% of the pages with
+        40+ boxes (median ratio 0.96).
+
+        The boxes are the usual scale, but a layout model sometimes boxes
+        several columns as one region (three columns of prose as a ``table`` on
+        a 1901 *Potosi Journal* page, giving a 1,225-px column for ~300-px
+        type), and the text-likeness gate then rejects a whole unboxed column
+        as a strip of line ends.  None when fewer than six spans are found.
+        """
+        h, w = ink.shape
+        if w < 50 or h < n_strips or not ink.any():
+            return None
+        k = max(3, w // 400)
+        spans: list[int] = []
+        for i in range(n_strips):
+            prof = ink[i * h // n_strips:(i + 1) * h // n_strips].mean(axis=0)
+            prof = np.convolve(prof, np.ones(k) / k, mode="same")
+            nz = prof[prof > 0]
+            if nz.size < 0.2 * w:
+                continue
+            text = prof >= 0.15 * float(np.median(nz))
+            x = 0
+            while x < w:
+                if text[x]:
+                    x0 = x
+                    while x < w and text[x]:
+                        x += 1
+                    if 0.03 * w <= x - x0 <= 0.35 * w:
+                        spans.append(x - x0)
+                else:
+                    x += 1
+        return float(np.median(spans)) if len(spans) >= 6 else None
 
     # -- public entry -----------------------------------------------------------
     def recover(self, layout: PageLayout) -> PageLayout:
@@ -224,6 +282,13 @@ class ResidualOcr:
         regions = list(base)
         self._resolve_scale(regions, layout.image.width)
         ink = self._ink_mask(layout.image, regions)
+        box_colW = None                     # set when the ink scale replaces the box scale
+        if all(v is None for v in self._overrides.values()):
+            ink_colW = self._ink_column_width(ink)
+            if ink_colW and self.colW > self.INK_SCALE_RATIO * ink_colW:
+                self.actions.append(("ink_scale", round(self.colW), round(ink_colW)))
+                box_colW = self.colW
+                self._set_scale(ink_colW)
         total_ink = int(ink.sum())
         if total_ink == 0:
             return self._rebuild(layout, regions)
@@ -236,8 +301,16 @@ class ResidualOcr:
                 self.actions.append(("skip", round(float(frac), 4)))
                 break
 
-            textish = self._remove_rules(uncovered)
-            blocks = [b for b in self._blocks(textish) if self._text_like(textish, b)]
+            blocks = self._find_blocks(uncovered)
+            if box_colW is not None:
+                # Both scales: the ink scale finds a column the box scale took
+                # for line ends; the box scale keeps display type the ink
+                # scale's glyph sizes would reject.
+                ink_colW = self.colW
+                self._set_scale(box_colW)
+                blocks += [b for b in self._find_blocks(uncovered)
+                           if not any(_overlap(b, c) > 0.5 for c in blocks)]
+                self._set_scale(ink_colW)
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
@@ -260,6 +333,11 @@ class ResidualOcr:
         from newspaper_ocr.layout_processor import insert_in_order
         regions = insert_in_order(base, regions[len(base):])
         return self._rebuild(layout, regions)
+
+    def _find_blocks(self, uncovered: np.ndarray) -> list[BBox]:
+        """Text-like residual blocks in the uncovered ink, at the current scale."""
+        textish = self._remove_rules(uncovered)
+        return [b for b in self._blocks(textish) if self._text_like(textish, b)]
 
     # -- ink / coverage masks ---------------------------------------------------
     def _ink_mask(self, page_img, regions: list[Region] | None = None) -> np.ndarray:
