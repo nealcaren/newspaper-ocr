@@ -1,3 +1,4 @@
+import pytest
 from newspaper_ocr.pipeline import Pipeline
 from newspaper_ocr.models import BBox, Line, Region, PageLayout
 from newspaper_ocr.detectors.base import Detector
@@ -440,6 +441,46 @@ def test_cjk_hallucination_is_reread_from_a_bigger_crop():
     assert seen[-1] == (2 * w, 2 * (h - h // 2 + Pipeline.REREAD_PAD))
 
 
+class StrayCjk(RegionRecognizer):
+    """Swaps one word for its Chinese translation unless the crop is upscaled."""
+
+    def __init__(self, reread_text="Steamers are on the way by rail from other towns."):
+        self.reread_text, self.sizes = reread_text, []
+
+    def recognize(self, region):
+        self.sizes.append(region.image.size)
+        if region.bbox.y0:
+            region.text = "The council met on Tuesday evening."
+        elif len(self.sizes) > 2:                     # the re-read of the upscaled crop
+            region.text = self.reread_text
+        else:
+            region.text = "Steam船 are on the way by rail from other towns."
+        return region
+
+
+def _stray_pipeline(rec):
+    return Pipeline(detector=TwoBoxDetector(), recognizer=rec, output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False)
+
+
+def test_a_word_swapped_for_cjk_is_reread_upscaled():
+    """GLM-OCR wrote "Steam船" for "Steamers" (as-reocr): stripping loses the
+    word; a 1.5x upscaled re-read recovers it."""
+    rec = StrayCjk()
+    page = _page_img()
+    r = _stray_pipeline(rec).analyze(page).regions[0]
+    assert r.text == "Steamers are on the way by rail from other towns."
+    w, h = page.size
+    assert rec.sizes[-1] == (round(w * 1.5), round(h // 2 * 1.5))
+
+
+@pytest.mark.parametrize("reread", ["Steam船 are on the way by rail from other towns.",
+                                    "Notice to all creditors of the estate of John Brown, deceased."])
+def test_a_stray_cjk_reread_that_still_has_cjk_or_disagrees_is_not_used(reread):
+    r = _stray_pipeline(StrayCjk(reread)).analyze(_page_img()).regions[0]
+    assert r.text == "Steam are on the way by rail from other towns."
+
+
 def test_cjk_filter_can_be_turned_off():
     regions = _cjk_pipeline(cjk_filter=False).analyze(_page_img()).regions
     assert regions[1].text == "信"
@@ -574,3 +615,34 @@ def test_picture_text_kept_when_there_is_nothing_to_compare():
     pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 10_000
     regions = pipe.analyze(_page_img()).regions
     assert {r.bbox.y0: r for r in regions}[0].text.startswith("Ae ee")
+
+
+def test_a_vlm_refusal_is_blanked_and_reread():
+    """A read that is only chatter is blanked as a hallucination and read again
+    from the bigger crop; real text elsewhere is untouched."""
+    class Refuses(RegionRecognizer):
+        def recognize(self, region):
+            if not region.bbox.y0:
+                region.text = "The council met on Tuesday evening."
+            elif region.image.size[1] > 200:          # the bigger re-read crop
+                region.text = "CITY NEWS"
+            else:
+                region.text = "This image contains no text."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False)
+    top, bottom = pipe.analyze(_page_img()).regions
+    assert top.text == "The council met on Tuesday evening."
+    assert bottom.text == "CITY NEWS" and bottom.text_primary == "This image contains no text."
+
+
+def test_the_chatter_filter_can_be_turned_off():
+    class Refuses(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "This image contains no text." if region.bbox.y0 else "The council met."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, chatter_filter=False)
+    assert pipe.analyze(_page_img()).regions[1].text == "This image contains no text."

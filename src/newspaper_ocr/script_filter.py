@@ -66,3 +66,24 @@ def drop_cjk_hallucinations(layout: PageLayout,
         else:
             r.text = strip_cjk(r.text)
     return layout
+
+
+def stray_cjk_regions(layout: PageLayout,
+                      region_cjk_max: float = REGION_CJK_MAX) -> list:
+    """Regions of a Latin-script page with a few CJK characters in English text.
+
+    These aren't invented regions but a single word swapped for a CJK one:
+    GLM-OCR writes the translation of a printed word ("Steam船 are on the way"
+    for "Steamers are on the way", "quiet and 甜菜 market" for "steady"). On
+    1.6M Chronicling America articles that was 4,416 boxes; stripping the CJK
+    loses the word, so the pipeline reads these regions again (as-reocr).
+    """
+    cjk = latin = 0
+    for r in layout.regions:
+        c, l = _counts(r.text or "")
+        cjk += c
+        latin += l
+    if cjk == 0 or cjk >= latin:
+        return []
+    return [r for r in layout.regions
+            if _CJK.search(r.text or "") and not is_mostly_cjk(r.text, region_cjk_max)]

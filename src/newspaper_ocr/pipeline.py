@@ -53,6 +53,7 @@ class Pipeline:
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
+        chatter_filter: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -148,6 +149,8 @@ class Pipeline:
             raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
+        # Blank VLM refusals and image descriptions read as text (chatter.py).
+        self.chatter_filter = chatter_filter
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -495,6 +498,45 @@ class Pipeline:
                 r.text, r.status = text, "ok"
         return layout
 
+    #: Upscale for re-reading a region where one word came back in CJK, and how
+    #: closely the re-read must agree with the rest of the region's text.
+    STRAY_SCALE = 1.5
+    STRAY_AGREE = 0.85
+
+    def _reread_stray_cjk(self, layout: PageLayout, stray: list[Region]) -> PageLayout:
+        """Re-read regions where a word came back as CJK, from a 1.5x upscaled crop.
+
+        :func:`~newspaper_ocr.script_filter.drop_cjk_hallucinations` strips the
+        CJK, which loses the word it replaced. On 300 such boxes from Chronicling
+        America (GLM-OCR), a 1.5x upscale came back CJK-free 96% of the time
+        (the same crop 67%, 250-px bands 88%) and recovered the word ("proved
+        effectual", "terms of pacification"). A re-read replaces the text only
+        if it is CJK-free and agrees with the stripped text (``STRAY_AGREE``):
+        a re-read can also start elsewhere or garble other lines.
+        """
+        import difflib
+        from newspaper_ocr.script_filter import _CJK
+        stray = [r for r in stray if r.status != "hallucination"]
+        if not stray or layout.image is None:
+            return layout
+        crops = []
+        for r in stray:
+            b = r.bbox
+            crop = layout.image.crop(b.to_tuple())
+            crop = crop.resize((round(crop.width * self.STRAY_SCALE),
+                                round(crop.height * self.STRAY_SCALE)), Image.LANCZOS)
+            crops.append(Region(bbox=b, image=crop, label=r.label))
+        for r, read in zip(stray, self._read_regions(layout.image, crops)):
+            text = read.text or ""
+            if self.markup == "plain":
+                from newspaper_ocr.markup import to_plain
+                text = to_plain(text)
+            if read.status != "ok" or not text.strip() or _CJK.search(text):
+                continue
+            if difflib.SequenceMatcher(None, r.text or "", text, autojunk=False).ratio() >= self.STRAY_AGREE:
+                r.text = text
+        return layout
+
     def _read_regions(self, page_image, regions: list[Region]) -> list[Region]:
         """Read *regions* with whatever region-level entry point the recognizer has."""
         batch = getattr(self.recognizer, "recognize_regions", None)
@@ -795,10 +837,25 @@ class Pipeline:
         if self.picture_text_filter:
             layout = self._filter_picture_text(layout)
 
+        if self.chatter_filter:
+            # A VLM's refusal or image description is not page text; a caption
+            # read after a description is kept. A region that was all chatter is
+            # blanked as a hallucination, so it gets the bigger-crop re-read.
+            from newspaper_ocr.chatter import strip_chatter
+            for region in layout.regions:
+                text, changed = strip_chatter(region.text)
+                if changed:
+                    region.text_primary = region.text_primary or region.text
+                    region.text = text
+                    if not text:
+                        region.status = "hallucination"
+
         if self.cjk_filter:
-            from newspaper_ocr.script_filter import drop_cjk_hallucinations
+            from newspaper_ocr.script_filter import drop_cjk_hallucinations, stray_cjk_regions
+            stray = stray_cjk_regions(layout)
             layout = drop_cjk_hallucinations(layout)
             layout = self._reread_hallucinations(layout)
+            layout = self._reread_stray_cjk(layout, stray)
 
         # After markup cleanup, so text containment compares clean text.
         if self.region_dedup is True or (
