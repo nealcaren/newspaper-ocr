@@ -529,7 +529,7 @@ class Pipeline:
         spans = chunking.chunk_spans(height, self.chunk_height, self.chunk_overlap)
 
         texts: list[str] = []
-        heights: list[int] = []
+        kept: list[tuple[int, int]] = []
         any_incomplete = False
         for y0, y1 in spans:
             b = region.bbox
@@ -546,11 +546,11 @@ class Pipeline:
             # Skip the timeout placeholder; keep real text (incl. truncated).
             if band.status != "timeout" and band.text:
                 texts.append(band.text)
-                heights.append(y1 - y0)
+                kept.append((y0, y1))
 
         if not texts:
             return region  # keep the primary's text/status
-        region.text = chunking.merge_chunk_texts(texts, overlap_px=self.chunk_overlap, heights=heights)
+        region.text = chunking.merge_chunk_texts(texts, spans=kept)   # real overlaps: a failed band leaves a gap
         region.status = "chunked_partial" if any_incomplete else "ok"
         return region
 
@@ -607,8 +607,8 @@ class Pipeline:
             bands = reads[start:start + n]
             kept = [b for b in bands if b.status != "timeout" and b.text]
             texts = [b.text for b in kept]
-            region.text = chunking.merge_chunk_texts(
-                texts, overlap_px=self.chunk_overlap, heights=[b.bbox.y1 - b.bbox.y0 for b in kept])
+            region.text = chunking.merge_chunk_texts(       # a failed band leaves a gap, not an overlap
+                texts, spans=[(b.bbox.y0, b.bbox.y1) for b in kept])
             bad = [b.status for b in bands if b.status != "ok"]
             if not texts:
                 region.status = bad[0] if bad else "ok"
@@ -619,8 +619,7 @@ class Pipeline:
                 # has one, its kept text otherwise, stitched like the text
                 raw = [b for b in bands if b.text_primary or b.text]
                 region.text_primary = chunking.merge_chunk_texts(
-                    [b.text_primary or b.text for b in raw], overlap_px=self.chunk_overlap,
-                    heights=[b.bbox.y1 - b.bbox.y0 for b in raw])
+                    [b.text_primary or b.text for b in raw], spans=[(b.bbox.y0, b.bbox.y1) for b in raw])
             out.append(region)
         return out
 

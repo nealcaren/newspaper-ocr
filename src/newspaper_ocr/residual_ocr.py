@@ -299,6 +299,7 @@ class ResidualOcr:
         det_covered = self._covered_mask(ink.shape, regions)
         read = np.zeros_like(ink)
         retry: list[BBox] = []           # blocks whose read failed: tried once more, as they were
+        exhausted: list[BBox] = []       # blocks whose retry failed too: not read again
         for _ in range(self.max_passes):
             uncovered = ink & ~det_covered & ~read
             frac = uncovered.sum() / total_ink
@@ -320,13 +321,14 @@ class ResidualOcr:
             # A failed read is retried with the block it had, not rediscovered:
             # once the blocks around it are read, the leftover may no longer
             # pass the gates that found it.
-            blocks = retry + [b for b in blocks if b not in retry]
+            blocks = retry + [b for b in blocks if b not in retry and b not in exhausted]
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
             recovered, got, failed = self._recognize_blocks(layout.image, blocks, det_covered | read, uncovered)
-            retry = [b for b in failed if b not in retry]
+            exhausted += [b for b in failed if b in retry]
+            retry = [b for b in failed if b not in retry and b not in exhausted]
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
             regions = regions + recovered
             read |= got
@@ -599,9 +601,10 @@ class ResidualOcr:
             return None
         return BBox(bx0, by0, bx1, by1)
 
-    #: A crop is sent only if what is left of its ink after masking is at least
-    #: this share of the block's uncovered ink, and at least FRESH_MIN_AREA of
-    #: the current scale's min_block_area: leftover specks aren't worth a read.
+    #: A crop that earlier crops partly used up is sent only if what is left of
+    #: its ink is at least this share of the block's uncovered ink, and at least
+    #: FRESH_MIN_AREA x the current scale's min_block_area (in ink pixels):
+    #: leftover specks aren't worth a read. Untouched blocks are always sent.
     FRESH_FRAC = 0.1
     FRESH_MIN_AREA = 0.25
 
@@ -640,8 +643,10 @@ class ResidualOcr:
                 fresh = ~hidden[y0:y1, x0:x1]
                 if todo is not None:
                     mine = todo[y0:y1, x0:x1]
-                    left = int((mine & fresh).sum())
-                    if left == 0 or left < min_fresh or left < self.FRESH_FRAC * int(mine.sum()):
+                    total, left = int(mine.sum()), int((mine & fresh).sum())
+                    # The floor is for what earlier crops left over; a block nothing
+                    # has touched passed the gates on its own and is always read.
+                    if left == 0 or (left < total and (left < min_fresh or left < self.FRESH_FRAC * total)):
                         continue
                 crop = Image.fromarray(arr[y0:y1, x0:x1].copy())
             else:

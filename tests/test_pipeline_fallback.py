@@ -456,3 +456,33 @@ def test_bands_with_no_pixel_overlap_keep_lookalike_entries():
     pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
     (r,) = pipe.analyze(Image.new("RGB", (300, 1000))).regions
     assert "Smith" in r.text and "Smyth" in r.text
+
+
+class TestAFailedBandLeavesAGap:
+    """Codex round 4: with the middle band timed out, the bands either side
+    were merged as if they overlapped, and "John Smith & Co." was lost."""
+
+    class Directory(RegionRecognizer):
+        def recognize(self, region):
+            y = region.bbox.y0
+            region.status = "ok"
+            if region.image.size[1] > 520 or 400 < y < 600:
+                region.text, region.status = "", "timeout"
+            elif y < 400:
+                region.text = "John Smith & Co., grocers"
+            else:
+                region.text = "John Smyth & Co., grocers"
+            return region
+
+    def _run(self, **kw):
+        pipe = _pipe(self.Directory(), layout_processing=False, residual_ocr=False,
+                     short_read_check=False, region_dedup=False, **kw)
+        layout = PageLayout(image=Image.new("RGB", (300, 1400)), regions=[_region(1400, "ok", "")],
+                            width=300, height=1400)
+        pipe.detector = type("D", (Detector,), {"detect": lambda self, img: layout})()
+        (r,) = pipe.analyze(Image.new("RGB", (300, 1400))).regions
+        return r
+
+    def test_in_band_join(self):
+        r = self._run(band_tall_regions=500, chunk_overlap=50)
+        assert "Smith" in r.text and "Smyth" in r.text
