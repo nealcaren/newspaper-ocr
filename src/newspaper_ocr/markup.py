@@ -16,7 +16,12 @@ Text that merely contains ``<`` is left alone.
 reads a printed dollar sign as an opening ``\\(`` with no closing ``\\)``; a
 lone opener becomes ``$`` again.
 
-*Markdown* hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
+GLM-OCR writes math as ``$...$`` instead (``$10\\frac{1}{2}$``), and fractions as
+``\\frac12`` or ``N^{1/2}``; a ``$`` span is treated as math only if it holds a
+LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commoner.
+
+*Markdown* pipe tables become one line per row with tab-separated cells, like
+HTML tables.  Hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
 markers are removed.  Single-``*`` italics are left alone — newspapers use
 asterisks for footnotes and bylines.
 """
@@ -77,7 +82,9 @@ def _strip_html(text: str) -> str:
 
 
 # Superscript digit pairs MinerU writes for printed fractions, e.g. "4\(^{12}\)".
-_FRACTIONS = {"12": "½", "14": "¼", "34": "¾", "13": "⅓", "23": "⅔", "18": "⅛"}
+_FRACTIONS = {"12": "½", "14": "¼", "34": "¾", "13": "⅓", "23": "⅔", "18": "⅛",
+              "38": "⅜", "58": "⅝", "78": "⅞", "15": "⅕", "25": "⅖", "35": "⅗", "45": "⅘",
+              "16": "⅙", "56": "⅚"}
 _SYMBOLS = {
     r"\therefore": "∴", r"\circ": "°", r"\times": "×", r"\cdot": "·",
     r"\prime": "′", r"\pm": "±", r"\div": "÷", r"\lbrack": "[", r"\rbrack": "]",
@@ -87,9 +94,29 @@ _MATH_SPAN = re.compile(r"\\\((.*?)\\\)|\\\[(.*?)\\\]", re.DOTALL)
 _FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{([^{}]*)\}")
 _SUPER_PAIR = re.compile(r"\^\s*\{?\s*(\d)\s*(\d)\s*\}?")
+# "N^{1/2}", "\frac12": fraction forms GLM-OCR writes inline.
+_SUPER_SLASH = re.compile(r"\^\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
+_FRAC_BARE = re.compile(r"\\[dt]?frac\s*(\d)(\d)(?!\d)")
+# GLM-OCR wraps math in $...$; printed dollar signs are far commoner, so only a
+# span with a LaTeX command or a ^{ / _{ group in it is math.
+_DOLLAR_SPAN = re.compile(r"\$([^$\n]{1,80}?)\$")
+_SUP_FRAC = re.compile(r"<sup>\s*(\d)\s*/\s*(\d+)\s*</sup>", re.I)
+_LATEXY = re.compile(r"\\[a-zA-Z]|[\^_]\s*\{")
+
+
+def _fraction(a: str, b: str) -> str:
+    return _FRACTIONS.get(a.strip() + b.strip(), f"{a.strip()}/{b.strip()}")
+
+
+def _bare_fractions(text: str) -> str:
+    """Fractions written as LaTeX outside any math span."""
+    text = _FRAC.sub(lambda m: _fraction(m[1], m[2]), text)
+    text = _FRAC_BARE.sub(lambda m: _fraction(m[1], m[2]), text)
+    return _SUPER_SLASH.sub(lambda m: _fraction(m[1], m[2]), text)
 
 
 def _flatten_math(body: str) -> str:
+    body = _SUPER_SLASH.sub(lambda m: _fraction(m[1], m[2]), body)
     for cmd, sym in _SYMBOLS.items():
         body = body.replace(cmd, sym)
     body = re.sub(r"\\(?:left|right)\b\s*", "", body)
@@ -122,6 +149,42 @@ def _strip_latex(text: str) -> str:
     return re.sub(r"\\\(\s*", "$", text)
 
 
+def _strip_dollar_latex(text: str) -> str:
+    """GLM-OCR's $...$ math (only spans that hold LaTeX), then bare fractions."""
+    text = _DOLLAR_SPAN.sub(lambda m: _flatten_math(m[1]) if _LATEXY.search(m[1]) else m[0], text)
+    return _bare_fractions(text)
+
+
+_MD_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_MD_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _strip_md_tables(text: str) -> str:
+    """Markdown pipe tables (timetables, returns, price lists) to one line per
+    row with tab-separated cells, as HTML tables are. Only a run of |-rows with
+    a |---| rule in it counts as a table; a stray "|" in text is left alone."""
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and (_MD_ROW.match(lines[j]) or _MD_RULE.match(lines[j])) and lines[j].strip():
+            j += 1
+        block = lines[i:j]
+        if j > i and any(_MD_RULE.match(ln) for ln in block):
+            for ln in block:
+                if _MD_RULE.match(ln):
+                    continue
+                cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                row = "\t".join(cells).rstrip("\t ")
+                if row.strip():
+                    out.append(row)
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def _strip_markdown(text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
@@ -132,7 +195,12 @@ def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed."""
     if not text:
         return text
+    text = _SUP_FRAC.sub(lambda m: _fraction(m[1], m[2]), text)   # "nw<sup>1/2</sup>" -> "nw½"
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
+    if "\\" in text or "^{" in text:
+        text = _strip_dollar_latex(text)
+    if "|" in text:
+        text = _strip_md_tables(text)
     return _strip_markdown(text).strip()
