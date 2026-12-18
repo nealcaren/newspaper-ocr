@@ -149,23 +149,64 @@ def truncate_runaway(text: str, min_len: int = MIN_LEN) -> str:
 # for with this lower bar.
 SERVER_LOOP_MIN_REPS = 3
 SERVER_LOOP_MIN_CHARS = 6
+# The longest loop unit looked for in a server-stopped read. The server's
+# max_pattern_size is in tokens (64 in the recommended setting), and 64 tokens
+# of newspaper prose run ~250-300 characters, past LOOP_MAX_UNIT: a 228-char
+# cycle the server stopped was kept whole (issue #73). 512 allows 8 characters
+# a token.
+SERVER_LOOP_MAX_UNIT = 512
 
 
-def _server_tail(text: str) -> tuple[int, int] | None:
+def _periodic_run(t: str, period: int, min_span: int) -> int | None:
+    """Start of the longest run that ends *t* and has period *period*, if it
+    spans at least *min_span* characters; else None.
+
+    A run from *start* is periodic when ``t[start:-period] == t[start+period:]``,
+    and if it holds for a start it holds for every later one, so the start is
+    found by galloping, then bisecting, on slice comparisons (which run in C):
+    O(log n) comparisons rather than a character-by-character walk back over
+    a loop that can fill a 16k-token read.
+    """
+    n = len(t)
+    if min_span > n or t[n - min_span:n - period] != t[n - min_span + period:]:
+        return None
+
+    def periodic(span: int) -> bool:
+        return t[n - span:n - period] == t[n - span + period:]
+
+    good, span = min_span, min_span
+    while good < n:  # gallop: double the span until it breaks or covers t
+        span = min(2 * good, n)
+        if not periodic(span):
+            break
+        good = span
+    else:
+        return 0
+    bad = span  # periodic(good) holds, periodic(bad) doesn't
+    while bad - good > 1:
+        mid = (good + bad) // 2
+        if periodic(mid):
+            good = mid
+        else:
+            bad = mid
+    return n - good
+
+
+def _server_tail(text: str, max_unit: int = SERVER_LOOP_MAX_UNIT) -> tuple[int, int] | None:
     """``(start, period)`` of the longest periodic run that ends *text* (ties:
     the shortest period), with at least SERVER_LOOP_MIN_REPS units over
-    SERVER_LOOP_MIN_CHARS characters. Longest, not shortest-period-first as in
-    :func:`tail_loop`: a long loop of "Greenwich . . ." ends in a shorter
-    " ." run that would otherwise be taken for the loop."""
+    SERVER_LOOP_MIN_CHARS characters and a unit of at most *max_unit*
+    characters. Longest, not shortest-period-first as in :func:`tail_loop`: a
+    long loop of "Greenwich . . ." ends in a shorter " ." run that would
+    otherwise be taken for the loop."""
     t = text.rstrip()
     best = None
-    for period in range(1, min(LOOP_MAX_UNIT, len(t) // SERVER_LOOP_MIN_REPS) + 1):
-        start = len(t) - period
-        while start > 0 and t[start - 1] == t[start - 1 + period]:
-            start -= 1
-        span = len(t) - start
-        if span >= max(period * SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS) and (
-                best is None or start < best[0]):
+    for period in range(1, min(max_unit, len(t) // SERVER_LOOP_MIN_REPS) + 1):
+        if t[-1] != t[-1 - period]:
+            continue  # cheap reject: the last unit doesn't even end like the one before
+        start = _periodic_run(
+            t, period, max(period * SERVER_LOOP_MIN_REPS, SERVER_LOOP_MIN_CHARS))
+        if start is not None and (best is None or start < best[0]):
             best = (start, period)
             if start == 0:
                 break  # the whole text is the loop: no longer run exists
@@ -178,8 +219,13 @@ def truncate_server_loop(text: str) -> str:
 
     Unlike :func:`truncate_runaway`, it never falls back to the page-wide most
     repeated phrase, which can sit well before the loop and cut real text:
-    when the tail isn't periodic in characters (the server compares tokens),
-    the text is kept whole.
+    when no periodic tail of at least SERVER_LOOP_MIN_REPS units, each at
+    most SERVER_LOOP_MAX_UNIT characters, is found (the server compares
+    tokens, so the text may not be periodic in characters), the text is kept
+    whole. Trailing whitespace is ignored when looking for the tail.
+    The loop is found anywhere up to SERVER_LOOP_MAX_UNIT, not LOOP_MAX_UNIT,
+    because the server stops loops whose unit is up to max_pattern_size
+    tokens long (issue #73).
     """
     loop = _server_tail(text)
     if loop is None:
