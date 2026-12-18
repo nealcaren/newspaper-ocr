@@ -49,3 +49,17 @@ class TestMergeChunkTexts:
     def test_no_overlap_joins_with_newline(self):
         merged = chunking.merge_chunk_texts(["first paragraph here", "totally different second"])
         assert merged == "first paragraph here\ntotally different second"
+
+
+def test_a_heading_repeated_above_the_seam_is_not_the_overlap():
+    """Codex review of #65: the next band's opening found earlier in the result
+    used to splice there and drop the unique paragraph after it."""
+    out = chunking.merge_chunk_texts(["PUBLIC NOTICE\nUnique paragraph here", "PUBLIC NOTICE\nMore text"])
+    assert "Unique paragraph here" in out and "More text" in out
+
+
+def test_a_near_seam_match_still_splices():
+    a = "the sheriff arrived at noon and the crowd dispersed quickly."
+    b = "the crowd dispersed quickly. Later that evening"
+    out = chunking.merge_chunk_texts([a + " ", b])
+    assert out.count("the crowd dispersed quickly") == 1 and out.endswith("Later that evening")

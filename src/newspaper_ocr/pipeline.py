@@ -43,7 +43,6 @@ class Pipeline:
         chunk_tall_regions: bool = False,
         chunk_height: int = chunking.CHUNK_HEIGHT,
         chunk_overlap: int = chunking.CHUNK_OVERLAP,
-        band_tall_regions: int | None = None,
         residual_ocr: bool | str = "auto",
         hole_fill_detector: Detector | str | None = None,
         markup: str = "plain",
@@ -53,6 +52,7 @@ class Pipeline:
         picture_text_filter: bool | str = "auto",
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
+        band_tall_regions: int | None = None,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -134,6 +134,15 @@ class Pipeline:
         # Read regions taller than this many pixels as overlapping bands from
         # the start, not only after a loop or timeout (see _split_tall).
         # None reads every region whole.
+        if band_tall_regions is not None and (
+            isinstance(band_tall_regions, bool) or not isinstance(band_tall_regions, int)
+            or band_tall_regions <= 0
+        ):
+            raise ValueError(f"band_tall_regions must be a positive int (pixels) or None, "
+                             f"got {band_tall_regions!r}")
+        if band_tall_regions is not None and not 0 <= chunk_overlap < band_tall_regions // 2:
+            raise ValueError(f"chunk_overlap ({chunk_overlap}) must be at least 0 and under half of "
+                             f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
 
         # Layout post-processing
@@ -518,8 +527,9 @@ class Pipeline:
         texts: list[str] = []
         any_incomplete = False
         for y0, y1 in spans:
+            b = region.bbox
             band = Region(
-                bbox=region.bbox,
+                bbox=BBox(b.x0, b.y0 + y0, b.x1, b.y0 + y1),
                 image=region.image.crop((0, y0, width, y1)),
                 label=region.label,
             )
@@ -558,7 +568,7 @@ class Pipeline:
                 reads.append(r)
                 continue
             width = img.size[0]
-            spans = chunking.chunk_spans(img.size[1], self.band_height, self.chunk_overlap)
+            spans = self._even_spans(img.size[1])
             groups.append((len(reads), len(spans)))
             for y0, y1 in spans:
                 reads.append(Region(
@@ -566,6 +576,18 @@ class Pipeline:
                     image=img.crop((0, y0, width, y1)), label=r.label,
                     confidence=r.confidence))
         return reads, groups
+
+    def _even_spans(self, height: int) -> list[tuple[int, int]]:
+        """Bands of equal height, at most ``band_height`` tall and overlapping
+        by ``chunk_overlap``: the fewest that cover *height*, so the last band
+        isn't a sliver (1001 px in 1000-px bands is two ~530-px bands, not a
+        1000-px and a 51-px one)."""
+        import math
+        ov = self.chunk_overlap
+        n = max(1, math.ceil((height - ov) / (self.band_height - ov)))
+        size = math.ceil((height + (n - 1) * ov) / n)
+        step = size - ov
+        return [(k * step, height if k == n - 1 else k * step + size) for k in range(n)]
 
     @staticmethod
     def _join_bands(originals: list[Region], reads: list[Region],
@@ -586,9 +608,11 @@ class Pipeline:
                 region.status = bad[0] if bad else "ok"
             else:
                 region.status = "chunked_partial" if bad else "ok"
-            raw = [b.text_primary for b in bands if b.text_primary]
-            if raw:
-                region.text_primary = "\n".join(raw)
+            if any(b.text_primary for b in bands):
+                # the whole region's raw read: each band's untruncated read where it
+                # has one, its kept text otherwise, stitched like the text
+                region.text_primary = chunking.merge_chunk_texts(
+                    [b.text_primary or b.text for b in bands if b.text_primary or b.text])
             out.append(region)
         return out
 
@@ -680,7 +704,7 @@ class Pipeline:
             # MinerU) reads them all up front; the recovery ladder still runs
             # per region on the results.
             batch = getattr(self.recognizer, "recognize_regions", None)
-            groups = None
+            groups, tried = None, set()
             if self.band_height:
                 # Tall regions go in as bands, read in the same call as every
                 # other region so a batching recognizer still batches them.
@@ -690,12 +714,19 @@ class Pipeline:
                     reads = batch(layout.image, reads)
                 else:
                     reads = [self.recognizer.recognize(r) for r in reads]
+                tried: set[int] = set()
                 if self.chunk_tall_regions:
                     # A band that looped or timed out is re-read in smaller
                     # bands now; once joined, its region is chunked_partial and
-                    # the ladder below would no longer retry it.
-                    reads = [self._chunk_region(r) if self._needs_chunking(r) else r
-                             for r in reads]
+                    # the ladder below would no longer retry it. Regions read
+                    # whole (one-band groups) are left to the ladder.
+                    for k, (start, n) in enumerate(groups):
+                        if n == 1:
+                            continue
+                        for j in range(start, start + n):
+                            if self._needs_chunking(reads[j]):
+                                reads[j] = self._chunk_region(reads[j])
+                                tried.add(k)
                 layout.regions = self._join_bands(originals, reads, groups)
             elif batch is not None:
                 layout.regions = batch(layout.image, layout.regions)
@@ -704,7 +735,8 @@ class Pipeline:
                     region = self.recognizer.recognize(region)
                 # Escalation ladder: primary -> chunked re-OCR (same model, for
                 # a tall region that timed out or looped) -> fallback recognizer.
-                if self.chunk_tall_regions and self._needs_chunking(region):
+                if (self.chunk_tall_regions and self._needs_chunking(region)
+                        and not (groups is not None and i in tried)):
                     region = self._chunk_region(region)
                 if isinstance(self.fallback, RegionRecognizer):
                     region = self._apply_region_fallback(region)

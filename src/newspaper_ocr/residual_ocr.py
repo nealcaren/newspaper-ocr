@@ -51,13 +51,6 @@ from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
 
 
-def _overlap(a: BBox, b: BBox) -> float:
-    """Fraction of box *a* inside box *b*."""
-    ix = max(0, min(a.x1, b.x1) - max(a.x0, b.x0))
-    iy = max(0, min(a.y1, b.y1) - max(a.y0, b.y0))
-    return ix * iy / max(1, (a.x1 - a.x0) * (a.y1 - a.y0))
-
-
 class ResidualOcr:
     """Recover detector-missed text via a mask-and-re-OCR second pass.
 
@@ -283,6 +276,8 @@ class ResidualOcr:
         self._resolve_scale(regions, layout.image.width)
         ink = self._ink_mask(layout.image, regions)
         box_colW = None                     # set when the ink scale replaces the box scale
+        # Only when no geometry knob is pinned: a caller who pins one has chosen a
+        # scale, and mixing a pinned knob with ink-derived ones would be neither.
         if all(v is None for v in self._overrides.values()):
             ink_colW = self._ink_column_width(ink)
             if ink_colW and self.colW > self.INK_SCALE_RATIO * ink_colW:
@@ -302,20 +297,24 @@ class ResidualOcr:
                 break
 
             blocks = self._find_blocks(uncovered)
+            recovered = self._recognize_blocks(layout.image, blocks, covered) if blocks else []
             if box_colW is not None:
-                # Both scales: the ink scale finds a column the box scale took
-                # for line ends; the box scale keeps display type the ink
-                # scale's glyph sizes would reject.
+                # Both scales, without reading any ink twice: the ink scale finds a
+                # column the box scale took for line ends; then the box scale looks
+                # only at the ink those blocks left (display type the ink scale's
+                # glyph sizes reject), and reads it with them masked out.
                 ink_colW = self.colW
+                covered2 = covered | self._box_mask(ink.shape, blocks)
                 self._set_scale(box_colW)
-                blocks += [b for b in self._find_blocks(uncovered)
-                           if not any(_overlap(b, c) > 0.5 for c in blocks)]
+                extra = self._find_blocks(ink & ~covered2)
                 self._set_scale(ink_colW)
+                if extra:
+                    recovered += self._recognize_blocks(layout.image, extra, covered2)
+                blocks = blocks + extra
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
-            recovered = self._recognize_blocks(layout.image, blocks, covered)
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
             if not recovered:
                 break
@@ -451,6 +450,10 @@ class ResidualOcr:
                  & (cwid <= self.GLYPH_MAX_W) & (area >= self.GLYPH_MIN_AREA))
         return (glyph.sum() >= self.GATE_MIN_GLYPHS
                 and area[glyph].sum() >= self.GATE_GLYPH_INK * n_ink)
+
+    def _box_mask(self, shape: tuple[int, int], boxes: list[BBox]) -> np.ndarray:
+        """Boolean mask: True inside any of *boxes* (grown by ``pad``)."""
+        return self._covered_mask(shape, [Region(bbox=b, image=None, label=self.label) for b in boxes])
 
     def _covered_mask(self, shape: tuple[int, int],
                       regions: list[Region]) -> np.ndarray:
