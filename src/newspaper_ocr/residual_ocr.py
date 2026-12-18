@@ -66,6 +66,10 @@ class ResidualOcr:
     ``max_block_w``) default to ``None``, meaning "derive from this page's
     measured column width" (see :meth:`_resolve_scale` and :data:`_SCALE_FRAC`),
     so the pass adapts to a page's DPI and column count.  Pass an int to pin one.
+    Pinning any one of them also turns off ink scaling (reading a page whose
+    boxes merge columns at the column width measured from the ink, see
+    :meth:`_ink_column_width`): a caller who pins a knob has chosen a scale, and
+    mixing pinned and ink-derived knobs would be neither.
 
     min_block_area, min_block_w, min_block_h:
         A residual block smaller than any of these (px / px²) is discarded as a
@@ -208,13 +212,64 @@ class ResidualOcr:
                 colW = float(np.median(widths))
             elif median_w > 0:
                 colW = float(median_w)
-        self.colW = colW
+        self._set_scale(colW)
 
+    def _set_scale(self, colW: float) -> None:
+        """Set the column width and every un-pinned geometry knob from it."""
+        self.colW = colW
         for name, frac in self._SCALE_FRAC.items():
             if self._overrides[name] is None:
                 setattr(self, name, max(1, round(frac * colW)))
         if self._overrides["min_block_area"] is None:
             self.min_block_area = round(self._AREA_FRAC * colW ** 2)
+
+    #: The ink-measured column width replaces the box-measured one when the
+    #: boxes say columns are more than this many times wider (see recover).
+    INK_SCALE_RATIO = 1.6
+
+    @staticmethod
+    def _ink_column_width(ink: np.ndarray, n_strips: int = 12) -> float | None:
+        """Median width of the page's text columns, measured from the ink
+        itself rather than from the detected boxes.
+
+        The page is cut into *n_strips* horizontal strips; in each, the
+        vertical ink profile's gutters (runs under 15% of that strip's own
+        median ink) separate column spans, and spans 3-35% of the page wide are
+        kept.  Strips are profiled separately so a headline or cut that bridges
+        a gutter in one strip doesn't erase it everywhere; the median over all
+        strips' spans is the estimate.  On 60 Chronicling America pages it came
+        within 0.75-1.33x of the box-measured width on 93% of the pages with
+        40+ boxes (median ratio 0.96).
+
+        The boxes are the usual scale, but a layout model sometimes boxes
+        several columns as one region (three columns of prose as a ``table`` on
+        a 1901 *Potosi Journal* page, giving a 1,225-px column for ~300-px
+        type), and the text-likeness gate then rejects a whole unboxed column
+        as a strip of line ends.  None when fewer than six spans are found.
+        """
+        h, w = ink.shape
+        if w < 50 or h < n_strips or not ink.any():
+            return None
+        k = max(3, w // 400)
+        spans: list[int] = []
+        for i in range(n_strips):
+            prof = ink[i * h // n_strips:(i + 1) * h // n_strips].mean(axis=0)
+            prof = np.convolve(prof, np.ones(k) / k, mode="same")
+            nz = prof[prof > 0]
+            if nz.size < 0.2 * w:
+                continue
+            text = prof >= 0.15 * float(np.median(nz))
+            x = 0
+            while x < w:
+                if text[x]:
+                    x0 = x
+                    while x < w and text[x]:
+                        x += 1
+                    if 0.03 * w <= x - x0 <= 0.35 * w:
+                        spans.append(x - x0)
+                else:
+                    x += 1
+        return float(np.median(spans)) if len(spans) >= 6 else None
 
     # -- public entry -----------------------------------------------------------
     def recover(self, layout: PageLayout) -> PageLayout:
@@ -224,34 +279,65 @@ class ResidualOcr:
         regions = list(base)
         self._resolve_scale(regions, layout.image.width)
         ink = self._ink_mask(layout.image, regions)
+        box_colW = None                     # set when the ink scale replaces the box scale
+        # Only when no geometry knob is pinned: a caller who pins one has chosen a
+        # scale, and mixing a pinned knob with ink-derived ones would be neither.
+        if all(v is None for v in self._overrides.values()):
+            ink_colW = self._ink_column_width(ink)
+            if ink_colW and self.colW > self.INK_SCALE_RATIO * ink_colW:
+                self.actions.append(("ink_scale", round(self.colW), round(ink_colW)))
+                box_colW = self.colW
+                self._set_scale(ink_colW)
         total_ink = int(ink.sum())
         if total_ink == 0:
             return self._rebuild(layout, regions)
 
+        # The detector's boxes (grown by pad) are covered for good. Ink a
+        # residual crop has read with text is tracked by pixel, not by the
+        # crop's rectangle: a rectangle also spans ink that was masked out of
+        # it or that another crop failed to read.
+        det_covered = self._covered_mask(ink.shape, regions)
+        read = np.zeros_like(ink)
+        retry: list[BBox] = []           # blocks whose read failed: tried once more, as they were
+        exhausted: list[BBox] = []       # blocks whose retry failed too: not read again
         for _ in range(self.max_passes):
-            covered = self._covered_mask(ink.shape, regions)
-            uncovered = ink & ~covered
+            uncovered = ink & ~det_covered & ~read
             frac = uncovered.sum() / total_ink
-            if frac < self.run_if_uncovered_ink:
+            if frac < self.run_if_uncovered_ink and not retry:
                 self.actions.append(("skip", round(float(frac), 4)))
                 break
 
-            textish = self._remove_rules(uncovered)
-            blocks = [b for b in self._blocks(textish) if self._text_like(textish, b)]
+            blocks = self._find_blocks(uncovered)
+            if box_colW is not None:
+                # Both scales, each judged on its own geometry against the same
+                # uncovered ink: the ink scale finds a column the box scale took
+                # for line ends; the box scale finds display type the ink
+                # scale's glyph sizes reject. Ink-scale blocks are read first;
+                # each crop is masked to the ink no earlier crop was sent.
+                ink_colW = self.colW
+                self._set_scale(box_colW)
+                blocks = blocks + self._find_blocks(uncovered)
+                self._set_scale(ink_colW)
+            # A failed read is retried with the block it had, not rediscovered:
+            # once the blocks around it are read, the leftover may no longer
+            # pass the gates that found it.
+            blocks = retry + [b for b in blocks if b not in retry and b not in exhausted]
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
-            recovered = self._recognize_blocks(layout.image, blocks, covered)
+            recovered, got, failed = self._recognize_blocks(layout.image, blocks, det_covered | read, uncovered)
+            exhausted += [b for b in failed if b in retry]
+            retry = [b for b in failed if b not in retry and b not in exhausted]
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
-            if not recovered:
-                break
             regions = regions + recovered
+            read |= got
+            if not recovered and not retry:
+                break
 
-            # Convergence: if what these blocks covered is a tiny slice of page
-            # ink, another pass won't find much either.
-            gained = self._covered_mask(ink.shape, recovered) & ink
-            if gained.sum() / total_ink < self.min_gain_ink:
+            # Convergence: if what these blocks read is a tiny slice of page
+            # ink, another pass won't find much either (unless a read to retry).
+            if (got & ink).sum() / total_ink < self.min_gain_ink and not retry:
                 break
 
         # Keep pass 1's order and slot the recovered blocks into it. Re-sorting
@@ -260,6 +346,11 @@ class ResidualOcr:
         from newspaper_ocr.layout_processor import insert_in_order
         regions = insert_in_order(base, regions[len(base):])
         return self._rebuild(layout, regions)
+
+    def _find_blocks(self, uncovered: np.ndarray) -> list[BBox]:
+        """Text-like residual blocks in the uncovered ink, at the current scale."""
+        textish = self._remove_rules(uncovered)
+        return [b for b in self._blocks(textish) if self._text_like(textish, b)]
 
     # -- ink / coverage masks ---------------------------------------------------
     def _ink_mask(self, page_img, regions: list[Region] | None = None) -> np.ndarray:
@@ -510,14 +601,26 @@ class ResidualOcr:
             return None
         return BBox(bx0, by0, bx1, by1)
 
-    def _recognize_blocks(self, page_img, blocks: list[BBox],
-                          covered: np.ndarray | None = None) -> list[Region]:
-        """Re-OCR each residual block; keep only the ones that yield text.
+    #: A crop that earlier crops partly used up is sent only if what is left of
+    #: its ink is at least this share of the block's uncovered ink, and at least
+    #: FRESH_MIN_AREA x the current scale's min_block_area (in ink pixels):
+    #: leftover specks aren't worth a read. Untouched blocks are always sent.
+    FRESH_FRAC = 0.1
+    FRESH_MIN_AREA = 0.25
 
-        When *covered* is given, crops come from a copy of the page with the
-        covered area painted white, so the recognizer sees only the ink no box
-        read.  Without it, a block whose rectangle spans already-read regions
-        (common: a page-tall column strip) would be read again whole.
+    def _recognize_blocks(self, page_img, blocks: list[BBox],
+                          covered: np.ndarray | None = None,
+                          todo: np.ndarray | None = None,
+                          ) -> tuple[list[Region], np.ndarray | None, list[BBox]]:
+        """Re-OCR each residual block, in order; keep the ones that yield text.
+
+        When *covered* is given, each crop comes from the page with the covered
+        area painted white, plus every pixel an earlier block in this call was
+        already sent (read or not), so no pixel reaches the recognizer twice.
+        A block with too little of *todo*'s ink left to send (FRESH_FRAC,
+        FRESH_MIN_AREA) is skipped. Returns the regions read with text, the mask
+        of pixels those crops showed (None without *covered*; only those count
+        as read), and the blocks whose read failed (empty, timeout, error).
 
         A residual block is a whole region (a column strip), so it is OCR'd with
         ``recognize_region`` when the recognizer offers it (line recognizers such
@@ -525,19 +628,43 @@ class ResidualOcr:
         GLM-OCR).  This lets the pass improve line- and region-level engines alike.
         """
         region_ocr = getattr(self.recognizer, "recognize_region", None)
+        hidden = got = arr = None
         if covered is not None:
             arr = np.array(page_img.convert("RGB"))
-            arr[covered] = 255
-            page_img = Image.fromarray(arr)
+            hidden = covered.copy()
+            arr[hidden] = 255
+            got = np.zeros_like(covered)
         out: list[Region] = []
+        failed: list[BBox] = []
+        min_fresh = self.FRESH_MIN_AREA * self.min_block_area
         for b in blocks:
-            crop = page_img.crop(b.to_tuple())
+            x0, y0, x1, y1 = b.to_tuple()
+            if hidden is not None:
+                fresh = ~hidden[y0:y1, x0:x1]
+                if todo is not None:
+                    mine = todo[y0:y1, x0:x1]
+                    total, left = int(mine.sum()), int((mine & fresh).sum())
+                    # The floor is for what earlier crops left over; a block nothing
+                    # has touched passed the gates on its own and is always read.
+                    if left == 0 or (left < total and (left < min_fresh or left < self.FRESH_FRAC * total)):
+                        continue
+                crop = Image.fromarray(arr[y0:y1, x0:x1].copy())
+            else:
+                crop = page_img.crop((x0, y0, x1, y1))
             region = Region(bbox=b, image=crop, label=self.label)
             r = region_ocr(region) if callable(region_ocr) else self.recognizer.recognize(region)
-            if (r.text or "").strip():
+            ok = bool((r.text or "").strip()) and r.status not in ("timeout", "error")
+            if hidden is not None:
+                if ok:
+                    got[y0:y1, x0:x1] |= fresh
+                hidden[y0:y1, x0:x1] = True
+                arr[y0:y1, x0:x1] = 255
+            if ok:
                 r.engine = "residual"
                 out.append(r)
-        return out
+            else:
+                failed.append(b)
+        return out, got, failed
 
     # -- merge + re-sort --------------------------------------------------------
     @staticmethod

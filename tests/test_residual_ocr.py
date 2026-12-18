@@ -388,3 +388,228 @@ def test_double_line_border_starts_no_read():
     rec = FakeRecognizer()
     ResidualOcr(rec).recover(layout)
     assert rec.seen == []
+
+
+def _type(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
+    """Like _ink, but each row of glyphs starts at a different offset, as real
+    lines of type do; _ink's glyphs line up in every row, so the gaps between
+    them read as empty pixel columns in a vertical ink profile."""
+    x0, y0, x1, y1 = box
+    for i, y in enumerate(range(y0, y1 - 12 + 1, 20)):
+        for x in range(x0 + (i * 5) % 12, x1 - 8 + 1, 12):
+            arr[y:y + 12, x:x + 8] = 0
+
+
+def _columns(arr: np.ndarray, n: int = 6, col_w: int = 160, gutter: int = 40,
+             y0: int = 40, y1: int = 760) -> list[tuple[int, int, int, int]]:
+    """Paint *n* columns of type; return their boxes."""
+    boxes = []
+    for i in range(n):
+        x0 = 20 + i * (col_w + gutter)
+        box = (x0, y0, x0 + col_w, y1)
+        _type(arr, box)
+        boxes.append(box)
+    return boxes
+
+
+def test_ink_column_width_measures_the_columns():
+    arr = _page(1240, 800)
+    _columns(arr)
+    ink = ResidualOcr(FakeRecognizer())._ink_mask(Image.fromarray(arr))
+    est = ResidualOcr._ink_column_width(ink)
+    assert est is not None and 140 <= est <= 180
+
+
+def test_merged_columns_dont_hide_an_unboxed_column():
+    """One box over five columns makes the box-measured column width several
+    times too wide, so the unboxed first column looked like a strip of line
+    ends; the ink-measured width lets it through (a 1901 Potosi Journal page)."""
+    arr = _page(1240, 800)
+    cols = _columns(arr)
+    merged = (cols[1][0], cols[1][1], cols[-1][2], cols[-1][3])
+    layout = _layout(arr, [_region(merged)])
+    res = ResidualOcr(FakeRecognizer(text="COLUMN ONE"), min_gain_ink=1.0)
+    out = res.recover(layout)
+    assert any(a[0] == "ink_scale" for a in res.actions)
+    recovered = [r for r in out.regions if r.engine == "residual"]
+    assert recovered and all(r.bbox.x1 <= cols[1][0] for r in recovered)
+    assert recovered[0].text == "COLUMN ONE"
+
+
+def test_ink_scale_leaves_a_well_boxed_page_alone():
+    arr = _page(1240, 800)
+    cols = _columns(arr)
+    layout = _layout(arr, [_region(c) for c in cols[1:]])
+    res = ResidualOcr(FakeRecognizer(), min_gain_ink=1.0)
+    res.recover(layout)
+    assert not any(a[0] == "ink_scale" for a in res.actions)
+
+
+def _display(arr: np.ndarray, box: tuple[int, int, int, int]) -> None:
+    """Large display type: rows of 26 x 38 px glyphs (too tall for the ink scale's glyph gate)."""
+    x0, y0, x1, y1 = box
+    for i, y in enumerate(range(y0, y1 - 38 + 1, 52)):
+        for x in range(x0 + (i * 11) % 34, x1 - 26 + 1, 34):
+            arr[y:y + 38, x:x + 26] = 0
+
+
+class CropRecorder(FakeRecognizer):
+    """FakeRecognizer that keeps each crop; ``texts`` scripts the replies."""
+
+    def __init__(self, text="READ", texts=None):
+        super().__init__(text=text)
+        self.crops, self.texts = [], list(texts or [])
+
+    def recognize(self, region):
+        r = super().recognize(region)
+        if self.texts:
+            t = self.texts.pop(0)
+            r.text, r.status = (t, "ok") if t != "TIMEOUT" else ("[OCR timeout]", "timeout")
+        self.crops.append((region.bbox, np.asarray(region.image.convert("L")),
+                           bool(r.text) and r.status == "ok"))
+        return r
+
+
+def _sent(rec: CropRecorder, shape, only_read=False) -> np.ndarray:
+    """Page-space count of the dark pixels each crop showed the recognizer."""
+    n = np.zeros(shape[:2], dtype=int)
+    for b, a, ok in rec.crops:
+        if only_read and not ok:
+            continue
+        n[b.y0:b.y0 + a.shape[0], b.x0:b.x0 + a.shape[1]] += a < 128
+    return n
+
+
+def _display_page(display_w, gap=40, ncols=6, text_end=500):
+    """A wide unboxed column (type above display type) left of *ncols* boxed
+    160-px columns that one detector box merges."""
+    arr = _page(1400, 800)
+    _type(arr, (20, 40, 20 + display_w, text_end))
+    _display(arr, (20, text_end + gap, 20 + display_w, 770))
+    cols = []
+    for i in range(ncols):
+        x0 = 340 + i * 175
+        _type(arr, (x0, 40, x0 + 160, 760)); cols.append((x0, 40, x0 + 160, 760))
+    return arr, (cols[0][0], 40, cols[-1][2], 760)
+
+
+def test_two_unboxed_columns_are_each_read_once():
+    """Codex review of #66: a box-scale block spanning both ink-scale columns was
+    kept too, so both columns were read twice."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(text="COL")
+    res = ResidualOcr(rec, min_gain_ink=1.0)
+    res.recover(_layout(arr, [_region(merged)]))
+    assert any(a[0] == "ink_scale" for a in res.actions)
+    n = _sent(rec, arr.shape)
+    left = arr[:, :cols[2][0] - 10].min(axis=-1) < 128
+    assert n.max() == 1 and (n[:, :cols[2][0] - 10][left] == 1).all()
+
+
+@pytest.mark.parametrize("display_w,gap,ncols,text_end", [(280, 40, 6, 500), (240, 40, 6, 500),
+                                                         (200, 14, 3, 552)])
+def test_display_type_is_sent_once_with_the_type_above_it(display_w, gap, ncols, text_end):
+    """Codex review of #66: the box scale must still find display type the ink
+    scale rejects (240 px: the leftover alone failed the box-scale width gate),
+    and every ink pixel of the column reaches the recognizer exactly once (the
+    padded mask of the ink-scale crop hid a 6-px strip from both crops)."""
+    arr, merged = _display_page(display_w, gap, ncols, text_end)
+    rec = CropRecorder()
+    res = ResidualOcr(rec, min_gain_ink=1.0)
+    res.recover(_layout(arr, [_region(merged)]))
+    assert any(a[0] == "ink_scale" for a in res.actions), res.actions
+    n = _sent(rec, arr.shape)
+    col = arr[:, :20 + display_w + 10].min(axis=-1) < 128
+    assert (n[:, :20 + display_w + 10][col] == 1).all(), int((n[:, :20 + display_w + 10][col] == 0).sum())
+
+
+def test_a_failed_read_is_retried_not_hidden():
+    """Codex review of #66: an ink-scale crop that came back empty was still
+    masked as covered, and the box crop's rectangle then hid it for good."""
+    arr, merged = _display_page(280)
+    rec = CropRecorder(texts=[""])                   # first read empty, the rest read
+    res = ResidualOcr(rec)
+    res.recover(_layout(arr, [_region(merged)]))
+    got = _sent(rec, arr.shape, only_read=True)
+    col = arr[:, :310].min(axis=-1) < 128
+    assert (got[:, :310][col] >= 1).all()
+
+
+def test_an_empty_read_is_retried_once_not_more():
+    """A read that comes back empty is retried once, in the next pass, with the
+    same block; never re-sent inside its own pass, never a third time."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(texts=["", "READ", ""])        # col A empty, col B read, A's retry empty
+    res = ResidualOcr(rec, min_gain_ink=1.0, max_passes=3)
+    res.recover(_layout(arr, [_region(merged)]))
+    boxes = [b.to_tuple() for b, _, _ in rec.crops]
+    assert len(boxes) == 3 and boxes[2] == boxes[0]
+    assert _sent(rec, arr.shape).max() == 2
+
+
+def test_a_speck_left_after_masking_is_not_sent():
+    """Codex round 3: one dark pixel in a gutter made the box-scale candidate
+    send a 338 x 712 crop with nothing else in it."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    arr[400, 189] = 0
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder()
+    ResidualOcr(rec, min_gain_ink=1.0).recover(_layout(arr, [_region(merged)]))
+    assert len(rec.crops) == 2
+
+
+def test_a_timeout_placeholder_is_not_a_read():
+    """Codex round 3: "[OCR timeout]" counted as text, so the column was marked read."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(texts=["TIMEOUT"])
+    ResidualOcr(rec).recover(_layout(arr, [_region(merged)]))
+    got = _sent(rec, arr.shape, only_read=True)
+    left = arr[:, :cols[2][0] - 10].min(axis=-1) < 128
+    assert (got[:, :cols[2][0] - 10][left] >= 1).all()
+
+
+@pytest.mark.parametrize("display_w,gap,ncols,text_end", [(240, 40, 6, 500), (200, 14, 3, 552)])
+def test_an_empty_display_read_is_retried_with_its_own_block(display_w, gap, ncols, text_end):
+    """Codex round 3: the type crop read, the display crop came back empty, and
+    the leftover display type no longer passed the gates on the next pass."""
+    arr, merged = _display_page(display_w, gap, ncols, text_end)
+    rec = CropRecorder(texts=["READ", ""])
+    ResidualOcr(rec).recover(_layout(arr, [_region(merged)]))
+    got = _sent(rec, arr.shape, only_read=True)
+    col = arr[:, :20 + display_w + 10].min(axis=-1) < 128
+    assert (got[:, :20 + display_w + 10][col] >= 1).all()
+
+
+def test_a_small_untouched_block_is_read():
+    """Codex round 4: a two-line notice (256 x 41, 1,565 ink px) passed the
+    gates but fell under the fresh-ink floor (0.25 x min_block_area = 1,990 at
+    a 665-px scale), which is meant for what earlier crops left over."""
+    arr = _page(1240, 800)
+    _type(arr, (100, 300, 200, 341))                 # a short notice: little ink, all of it fresh
+    rec = CropRecorder()
+    res = ResidualOcr(rec)
+    res._set_scale(665)
+    ink = res._ink_mask(Image.fromarray(arr))
+    assert 0 < ink[300:341, 100:200].sum() < res.FRESH_MIN_AREA * res.min_block_area
+    covered = np.zeros_like(ink)
+    out, got, failed = res._recognize_blocks(Image.fromarray(arr), [BBox(96, 296, 204, 345)], covered, ink)
+    assert len(rec.crops) == 1 and len(out) == 1
+
+
+def test_an_exhausted_retry_is_not_rediscovered():
+    """Codex round 4: a block whose retry also failed was found again in later
+    passes and sent each time (4 times over 4 passes)."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(texts=["", "", "", "READ", "", ""])
+    ResidualOcr(rec, max_passes=4).recover(_layout(arr, [_region(merged)]))
+    first = rec.crops[0][0].to_tuple()
+    assert sum(b.to_tuple() == first for b, _, _ in rec.crops) == 2
