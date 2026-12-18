@@ -58,3 +58,87 @@ def test_plain_text_unchanged():
 def test_table_is_not_a_repetition_loop():
     assert not repetition.has_repetition(BOX_SCORE)
     assert repetition.has_repetition("the same phrase again " * 10)
+
+
+
+class TestGlmOcrMarkup:
+    """GLM-OCR's forms, from the as-reocr gated reads (1.6M articles: LaTeX
+    fractions in ~6,000 boxes, markdown tables in ~1,600)."""
+
+    def test_markdown_table_to_rows(self):
+        t = "# BONDS\n\n| | Bid. | Asked |\n| :--- | :--- | :--- |\n| North Carolina 6's | — | 137½ |\n| Virginia 3's | 70 | 71 |"
+        assert to_plain(t) == "BONDS\n\n\tBid.\tAsked\nNorth Carolina 6's\t—\t137½\nVirginia 3's\t70\t71"
+
+    def test_a_stray_pipe_is_not_a_table(self):
+        assert to_plain("Pay $5 | or more | each") == "Pay $5 | or more | each"
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("Board adjourned to $10\\frac{1}{2}$ a. m.", "Board adjourned to 10½ a. m."),
+        ("Uplands $9\\frac{3}{4}@9\\frac{7}{8}; Orleans 10@10\\frac{1}{8}.", "Uplands $9¾@9⅞; Orleans 10@10⅛."),
+        ("in 7:43\\frac12 and 7:36\\frac12.", "in 7:43½ and 7:36½."),
+        ("Emma Pine: $N^{1/2}$ of the nw<sup>1/2</sup> of sec 3, $776.", "Emma Pine: N½ of the nw½ of sec 3, $776."),
+        ("in 2.40$\\frac{3}{4}$.", "in 2.40¾."),
+    ])
+    def test_glm_fractions(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    def test_prices_are_not_math(self):
+        t = "Wheat $1.25 to $1.30; corn $9.99 and $10."
+        assert to_plain(t) == t
+
+
+class TestGlmMarkupDoesNoHarm:
+    """Codex review of #70: numbers, prices, MinerU superscripts and pipes that
+    aren't tables must come through unchanged (or correctly converted)."""
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$10\\frac12$ o'clock", "10½ o'clock"),                 # fraction before command stripping
+        ("$1\\frac{1}{2} to $2", "$1½ to $2"),                   # prices around a fraction
+        ("$1 \\cash {only}   to $2", "$1 \\cash {only}   to $2"),  # not math: left alone
+        ("$x_{2}$", "x_2"),
+        ("Pay $3 or $4 at the door.", "Pay $3 or $4 at the door."),
+    ])
+    def test_wrapped_fractions_and_prices(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("\\(x^{15} y^{16}\\)", "x^15 y^16"),                    # powers, as on main
+        ("\\(10^{150}\\)", "10^150"),
+        ("\\(4^{12}\\)", "4½"),                                   # MinerU's printed fraction, as on main
+    ])
+    def test_mineru_superscripts_as_on_main(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("A | B\n-----\nC", "A | B\n-----\nC"),                  # a bare divider isn't a table rule
+        ("| NEWS |\n-----", "| NEWS |\n-----"),
+        ("|A|B|\n|---|---|\n||7|", "A\tB\n\t7"),                  # an empty cell keeps its column
+        ("| | Bid. | Asked |\n| :--- | :--- | :--- |\n| N.C. 6's | — | 137½ |", "\tBid.\tAsked\nN.C. 6's\t—\t137½"),
+        ("|A|B|\n|---|---|---|\n|1|2|", "|A|B|\n|---|---|---|\n|1|2|"),  # rule doesn't fit the header
+    ])
+    def test_tables_only_when_they_are_tables(self, raw, plain):
+        assert to_plain(raw) == plain
+
+
+class TestFractionsAndPrices:
+    """Codex round 2 of #70: a mixed fraction must stay the same number, and a
+    price range keeps its dollar signs."""
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$9\\frac{7}{8}$", "9⅞"),
+        ("$9\\frac78$", "9⅞"),
+        ("$10\\frac{1}{16}$", "10 1/16"),           # no glyph: a space, not "101/16"
+        ("$10\\frac{1} {2}$", "10½"),
+    ])
+    def test_mixed_fractions(self, raw, plain):
+        assert to_plain(raw) == plain
+
+    @pytest.mark.parametrize("raw,plain", [
+        ("$1\\frac12-$2", "$1½-$2"),
+        ("$1\\frac{1}{2}–$2", "$1½–$2"),
+        ("$1\\frac12@$2", "$1½@$2"),
+        ("$1\\frac{1}{2}-$2\\frac{1}{4}", "$1½-$2¼"),
+        ("\\$1\\frac12-\\$2", "$1½-$2"),            # escaped dollars aren't delimiters
+    ])
+    def test_price_ranges_keep_their_dollars(self, raw, plain):
+        assert to_plain(raw) == plain

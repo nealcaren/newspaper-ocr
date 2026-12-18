@@ -16,7 +16,12 @@ Text that merely contains ``<`` is left alone.
 reads a printed dollar sign as an opening ``\\(`` with no closing ``\\)``; a
 lone opener becomes ``$`` again.
 
-*Markdown* hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
+GLM-OCR writes math as ``$...$`` instead (``$10\\frac{1}{2}$``), and fractions as
+``\\frac12`` or ``N^{1/2}``; a ``$`` span is treated as math only if it holds a
+LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commoner.
+
+*Markdown* pipe tables become one line per row with tab-separated cells, like
+HTML tables.  Hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
 markers are removed.  Single-``*`` italics are left alone — newspapers use
 asterisks for footnotes and bylines.
 """
@@ -78,6 +83,11 @@ def _strip_html(text: str) -> str:
 
 # Superscript digit pairs MinerU writes for printed fractions, e.g. "4\(^{12}\)".
 _FRACTIONS = {"12": "½", "14": "¼", "34": "¾", "13": "⅓", "23": "⅔", "18": "⅛"}
+# Where the fraction is explicit (\frac, ^{a/b}, <sup>a/b</sup>), more glyphs are
+# safe; an inferred superscript pair ("4^{12}") keeps to the six above, since
+# "x^{15}" is a power far more often than ⅕.
+_EXPLICIT_FRACTIONS = {**_FRACTIONS, "38": "⅜", "58": "⅝", "78": "⅞", "15": "⅕", "25": "⅖",
+                       "35": "⅗", "45": "⅘", "16": "⅙", "56": "⅚"}
 _SYMBOLS = {
     r"\therefore": "∴", r"\circ": "°", r"\times": "×", r"\cdot": "·",
     r"\prime": "′", r"\pm": "±", r"\div": "÷", r"\lbrack": "[", r"\rbrack": "]",
@@ -86,10 +96,42 @@ _SYMBOLS = {
 _MATH_SPAN = re.compile(r"\\\((.*?)\\\)|\\\[(.*?)\\\]", re.DOTALL)
 _FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{([^{}]*)\}")
-_SUPER_PAIR = re.compile(r"\^\s*\{?\s*(\d)\s*(\d)\s*\}?")
+_SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
+# "N^{1/2}", "\frac12": fraction forms GLM-OCR writes inline.
+_SUPER_SLASH = re.compile(r"\^\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
+_FRAC_BARE = re.compile(r"\\[dt]?frac\s*(\d)(\d)(?!\d)")
+# GLM-OCR wraps math in $...$; printed dollar signs are far commoner, so only a
+# span with a LaTeX command or a ^{ / _{ group in it (and no plain words) is math.
+_SUP_FRAC = re.compile(r"<sup>\s*(\d)\s*/\s*(\d+)\s*</sup>", re.I)
+_LATEXY = re.compile(r"\\[a-zA-Z]|[\^_]\s*\{")
+
+
+def _fraction(a: str, b: str) -> str:
+    return _EXPLICIT_FRACTIONS.get(a.strip() + b.strip(), f"{a.strip()}/{b.strip()}")
+
+
+def _frac_sub(rx: re.Pattern, text: str) -> str:
+    """Replace explicit fractions with their glyph; one without a glyph right
+    after a whole number gets a space ("10\\frac{1}{16}" -> "10 1/16", not
+    "101/16")."""
+    def rep(m):
+        f = _fraction(m[1], m[2])
+        return " " + f if "/" in f and m.start() > 0 and m.string[m.start() - 1].isdigit() else f
+    return rx.sub(rep, text)
+
+
+def _bare_fractions(text: str) -> str:
+    """Fractions written as LaTeX outside any math span."""
+    for rx in (_FRAC, _FRAC_BARE, _SUPER_SLASH):
+        text = _frac_sub(rx, text)
+    return text
 
 
 def _flatten_math(body: str) -> str:
+    # Explicit fractions first, braced ones included: the generic cleanup below
+    # would strip "\\frac" from "\\frac12" and leave "12", and unwrapping
+    # "9\\frac{7}{8}" falls back to "97/8".
+    body = _bare_fractions(body)
     for cmd, sym in _SYMBOLS.items():
         body = body.replace(cmd, sym)
     body = re.sub(r"\\(?:left|right)\b\s*", "", body)
@@ -100,12 +142,8 @@ def _flatten_math(body: str) -> str:
     while prev != body:
         prev = body
         body = re.sub(r"(?<![}a-z])\{([^{}]*)\}", r"\1", body)
-    body = _FRAC.sub(
-        lambda m: _FRACTIONS.get(m[1].strip() + m[2].strip(),
-                                 f"{m[1].strip()}/{m[2].strip()}"),
-        body,
-    )
-    body = _SUPER_PAIR.sub(lambda m: _FRACTIONS.get(m[1] + m[2], m[0]), body)
+    body = _frac_sub(_FRAC, body)          # fractions whose arguments were nested
+    body = _SUPER_PAIR.sub(lambda m: _FRACTIONS.get((m[1] or m[3]) + (m[2] or m[4]), m[0]), body)
     body = re.sub(r"\^\s*(?=[°′])", "", body)  # "32^{\circ}" -> "32°"
     body = re.sub(r"\\[a-zA-Z]+\s*", "", body)  # anything else unknown
     body = body.replace("{", "").replace("}", "")
@@ -122,6 +160,92 @@ def _strip_latex(text: str) -> str:
     return re.sub(r"\\\(\s*", "$", text)
 
 
+_PLAIN_WORD = re.compile(r"(?<![\\A-Za-z])[A-Za-z]{2,}")
+
+
+def _is_math(body: str) -> bool:
+    """A $...$ span is math only with LaTeX in it and no plain words outside
+    commands: "$1\\frac{1}{2} to $" is a price, a fraction and a price."""
+    if not _LATEXY.search(body) or body != body.strip():
+        return False
+    bare = re.sub(r"\\[a-zA-Z]+|\{[^{}]*\}", " ", body)
+    return not _PLAIN_WORD.search(bare)
+
+
+def _strip_dollar_latex(text: str) -> str:
+    """GLM-OCR's $...$ math, then bare fractions. A $ that doesn't open a math
+    span stays a dollar sign and doesn't use up the next $ either."""
+    def dollar(start):                    # next unescaped "$"
+        while (k := text.find("$", start)) > 0 and text[k - 1] == "\\":
+            start = k + 1
+        return k
+
+    out, i = [], 0
+    while True:
+        j = dollar(i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        k = dollar(j + 1)
+        nl = text.find("\n", j + 1)
+        # A "$" right before a digit is the next price's sign ("$1\\frac12-$2"):
+        # the span is a price range, not math.
+        if (k < 0 or (0 <= nl < k) or k - j > 81 or text[k + 1:k + 2].isdigit()
+                or not _is_math(text[j + 1:k])):
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        out.append(text[i:j] + _flatten_math(text[j + 1:k]))
+        i = k + 1
+    return _bare_fractions("".join(out)).replace("\\$", "$")   # an escaped "\\$" is a dollar sign
+
+
+_MD_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_MD_RULE_CELL = re.compile(r"^\s*:?-{3,}:?\s*$")
+
+
+def _md_cells(line: str) -> list[str]:
+    """Cells of a |-row: exactly one outer pipe stripped per side, so an empty
+    first or last cell keeps its place."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") else s
+    return [c.strip() for c in s.split("|")]
+
+
+def _is_md_rule(line: str, header: str | None) -> bool:
+    """A |---|---| rule (pipes required) with as many cells as the row above it."""
+    if "|" not in line or header is None or not _MD_ROW.match(header):
+        return False
+    cells = _md_cells(line)
+    return all(_MD_RULE_CELL.match(c) for c in cells) and len(cells) == len(_md_cells(header))
+
+
+def _strip_md_tables(text: str) -> str:
+    """Markdown pipe tables (timetables, returns, price lists) to one line per
+    row with tab-separated cells, as HTML tables are. A table is a |-row, a
+    |---| rule with the same number of cells, and the |-rows after it; a bare
+    "-----" divider or a stray "|" in text is left alone."""
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        if i + 1 < len(lines) and _MD_ROW.match(lines[i]) and _is_md_rule(lines[i + 1], lines[i]):
+            rows = [lines[i]]
+            j = i + 2
+            while j < len(lines) and _MD_ROW.match(lines[j]):
+                rows.append(lines[j])
+                j += 1
+            for ln in rows:
+                cells = _md_cells(ln)
+                if any(cells):
+                    out.append("\t".join(cells).rstrip("\t "))
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def _strip_markdown(text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
@@ -132,7 +256,13 @@ def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed."""
     if not text:
         return text
+    text = _SUP_FRAC.sub(lambda m: _fraction(m[1], m[2]), text)   # "nw<sup>1/2</sup>" -> "nw½"
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
-    return _strip_markdown(text).strip()
+    if "\\" in text or "^{" in text or "_{" in text:
+        text = _strip_dollar_latex(text)
+    if "|" in text:
+        text = _strip_md_tables(text)
+    # Not tabs: a table's empty first cell keeps its column.
+    return _strip_markdown(text).strip(" \n\r")

@@ -53,6 +53,7 @@ class Pipeline:
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
+        refusal_filter: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -148,6 +149,11 @@ class Pipeline:
             raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
+        # Cut the sentences a VLM writes about the image instead of a reading,
+        # from a list of ones seen in real output (refusal_filter).
+        if refusal_filter not in (False, True):
+            raise ValueError(f"refusal_filter must be True or False; got {refusal_filter!r}")
+        self.refusal_filter = refusal_filter
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -491,8 +497,117 @@ class Pipeline:
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
             text = strip_cjk(text) if not is_mostly_cjk(text) else ""
+            text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
             if read.status == "ok" and self._WORD.search(text):
                 r.text, r.status = text, "ok"
+        return layout
+
+    #: Upscale for re-reading a region where one word came back in CJK.
+    STRAY_SCALE = 1.5
+
+    def _strip_refusals(self, text: str) -> tuple[str, int]:
+        if not self.refusal_filter:
+            return text, 0
+        from newspaper_ocr.refusal_filter import strip_refusals
+        return strip_refusals(text)
+
+    #: A recovered word: Latin letters, spaces, ' and -; at most 30 chars, 3 words.
+    _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’ \-]*")
+    #: Characters of first-read text either side of a CJK run that anchor it in the re-read.
+    SPLICE_ANCHOR = 8
+
+    @classmethod
+    def _splice_recovered(cls, cjk_read: str, new: str) -> str | None:
+        """*cjk_read* with each CJK run replaced by what *new* has in its place.
+
+        A run is anchored by the first read's text just before and after it
+        (``SPLICE_ANCHOR`` chars, not past a neighbouring run). Each anchor must
+        occur in the re-read exactly once, in order; what lies between them is
+        the recovered text, with its own spacing ("The head船 appeared" +
+        "The headland appeared" -> "land"). It must be Latin letters (spaces,
+        ' and - allowed), at most 30 chars and 3 words, with no word repeated.
+        Nothing outside the runs changes, so a re-read that differs elsewhere
+        (a name, an amount) can't rewrite it. A run with no recovery is dropped;
+        None if no run was recovered.
+        """
+        from newspaper_ocr.script_filter import _CJK
+        runs = list(re.finditer(f"(?:{_CJK.pattern})+", cjk_read))
+        k = cls.SPLICE_ANCHOR
+        words: dict[int, str] = {}
+        for n, m in enumerate(runs):
+            lo = runs[n - 1].end() if n else 0
+            hi = runs[n + 1].start() if n + 1 < len(runs) else len(cjk_read)
+            before = cjk_read[max(lo, m.start() - k):m.start()]
+            after = cjk_read[m.end():min(hi, m.end() + k)]
+            if not before.strip() and not after.strip():
+                continue
+            if before:
+                if new.count(before) != 1:
+                    continue
+                i = new.index(before) + len(before)
+            elif m.start() == 0:
+                i = 0
+            else:
+                continue
+            if after:
+                if new.count(after) != 1 or new.index(after) < i:
+                    continue
+                j = new.index(after)
+            elif m.end() == len(cjk_read):
+                j = len(new)
+            else:
+                continue
+            got = new[i:j]
+            w = got.split()
+            if (got.strip() and cls._RECOVERED.fullmatch(got.strip()) and len(got.strip()) <= 30
+                    and len(w) <= 3 and len({x.lower() for x in w}) == len(w)):
+                words[n] = got
+        if not words:
+            return None
+        out, last = [], 0
+        for n, m in enumerate(runs):
+            out.append(cjk_read[last:m.start()])
+            out.append(words.get(n, ""))
+            last = m.end()
+        out.append(cjk_read[last:])
+        return "".join(out)
+
+    def _reread_stray_cjk(self, layout: PageLayout,
+                          stray: list[tuple[Region, str]]) -> PageLayout:
+        """Re-read regions where a word came back as CJK, from a 1.5x upscaled crop.
+
+        :func:`~newspaper_ocr.script_filter.drop_cjk_hallucinations` strips the
+        CJK, which loses the word it replaced. On 300 such boxes from Chronicling
+        America (GLM-OCR), a 1.5x upscale came back CJK-free 96% of the time
+        (the same crop 67%, 250-px bands 88%) and recovered the word ("proved
+        effectual", "terms of pacification"). Only the recovered word is taken
+        from the re-read and spliced into the first read (:meth:`_splice_recovered`):
+        a re-read can also start elsewhere, garble other lines or change a name
+        or an amount. *stray* pairs each region with its read before the CJK was
+        stripped.
+        """
+        from newspaper_ocr.script_filter import _CJK
+        stray = [(r, t) for r, t in stray if r.status != "hallucination"]
+        if not stray or layout.image is None:
+            return layout
+        crops = []
+        for r, _ in stray:
+            b = r.bbox
+            crop = layout.image.crop(b.to_tuple())
+            crop = crop.resize((round(crop.width * self.STRAY_SCALE),
+                                round(crop.height * self.STRAY_SCALE)), Image.LANCZOS)
+            crops.append(Region(bbox=b, image=crop, label=r.label))
+        for (r, cjk_read), read in zip(stray, self._read_regions(layout.image, crops)):
+            text = read.text or ""
+            if self.markup == "plain":
+                from newspaper_ocr.markup import to_plain
+                text = to_plain(text)
+            text = self._strip_refusals(text)[0]
+            if read.status != "ok" or not text.strip() or _CJK.search(text):
+                continue
+            spliced = self._splice_recovered(cjk_read, text)
+            if spliced is not None:
+                r.text = spliced              # status and engine stay the first read's
         return layout
 
     def _read_regions(self, page_image, regions: list[Region]) -> list[Region]:
@@ -859,10 +974,22 @@ class Pipeline:
         if self.picture_text_filter:
             layout = self._filter_picture_text(layout)
 
+        if self.refusal_filter:
+            # Cut "This image contains no text" and other refusals a VLM writes
+            # instead of a reading (refusal_filter). A region that held nothing
+            # else is blanked as a hallucination and gets the bigger-crop re-read.
+            from newspaper_ocr.refusal_filter import drop_refusals
+            layout = drop_refusals(layout)
+
+        stray = []
         if self.cjk_filter:
-            from newspaper_ocr.script_filter import drop_cjk_hallucinations
+            from newspaper_ocr.script_filter import drop_cjk_hallucinations, stray_cjk_regions
+            stray = [(r, r.text) for r in stray_cjk_regions(layout)]
             layout = drop_cjk_hallucinations(layout)
+        if self.cjk_filter or self.refusal_filter:
             layout = self._reread_hallucinations(layout)
+        if stray:
+            layout = self._reread_stray_cjk(layout, stray)
 
         # After markup cleanup, so text containment compares clean text.
         if self.region_dedup is True or (

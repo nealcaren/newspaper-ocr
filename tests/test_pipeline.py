@@ -1,3 +1,4 @@
+import pytest
 from newspaper_ocr.pipeline import Pipeline
 from newspaper_ocr.models import BBox, Line, Region, PageLayout
 from newspaper_ocr.detectors.base import Detector
@@ -440,6 +441,46 @@ def test_cjk_hallucination_is_reread_from_a_bigger_crop():
     assert seen[-1] == (2 * w, 2 * (h - h // 2 + Pipeline.REREAD_PAD))
 
 
+class StrayCjk(RegionRecognizer):
+    """Swaps one word for its Chinese translation unless the crop is upscaled."""
+
+    def __init__(self, reread_text="Steamers are on the way by rail from other towns."):
+        self.reread_text, self.sizes = reread_text, []
+
+    def recognize(self, region):
+        self.sizes.append(region.image.size)
+        if region.bbox.y0:
+            region.text = "The council met on Tuesday evening."
+        elif len(self.sizes) > 2:                     # the re-read of the upscaled crop
+            region.text = self.reread_text
+        else:
+            region.text = "Steam船 are on the way by rail from other towns."
+        return region
+
+
+def _stray_pipeline(rec):
+    return Pipeline(detector=TwoBoxDetector(), recognizer=rec, output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False)
+
+
+def test_a_word_swapped_for_cjk_is_reread_upscaled():
+    """GLM-OCR wrote "Steam船" for "Steamers" (as-reocr): stripping loses the
+    word; a 1.5x upscaled re-read recovers it."""
+    rec = StrayCjk()
+    page = _page_img()
+    r = _stray_pipeline(rec).analyze(page).regions[0]
+    assert r.text == "Steamers are on the way by rail from other towns."
+    w, h = page.size
+    assert rec.sizes[-1] == (round(w * 1.5), round(h // 2 * 1.5))
+
+
+@pytest.mark.parametrize("reread", ["Steam船 are on the way by rail from other towns.",
+                                    "Notice to all creditors of the estate of John Brown, deceased."])
+def test_a_stray_cjk_reread_that_still_has_cjk_or_disagrees_is_not_used(reread):
+    r = _stray_pipeline(StrayCjk(reread)).analyze(_page_img()).regions[0]
+    assert r.text == "Steam are on the way by rail from other towns."
+
+
 def test_cjk_filter_can_be_turned_off():
     regions = _cjk_pipeline(cjk_filter=False).analyze(_page_img()).regions
     assert regions[1].text == "信"
@@ -574,3 +615,145 @@ def test_picture_text_kept_when_there_is_nothing_to_compare():
     pipe.PICTURE_TEXT_MIN_PAGE_WORDS = 10_000
     regions = pipe.analyze(_page_img()).regions
     assert {r.bbox.y0: r for r in regions}[0].text.startswith("Ae ee")
+
+
+def test_a_vlm_refusal_is_blanked_and_reread():
+    """A read that is only chatter is blanked as a hallucination and read again
+    from the bigger crop; real text elsewhere is untouched."""
+    class Refuses(RegionRecognizer):
+        def recognize(self, region):
+            if not region.bbox.y0:
+                region.text = "The council met on Tuesday evening."
+            elif region.image.size[1] > 200:          # the bigger re-read crop
+                region.text = "CITY NEWS"
+            else:
+                region.text = "This image contains no text."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, refusal_filter=True)
+    top, bottom = pipe.analyze(_page_img()).regions
+    assert top.text == "The council met on Tuesday evening."
+    assert bottom.text == "CITY NEWS" and bottom.text_primary == "This image contains no text."
+
+
+def test_the_refusal_filter_can_be_turned_off():
+    class Refuses(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "This image contains no text." if region.bbox.y0 else "The council met."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, cjk_filter=False, refusal_filter=False)
+    assert pipe.analyze(_page_img()).regions[1].text == "This image contains no text."
+
+
+def test_refusals_are_removed_by_default():
+    class Refuses(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "This image contains no text." if region.bbox.y0 else "The council met."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Refuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, cjk_filter=False)
+    r = pipe.analyze(_page_img()).regions[1]
+    assert r.text == "" and r.status == "hallucination"
+
+
+def test_a_refusal_repeated_by_the_reread_is_not_accepted():
+    """Codex review of #70: the bigger-crop re-read gave the same refusal and it
+    was taken as an ok read."""
+    class AlwaysRefuses(RegionRecognizer):
+        def recognize(self, region):
+            region.text = "This image contains no text." if region.bbox.y0 else "The council met."
+            return region
+
+    pipe = Pipeline(detector=TwoBoxDetector(), recognizer=AlwaysRefuses(), output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, refusal_filter=True, cjk_filter=False)
+    r = pipe.analyze(_page_img()).regions[1]
+    assert r.text == "" and r.status == "hallucination"
+
+
+def test_a_short_cjk_region_accepts_the_recovered_word():
+    """Codex review of #70: "甜菜 market" re-read as "steady market" scored 0.63
+    against the stripped text and was refused."""
+    rec = StrayCjk()
+    rec.recognize = lambda region, _r=rec: _short(region, _r)
+    r = _stray_pipeline(rec).analyze(_page_img()).regions[0]
+    assert r.text == "steady market"
+
+
+def _short(region, rec):
+    rec.sizes.append(region.image.size)
+    if region.bbox.y0:
+        region.text = "The council met on Tuesday evening."
+    elif len(rec.sizes) > 2:
+        region.text = "steady market"
+    else:
+        region.text = "甜菜 market"
+    region.status = "ok"
+    return region
+
+
+def test_a_stray_cjk_reread_keeps_the_earlier_raw_read():
+    """text_primary from before (a loop's raw read) isn't overwritten by the CJK filter."""
+    from newspaper_ocr.script_filter import drop_cjk_hallucinations
+    page = _page_img()
+    w, h = page.size
+    regions = [Region(bbox=BBox(0, 0, w, h // 2), image=page, label="text"),
+               Region(bbox=BBox(0, h // 2, w, h), image=page, label="text")]
+    regions[0].text, regions[0].text_primary = "Steam船 are on the way.", "Steam船 are on the way. loop loop loop"
+    regions[1].text = "The council met on Tuesday evening."
+    out = drop_cjk_hallucinations(PageLayout(image=page, regions=regions, width=w, height=h))
+    assert out.regions[0].text_primary == "Steam船 are on the way. loop loop loop"
+
+
+class TestStrayCjkSplice:
+    """Codex round 2 of #70: only the recovered word comes from the re-read."""
+
+    @staticmethod
+    def _run(first, reread):
+        class Rec(RegionRecognizer):
+            calls = 0
+
+            def recognize(self, region):
+                Rec.calls += 1
+                region.status = "ok"
+                if region.bbox.y0:
+                    region.text = "The council met on Tuesday evening."
+                else:
+                    region.text = reread if Rec.calls > 2 else first
+                return region
+
+        pipe = Pipeline(detector=TwoBoxDetector(), recognizer=Rec(), output=MockFormatter(),
+                        residual_ocr=False, layout_processing=False)
+        return pipe.analyze(_page_img()).regions[0].text
+
+    @pytest.mark.parametrize("first,reread,expected", [
+        ("甜菜 market at $18", "steady market at $99", "steady market at $18"),
+        ("甜菜 market. John Smith paid $125 on Tuesday.", "steady market. John Smyth paid $925 on Tuesday.",
+         "steady market. John Smith paid $125 on Tuesday."),
+        ("甜菜 market. John Smith paid $125 on Tuesday.", "market. John Smyth paid $925 on Tuesday.",
+         "market. John Smith paid $125 on Tuesday."),            # nothing recovered: stripped, nothing rewritten
+        ("quiet and甜菜 market", "quiet and 1,000 market", "quiet and market"),   # not a word
+    ])
+    def test_names_and_amounts_stay_as_first_read(self, first, reread, expected):
+        assert self._run(first, reread) == expected
+
+    def test_a_refusal_as_the_reread_recovers_nothing(self):
+        assert self._run("Steam船 are on the way.", "This image contains no text.") == "Steam are on the way."
+
+
+@pytest.mark.parametrize("first,reread,expected", [
+    # Codex round 3 of #70: the recovery sits between the first read's own context
+    ("The head船 appeared", "The headland appeared", "The headland appeared"),
+    ("The 船market rose", "The stock market rose", "The stock market rose"),
+    ("Steam船 1,000", "Steam room 1,000", "Steam room 1,000"),
+    ("The 船-水 fell", "The A-B fell", "The A-B fell"),
+    ("Steam\t\tboats 船 here", "Steam\t\tboats dock here", "Steam\t\tboats dock here"),   # tabs untouched
+    ("a 船 b", "a ship ship b", None),                                 # a repeated word
+    ("The 船 rose", "The a b c d e f g h rose", None),                  # more than 3 words
+    ("The the 船 the", "The the dock the", None),                       # an anchor that isn't unique
+])
+def test_splice_by_context(first, reread, expected):
+    assert Pipeline._splice_recovered(first, reread) == expected

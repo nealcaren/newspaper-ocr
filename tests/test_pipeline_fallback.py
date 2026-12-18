@@ -483,10 +483,13 @@ class TestBandTallRegionsChecks:
         with pytest.raises(ValueError):
             _pipe(_Fixed("x", "ok"), band_tall_regions=100, chunk_overlap=50)
 
-    def test_band_tall_regions_is_the_last_parameter(self):
-        """Inserting it mid-signature turned a positional residual_ocr into a band height."""
+    def test_new_parameters_come_after_the_old_ones(self):
+        """Inserting band_tall_regions mid-signature turned a positional
+        residual_ocr into a band height: new keywords go at the end."""
         import inspect
-        assert list(inspect.signature(Pipeline.__init__).parameters)[-1] == "band_tall_regions"
+        params = list(inspect.signature(Pipeline.__init__).parameters)
+        assert params.index("band_tall_regions") > params.index("read_pictures")
+        assert params.index("refusal_filter") > params.index("band_tall_regions")
 
     @pytest.mark.parametrize("height,band,ov", [(1001, 1000, 50), (2501, 50, 0), (6421, 100, 20),
                                                 (1200, 500, 50), (999, 1000, 60), (3000, 101, 50)])
