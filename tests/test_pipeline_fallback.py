@@ -113,6 +113,134 @@ class TestChunkRegion:
         assert "top text" in out.text and "bottom text" in out.text
 
 
+class _Batching(_HeightSensitive):
+    """_HeightSensitive with a ``recognize_regions`` that records each call's size."""
+
+    def __init__(self, tall_px=500):
+        super().__init__(tall_px)
+        self.calls = []
+
+    def recognize_regions(self, page_image, regions):
+        self.calls.append(len(regions))
+        return [self.recognize(r) for r in regions]
+
+
+class _OneDetector(Detector):
+    def __init__(self, heights):
+        self.heights = heights
+
+    def detect(self, image):
+        regions, y = [], 0
+        for h in self.heights:            # stacked, one column, no overlaps
+            regions.append(Region(bbox=BBox(0, y, 300, y + h), image=image.crop((0, y, 300, y + h)),
+                                  label="plain_text", confidence=0.9))
+            y += h + 20
+        return PageLayout(image=image, regions=regions, width=image.width, height=image.height)
+
+
+class TestChunkBatch:
+    def test_bands_of_every_region_go_in_one_call(self):
+        # two tall regions time out whole; their 3 + 2 bands are re-read in one batch
+        rec = _Batching(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [5]
+        assert [r.status for r in out] == ["ok", "ok"]
+        assert rec.seen_heights == [500, 500, 300, 500, 350]
+
+    def test_ladder_batches_chunk_rereads_on_a_page(self):
+        rec = _Batching(tall_px=500)
+        pipe = Pipeline(detector=_OneDetector([1200, 300, 800]), recognizer=rec, output="text",
+                        chunk_tall_regions=True, chunk_height=500, chunk_overlap=50,
+                        residual_ocr=False, short_read_check=False)
+        layout = pipe.analyze(Image.new("RGB", (300, 2400), "gray"))
+        # first pass: all 3 regions in one call; then both timed-out regions' bands in one call
+        assert rec.calls == [3, 5]
+        assert all(r.status == "ok" for r in layout.regions)
+
+    def test_looping_bands_rechunked_in_one_call(self):
+        # band_tall_regions splits the 1,800-px region into bands that all time out
+        # (> 500 px); every band's sub-bands are then re-read in a single call
+        rec = _Batching(tall_px=500)
+        pipe = Pipeline(detector=_OneDetector([1800]), recognizer=rec, output="text",
+                        band_tall_regions=1000, chunk_tall_regions=True, chunk_height=500,
+                        chunk_overlap=50, residual_ocr=False, short_read_check=False)
+        layout = pipe.analyze(Image.new("RGB", (300, 2400), "gray"))
+        assert len(rec.calls) == 2 and rec.calls[0] == 2
+        assert layout.regions[0].status == "ok"
+
+    def test_short_batch_result_raises_instead_of_shifting_text(self):
+        class _Short(_Batching):
+            def recognize_regions(self, page_image, regions):
+                return super().recognize_regions(page_image, regions)[:-1]
+
+        pipe = _pipe(_Short(tall_px=500), chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        with pytest.raises(RuntimeError, match="4 reads for 5 bands"):
+            pipe._chunk_regions([_region(1200), _region(800)])
+
+    def test_bands_sent_in_bounded_batches(self, monkeypatch):
+        rec = _Batching(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        monkeypatch.setattr(Pipeline, "CHUNK_BATCH", 2)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [2, 2, 1]
+        assert [r.status for r in out] == ["ok", "ok"]
+
+    def test_bands_of_each_region_keep_their_own_text(self):
+        # distinct text per band, a failed middle band in the first region
+        class _ByHeight(_Batching):
+            def recognize(self, region):
+                self.seen_heights.append(region.image.size[1])
+                y = region.bbox.y0
+                region.text, region.status = (("", "error") if (region.bbox.y1 - region.bbox.y0 == 500 and y == 450)
+                                              else (f"y{y}", "ok"))
+                return region
+
+        rec = _ByHeight()
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        a, b = _region(1200), _region(800)
+        b.bbox = BBox(0, 5000, 300, 5800)
+        out = pipe._chunk_regions([a, b])
+        assert out[0].status == "chunked_partial" and "y0" in out[0].text and "y900" in out[0].text
+        assert out[1].status == "ok" and "y5000" in out[1].text and "y0" not in out[1].text
+
+    def test_batch_that_shortens_its_input_in_place_still_raises(self):
+        class _Shrink(_Batching):
+            def recognize_regions(self, page_image, regions):
+                out = super().recognize_regions(page_image, regions)
+                del regions[-1]
+                return regions
+
+        pipe = _pipe(_Shrink(tall_px=500), chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        with pytest.raises(RuntimeError, match="4 reads for 5 bands"):
+            pipe._chunk_regions([_region(1200), _region(800)])
+
+    def test_crops_released_between_batches(self, monkeypatch):
+        import gc
+        import weakref
+        alive = []
+
+        class _Track(_Batching):
+            def recognize_regions(self, page_image, regions):
+                gc.collect()
+                self.calls.append(sum(r() is not None for r in alive))
+                alive.extend(weakref.ref(r.image) for r in regions)
+                return [self.recognize(r) for r in regions]
+
+        rec = _Track(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        monkeypatch.setattr(Pipeline, "CHUNK_BATCH", 2)
+        pipe._chunk_regions([_region(1200), _region(800)])
+        assert rec.calls == [0, 0, 0]          # no earlier batch's crops still alive
+
+    def test_without_recognize_regions_bands_read_one_by_one(self):
+        rec = _HeightSensitive(tall_px=500)
+        pipe = _pipe(rec, chunk_tall_regions=True, chunk_height=500, chunk_overlap=50)
+        out = pipe._chunk_regions([_region(1200), _region(800)])
+        assert [r.status for r in out] == ["ok", "ok"]
+        assert rec.seen_heights == [500, 500, 300, 500, 350]
+
+
 class TestRegionFallback:
     def test_timeout_replaced_by_any_usable_read(self):
         pipe = _pipe(_Fixed("x", "ok"), fallback=_Fixed("recovered text", "ok"))
