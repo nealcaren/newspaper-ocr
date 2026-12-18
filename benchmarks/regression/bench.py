@@ -124,6 +124,10 @@ def _settings(obj) -> dict:
     # port per job, and the served model name stays in the key.
     for k in ("base_url", "endpoint", "api_url", "api_key"):
         out.pop(k, None)
+    # Headers can carry credentials (Authorization): keyed by a hash only.
+    if out.get("extra_headers"):
+        out["extra_headers"] = "sha256:" + hashlib.sha256(
+            json.dumps(out["extra_headers"], sort_keys=True).encode()).hexdigest()[:12]
     return out
 
 

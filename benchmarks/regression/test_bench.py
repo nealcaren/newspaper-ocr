@@ -168,6 +168,14 @@ def test_recognizer_kw_credentials_are_hashed():
     assert "sk-secret" not in ns
 
 
+def test_fingerprint_hashes_headers():
+    from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+    rec = OpenAiCompatRecognizer(model="m", api_key="sk-secret",
+                                 extra_headers={"Authorization": "Bearer tok"})
+    text = json.dumps(bench.fingerprint(rec))
+    assert "Bearer tok" not in text and "sk-secret" not in text
+
+
 def test_recognizer_kw_merges_over_defaults():
     from types import SimpleNamespace
     a = SimpleNamespace(pipeline_kw=None, server=None, served_name="glm-ocr", concurrency=4,
