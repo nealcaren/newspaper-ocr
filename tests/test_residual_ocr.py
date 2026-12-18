@@ -463,8 +463,10 @@ class CropRecorder(FakeRecognizer):
     def recognize(self, region):
         r = super().recognize(region)
         if self.texts:
-            r.text = self.texts.pop(0)
-        self.crops.append((region.bbox, np.asarray(region.image.convert("L")), bool(r.text)))
+            t = self.texts.pop(0)
+            r.text, r.status = (t, "ok") if t != "TIMEOUT" else ("[OCR timeout]", "timeout")
+        self.crops.append((region.bbox, np.asarray(region.image.convert("L")),
+                           bool(r.text) and r.status == "ok"))
         return r
 
 
@@ -535,13 +537,51 @@ def test_a_failed_read_is_retried_not_hidden():
     assert (got[:, :310][col] >= 1).all()
 
 
-def test_an_empty_read_is_not_resent_in_the_same_pass():
-    """Codex review of #66: a column whose read came back empty was sent again
-    inside the box-scale crop."""
+def test_an_empty_read_is_retried_once_not_more():
+    """A read that comes back empty is retried once, in the next pass, with the
+    same block; never re-sent inside its own pass, never a third time."""
     arr = _page(1240, 800)
     cols = _columns(arr, n=6, col_w=160, gutter=18)
     merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
-    rec = CropRecorder(texts=[""])
-    res = ResidualOcr(rec, min_gain_ink=1.0)
+    rec = CropRecorder(texts=["", "READ", ""])        # col A empty, col B read, A's retry empty
+    res = ResidualOcr(rec, min_gain_ink=1.0, max_passes=3)
     res.recover(_layout(arr, [_region(merged)]))
-    assert _sent(rec, arr.shape).max() == 1
+    boxes = [b.to_tuple() for b, _, _ in rec.crops]
+    assert len(boxes) == 3 and boxes[2] == boxes[0]
+    assert _sent(rec, arr.shape).max() == 2
+
+
+def test_a_speck_left_after_masking_is_not_sent():
+    """Codex round 3: one dark pixel in a gutter made the box-scale candidate
+    send a 338 x 712 crop with nothing else in it."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    arr[400, 189] = 0
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder()
+    ResidualOcr(rec, min_gain_ink=1.0).recover(_layout(arr, [_region(merged)]))
+    assert len(rec.crops) == 2
+
+
+def test_a_timeout_placeholder_is_not_a_read():
+    """Codex round 3: "[OCR timeout]" counted as text, so the column was marked read."""
+    arr = _page(1240, 800)
+    cols = _columns(arr, n=6, col_w=160, gutter=18)
+    merged = (cols[2][0], cols[2][1], cols[-1][2], cols[-1][3])
+    rec = CropRecorder(texts=["TIMEOUT"])
+    ResidualOcr(rec).recover(_layout(arr, [_region(merged)]))
+    got = _sent(rec, arr.shape, only_read=True)
+    left = arr[:, :cols[2][0] - 10].min(axis=-1) < 128
+    assert (got[:, :cols[2][0] - 10][left] >= 1).all()
+
+
+@pytest.mark.parametrize("display_w,gap,ncols,text_end", [(240, 40, 6, 500), (200, 14, 3, 552)])
+def test_an_empty_display_read_is_retried_with_its_own_block(display_w, gap, ncols, text_end):
+    """Codex round 3: the type crop read, the display crop came back empty, and
+    the leftover display type no longer passed the gates on the next pass."""
+    arr, merged = _display_page(display_w, gap, ncols, text_end)
+    rec = CropRecorder(texts=["READ", ""])
+    ResidualOcr(rec).recover(_layout(arr, [_region(merged)]))
+    got = _sent(rec, arr.shape, only_read=True)
+    col = arr[:, :20 + display_w + 10].min(axis=-1) < 128
+    assert (got[:, :20 + display_w + 10][col] >= 1).all()
