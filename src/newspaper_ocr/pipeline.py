@@ -53,7 +53,7 @@ class Pipeline:
         short_read_check: bool | str = "auto",
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
-        chatter_filter: bool | str = False,
+        chatter_filter: bool | str = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -149,8 +149,10 @@ class Pipeline:
             raise ValueError(f"chunk_overlap ({chunk_overlap}) must be under half of "
                              f"band_tall_regions ({band_tall_regions})")
         self.band_height = band_tall_regions
-        # VLM refusals read as text (chatter.py): False (default), True for
-        # refusals, "descriptions" for refusals and image descriptions.
+        # VLM refusals read as text (chatter.py): True (default) removes
+        # refusals; "descriptions" also image descriptions; False keeps all.
+        # On 6.3M GLM-OCR boxes the refusal rule touched 179, all VLM chatter
+        # in a 120-box sample (as-reocr).
         if chatter_filter not in (False, True, "descriptions"):
             raise ValueError(f"chatter_filter must be False, True or 'descriptions'; got {chatter_filter!r}")
         self.chatter_filter = chatter_filter
