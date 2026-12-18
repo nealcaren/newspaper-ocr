@@ -529,6 +529,7 @@ class Pipeline:
         spans = chunking.chunk_spans(height, self.chunk_height, self.chunk_overlap)
 
         texts: list[str] = []
+        heights: list[int] = []
         any_incomplete = False
         for y0, y1 in spans:
             b = region.bbox
@@ -545,10 +546,11 @@ class Pipeline:
             # Skip the timeout placeholder; keep real text (incl. truncated).
             if band.status != "timeout" and band.text:
                 texts.append(band.text)
+                heights.append(y1 - y0)
 
         if not texts:
             return region  # keep the primary's text/status
-        region.text = chunking.merge_chunk_texts(texts)
+        region.text = chunking.merge_chunk_texts(texts, overlap_px=self.chunk_overlap, heights=heights)
         region.status = "chunked_partial" if any_incomplete else "ok"
         return region
 
@@ -592,8 +594,7 @@ class Pipeline:
         cuts = [k * d // n for k in range(n + 1)]
         return [(cuts[k], cuts[k + 1] + ov) for k in range(n)]
 
-    @staticmethod
-    def _join_bands(originals: list[Region], reads: list[Region],
+    def _join_bands(self, originals: list[Region], reads: list[Region],
                     groups: list[tuple[int, int]]) -> list[Region]:
         """Put each banded region back together from its band reads, as
         :meth:`_chunk_region` does: the stitched text, ``ok`` only if every
@@ -604,8 +605,10 @@ class Pipeline:
                 out.append(reads[start])
                 continue
             bands = reads[start:start + n]
-            texts = [b.text for b in bands if b.status != "timeout" and b.text]
-            region.text = chunking.merge_chunk_texts(texts)
+            kept = [b for b in bands if b.status != "timeout" and b.text]
+            texts = [b.text for b in kept]
+            region.text = chunking.merge_chunk_texts(
+                texts, overlap_px=self.chunk_overlap, heights=[b.bbox.y1 - b.bbox.y0 for b in kept])
             bad = [b.status for b in bands if b.status != "ok"]
             if not texts:
                 region.status = bad[0] if bad else "ok"
@@ -614,8 +617,10 @@ class Pipeline:
             if any(b.text_primary for b in bands):
                 # the whole region's raw read: each band's untruncated read where it
                 # has one, its kept text otherwise, stitched like the text
+                raw = [b for b in bands if b.text_primary or b.text]
                 region.text_primary = chunking.merge_chunk_texts(
-                    [b.text_primary or b.text for b in bands if b.text_primary or b.text])
+                    [b.text_primary or b.text for b in raw], overlap_px=self.chunk_overlap,
+                    heights=[b.bbox.y1 - b.bbox.y0 for b in raw])
             out.append(region)
         return out
 

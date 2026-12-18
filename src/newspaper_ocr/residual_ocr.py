@@ -298,10 +298,11 @@ class ResidualOcr:
         # it or that another crop failed to read.
         det_covered = self._covered_mask(ink.shape, regions)
         read = np.zeros_like(ink)
+        retry: list[BBox] = []           # blocks whose read failed: tried once more, as they were
         for _ in range(self.max_passes):
             uncovered = ink & ~det_covered & ~read
             frac = uncovered.sum() / total_ink
-            if frac < self.run_if_uncovered_ink:
+            if frac < self.run_if_uncovered_ink and not retry:
                 self.actions.append(("skip", round(float(frac), 4)))
                 break
 
@@ -316,20 +317,25 @@ class ResidualOcr:
                 self._set_scale(box_colW)
                 blocks = blocks + self._find_blocks(uncovered)
                 self._set_scale(ink_colW)
+            # A failed read is retried with the block it had, not rediscovered:
+            # once the blocks around it are read, the leftover may no longer
+            # pass the gates that found it.
+            blocks = retry + [b for b in blocks if b not in retry]
             if not blocks:
                 self.actions.append(("no_blocks", round(float(frac), 4)))
                 break
 
-            recovered, got = self._recognize_blocks(layout.image, blocks, det_covered | read, uncovered)
+            recovered, got, failed = self._recognize_blocks(layout.image, blocks, det_covered | read, uncovered)
+            retry = [b for b in failed if b not in retry]
             self.actions.append(("pass", len(recovered), round(float(frac), 4)))
-            if not recovered:
-                break
             regions = regions + recovered
             read |= got
+            if not recovered and not retry:
+                break
 
             # Convergence: if what these blocks read is a tiny slice of page
-            # ink, another pass won't find much either.
-            if (got & ink).sum() / total_ink < self.min_gain_ink:
+            # ink, another pass won't find much either (unless a read to retry).
+            if (got & ink).sum() / total_ink < self.min_gain_ink and not retry:
                 break
 
         # Keep pass 1's order and slot the recovered blocks into it. Re-sorting
@@ -593,17 +599,25 @@ class ResidualOcr:
             return None
         return BBox(bx0, by0, bx1, by1)
 
+    #: A crop is sent only if what is left of its ink after masking is at least
+    #: this share of the block's uncovered ink, and at least FRESH_MIN_AREA of
+    #: the current scale's min_block_area: leftover specks aren't worth a read.
+    FRESH_FRAC = 0.1
+    FRESH_MIN_AREA = 0.25
+
     def _recognize_blocks(self, page_img, blocks: list[BBox],
                           covered: np.ndarray | None = None,
-                          todo: np.ndarray | None = None) -> tuple[list[Region], np.ndarray | None]:
+                          todo: np.ndarray | None = None,
+                          ) -> tuple[list[Region], np.ndarray | None, list[BBox]]:
         """Re-OCR each residual block, in order; keep the ones that yield text.
 
         When *covered* is given, each crop comes from the page with the covered
         area painted white, plus every pixel an earlier block in this call was
         already sent (read or not), so no pixel reaches the recognizer twice.
-        A block with none of *todo*'s ink left to send is skipped. Returns the
-        regions with text and the mask of pixels those crops showed (None
-        without *covered*): only those count as read.
+        A block with too little of *todo*'s ink left to send (FRESH_FRAC,
+        FRESH_MIN_AREA) is skipped. Returns the regions read with text, the mask
+        of pixels those crops showed (None without *covered*; only those count
+        as read), and the blocks whose read failed (empty, timeout, error).
 
         A residual block is a whole region (a column strip), so it is OCR'd with
         ``recognize_region`` when the recognizer offers it (line recognizers such
@@ -618,18 +632,23 @@ class ResidualOcr:
             arr[hidden] = 255
             got = np.zeros_like(covered)
         out: list[Region] = []
+        failed: list[BBox] = []
+        min_fresh = self.FRESH_MIN_AREA * self.min_block_area
         for b in blocks:
             x0, y0, x1, y1 = b.to_tuple()
             if hidden is not None:
                 fresh = ~hidden[y0:y1, x0:x1]
-                if todo is not None and not (todo[y0:y1, x0:x1] & fresh).any():
-                    continue
+                if todo is not None:
+                    mine = todo[y0:y1, x0:x1]
+                    left = int((mine & fresh).sum())
+                    if left == 0 or left < min_fresh or left < self.FRESH_FRAC * int(mine.sum()):
+                        continue
                 crop = Image.fromarray(arr[y0:y1, x0:x1].copy())
             else:
                 crop = page_img.crop((x0, y0, x1, y1))
             region = Region(bbox=b, image=crop, label=self.label)
             r = region_ocr(region) if callable(region_ocr) else self.recognizer.recognize(region)
-            ok = bool((r.text or "").strip())
+            ok = bool((r.text or "").strip()) and r.status not in ("timeout", "error")
             if hidden is not None:
                 if ok:
                     got[y0:y1, x0:x1] |= fresh
@@ -638,7 +657,9 @@ class ResidualOcr:
             if ok:
                 r.engine = "residual"
                 out.append(r)
-        return out, got
+            else:
+                failed.append(b)
+        return out, got, failed
 
     # -- merge + re-sort --------------------------------------------------------
     @staticmethod
