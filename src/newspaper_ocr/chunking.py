@@ -40,27 +40,37 @@ def chunk_spans(
     return spans
 
 
+#: An approximate seam match may end at most this many characters before the end
+#: of the accumulated text (a stray period, hyphen or space read differently in
+#: the overlap); a match further back would cut real text that follows it.
+SEAM_SLACK = 12
+
+
 def merge_chunk_texts(texts: list[str], overlap_chars: int = 80) -> str:
     """Concatenate chunk *texts*, removing the text duplicated across the seam.
 
-    For each adjoining pair, find the longest suffix of the accumulated result
-    that reappears at the start of the next chunk (down to 11 chars) and splice
-    there; if none is found, join with a newline.
+    For each adjoining pair, find the longest prefix of the next chunk (down to
+    11 chars) that ends the accumulated result, or reappears within
+    ``SEAM_SLACK`` characters of its end, and splice there; if none is found,
+    join with a newline.  The match has to sit at the seam: a prefix found
+    earlier in the result (a heading repeated just above the seam) is not the
+    overlap, and splicing there would drop the text after it.
     """
     if not texts:
         return ""
 
     result = texts[0]
     for text in texts[1:]:
-        best_overlap = 0
+        cut = -1
         upper = min(overlap_chars, len(result), len(text))
         for length in range(upper, 10, -1):
-            if result.endswith(text[:length]) or text[:length] in result[-overlap_chars * 2:]:
-                best_overlap = length
+            head = text[:length]
+            if result.endswith(head):
+                cut = len(result) - length
                 break
-        if best_overlap > 0:
-            idx = result.rfind(text[:best_overlap])
-            result = result[:idx] + text if idx >= 0 else result + "\n" + text
-        else:
-            result = result + "\n" + text
+            idx = result.rfind(head, max(0, len(result) - length - SEAM_SLACK))
+            if idx >= 0 and len(result) - (idx + length) <= SEAM_SLACK:
+                cut = idx
+                break
+        result = result[:cut] + text if cut >= 0 else result + "\n" + text
     return result
