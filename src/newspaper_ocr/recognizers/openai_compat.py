@@ -43,6 +43,12 @@ from newspaper_ocr.recognizers.base import RegionRecognizer
 #: Matches the other VLM backends so downstream reports can grep for it.
 TIMEOUT_TEXT = "[OCR timeout]"
 
+#: ``finish_reason`` of a read the server stopped because its output looped
+#: (vLLM's per-request ``repetition_detection``). Such a read is a runaway
+#: whatever its text looks like: the server cut it before the loop grew long
+#: enough for :func:`newspaper_ocr.repetition.is_runaway` to see.
+SERVER_LOOP_FINISH = "repetition"
+
 #: Default instruction sent alongside each region crop.
 DEFAULT_PROMPT = (
     "Transcribe all text in this image exactly as it appears, preserving line "
@@ -99,6 +105,14 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         in flight, e.g. against one ``vllm serve`` (issue #35: 4
         client workers sending regions concurrently took GLM-OCR from 10.7 to
         4.2 s/page on an L40S).
+
+    A ``vllm serve`` (0.31+) can stop a looping read itself, so a loop no
+    longer runs to ``max_tokens``: pass its ``repetition_detection`` request
+    field through ``extra_body``, e.g. ``extra_body={"repetition_detection":
+    {"max_pattern_size": 64, "min_pattern_size": 1, "min_count": 32}}``. A
+    read the server ends that way (``finish_reason == "repetition"``) is
+    treated as a loop: truncated, retried, and flagged ``repetition`` like one
+    the client detected (issue #69).
 
     Attributes
     ----------
@@ -246,6 +260,9 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         self._record_usage(data.get("usage"))
         choice = data["choices"][0]
         self._local.hit_limit = choice.get("finish_reason") == "length"
+        # vLLM's repetition_detection request field ends a read whose output
+        # tokens repeat with finish_reason "repetition" (vLLM >= 0.31).
+        self._local.server_loop = choice.get("finish_reason") == SERVER_LOOP_FINISH
         # Some providers/models return content: null (empty completion) with a
         # 200; treat that as empty text rather than crashing on .strip().
         content = choice["message"].get("content")
@@ -303,6 +320,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
     def recognize(self, region: Region) -> Region:
         for attempt in range(self.max_retries + 1):
             self._local.hit_limit = False
+            self._local.server_loop = False
             try:
                 text = self._recognize_api(region.image)
             except Exception as exc:
@@ -313,7 +331,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not repetition.is_runaway(
+            if not self._local.server_loop and not repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps,
                 hit_limit=self._local.hit_limit,
             ):

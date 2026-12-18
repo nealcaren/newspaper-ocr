@@ -95,6 +95,7 @@ class GlmOcrRecognizer(RegionRecognizer):
         self.repetition_min_len = repetition_min_len
         self.repetition_min_reps = repetition_min_reps
         self._hit_limit = False  # last API response stopped at max_tokens
+        self._server_loop = False  # last API response stopped by the server's loop check
 
         # Lazy-loaded for local mode
         self._model = None
@@ -158,6 +159,8 @@ class GlmOcrRecognizer(RegionRecognizer):
         resp.raise_for_status()
         choice = resp.json()["choices"][0]
         self._hit_limit = choice.get("finish_reason") == "length"
+        # a vLLM server with repetition_detection ended the read on a loop
+        self._server_loop = choice.get("finish_reason") == "repetition"
         return choice["message"]["content"].strip()
 
     def _load_model(self):
@@ -286,6 +289,7 @@ class GlmOcrRecognizer(RegionRecognizer):
     def recognize(self, region: Region) -> Region:
         for attempt in range(self.max_retries + 1):
             self._hit_limit = False
+            self._server_loop = False
             try:
                 if self.mode == "api":
                     text = self._recognize_api(region.image)
@@ -300,7 +304,7 @@ class GlmOcrRecognizer(RegionRecognizer):
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not repetition.is_runaway(
+            if not self._server_loop and not repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps,
                 hit_limit=self._hit_limit,
             ):
