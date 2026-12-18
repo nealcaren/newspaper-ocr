@@ -318,6 +318,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
             return list(pool.map(self.recognize, regions))
 
     def recognize(self, region: Region) -> Region:
+        looped = None  # the last read that looped: (text, stopped by the server)
         for attempt in range(self.max_retries + 1):
             self._local.hit_limit = False
             self._local.server_loop = False
@@ -326,26 +327,32 @@ class OpenAiCompatRecognizer(RegionRecognizer):
             except Exception as exc:
                 if attempt < self.max_retries:
                     continue
+                if looped is not None:
+                    break  # a looped read beats none
                 timed_out = is_timeout(exc)
                 region.text = TIMEOUT_TEXT if timed_out else ""
                 region.status = "timeout" if timed_out else "error"
                 return region
 
-            if not self._local.server_loop and not repetition.is_runaway(
+            server_loop = self._local.server_loop
+            if not server_loop and not repetition.is_runaway(
                 text, self.repetition_min_len, self.repetition_min_reps,
                 hit_limit=self._local.hit_limit,
             ):
                 region.text = text
                 region.status = "ok"
                 return region
+            looped = (text, server_loop)
+            # At temperature 0 the server would stop the same read again.
+            if server_loop and self.extra_body.get("temperature") == 0:
+                break
             if attempt < self.max_retries:
                 continue
-            region.text_primary = text  # the untruncated read, for auditing
-            region.text = repetition.truncate_runaway(
-                text, self.repetition_min_len
-            )
-            region.status = "repetition"
-            return region
+        text, server_loop = looped
+        region.text_primary = text  # the untruncated read, for auditing
+        region.text = (repetition.truncate_server_loop(text) if server_loop
+                       else repetition.truncate_runaway(text, self.repetition_min_len))
+        region.status = "repetition"
         return region
 
 
