@@ -44,6 +44,12 @@ import click
 @click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]),
               help="plain (default): strip HTML tables, LaTeX and Markdown from "
                    "VLM output; raw: keep the model's markup")
+@click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
+              help="Scripts treated as invented text on a Latin-script page. all "
+                   "(default): CJK, Cyrillic, Hebrew, Arabic, Indic, Thai, Tibetan; "
+                   "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
+                   "Arabic or Indic script; none: no script filtering (Greek is "
+                   "never treated as foreign)")
 @click.option("--outdir", default=None,
               help="Output directory (default: stdout)")
 @click.option("--rotate", default=0, type=click.Choice(["0", "90", "180", "270"]),
@@ -64,7 +70,7 @@ import click
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -130,6 +136,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         residual_ocr=False if no_residual else "auto",
         short_read_check=False if no_short_read_check else "auto",
         markup=markup,
+        foreign_scripts=foreign_scripts,
     )
 
     if outdir:

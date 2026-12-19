@@ -17,6 +17,17 @@ output, and a sentence is cut only if it is one of them (compared ignoring case,
 spacing and punctuation, except that a ":" ending matches only a ":").  A region
 left with nothing but punctuation is blanked and its status set to
 ``hallucination``; the original read is kept in ``Region.text_primary``.
+
+The one pattern: a line that is nothing but a bracketed picture description,
+``[Image of a man with a mustache and a suit]`` (an optional trailing ``.``
+allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
+Dangerous Press, gemma and gemini on NewsBench).  Only a whole line goes: a
+bracket inside a sentence, or a line with text after the bracket, stays.  A
+whole bracketed line that a paper did print ("[Image of the late Bishop
+appears on page 4]") would go too; none turned up in the NewsBench gold or the
+Dangerous Press reads checked.  ``[Image: ...]`` is left alone: gemini writes a
+picture's printed caption that way ("[Image: Hopkins House, Where Washington
+Stayed on First Visit to Providence.]"), so it holds text that is on the page.
 """
 from __future__ import annotations
 
@@ -33,6 +44,9 @@ _BREAK = re.compile(r"(?<=[.!?:])(\s+)")
 _ABBREV = re.compile(
     r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
+# A line that is only a picture description: "[Image of a man in a suit]".
+_IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
+                         re.IGNORECASE)
 # A list marker that is all a region has left once its item was cut ("1.", "-").
 _MARKER = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*$")
 
@@ -72,7 +86,8 @@ def is_refusal(sentence: str) -> bool:
 
 
 def strip_refusals(text: str) -> tuple[str, int]:
-    """Return ``text`` without the listed sentences, and how many were cut.
+    """Return ``text`` without the listed sentences (and picture-description
+    lines), and how many were cut.
 
     Everything else stays as read, including the whitespace between the
     sentences that remain (a table's tabs)."""
@@ -80,6 +95,9 @@ def strip_refusals(text: str) -> tuple[str, int]:
         return text, 0
     out, cut = [], 0
     for line in text.split("\n"):
+        if _IMAGE_LINE.match(line):
+            cut += 1
+            continue
         parts = _sentences(line)
         kept = [(p, g) for p, g in parts if not is_refusal(p)]
         if len(kept) != len(parts):

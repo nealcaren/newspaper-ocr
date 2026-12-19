@@ -38,7 +38,7 @@ class Line:
 #   error           — recognition raised
 #   chunked_partial — a tall region was split into vertical chunks and at least
 #                     one chunk timed out, so the merged text is real but incomplete
-#   hallucination   — the read was in a script the page doesn't use (CJK on an
+#   hallucination   — the read was in a script the page doesn't use (CJK, Arabic, ... on an
 #                     English page), or was a VLM refusal or image description,
 #                     and was blanked; see script_filter and refusal_filter
 REGION_STATUSES = ("ok", "timeout", "repetition", "error", "chunked_partial",

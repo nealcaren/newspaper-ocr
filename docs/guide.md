@@ -189,8 +189,18 @@ least 30% CJK is blanked (status `hallucination`, original text in
 is left blank it is read once more from a crop padded by 20 px and scaled up 2×,
 and a clean read that isn't mostly CJK replaces the blank: the blanked regions
 are mostly tiny headings (median 65 × 14 px on a 2,800 px page). A real CJK page
-is left alone. On by default for every recognizer; `Pipeline(cjk_filter=False)`
-turns it off.
+is left alone. On by default for every recognizer; `Pipeline(foreign_scripts="none")`
+(or the older `cjk_filter=False`) turns it off.
+
+The same rule covers the other scripts a VLM invents on an English page. These
+are Cyrillic, Hebrew, Arabic, the Indic scripts (Devanagari to Sinhala), Thai,
+Lao and Tibetan, plus U+FFFD. GLM-OCR writes `النادي الثقافي` for a blank box,
+`حرَّجَة` for a picture, and Tamil or Tibetan fragments in place of a word
+("theிரupper"). On 500 Dangerous Press pages that came to 71 regions on 42 pages
+beyond the CJK ones. Greek is not treated as foreign, because the Black press
+prints Greek-letter society names (ΑΦΑ, ΚΑΨ, ΔΣΘ). A Cyrillic look-alike inside a
+Latin word ("nthе" with a Cyrillic е) becomes the Latin letter instead of being
+removed. Stripping collapses runs of spaces but keeps tabs (table cells).
 
 GLM-OCR does something subtler: inside an English sentence it writes the
 Chinese translation of one printed word ("Steam船 are on the way" for
@@ -200,13 +210,52 @@ CJK-free 96% of the time on 300 Chronicling America boxes. Only the recovered
 word is taken from the re-read: it is spliced in between the first read's own
 text either side of the CJK, so a re-read that differs elsewhere (a name, an
 amount) changes nothing else. If no word is recovered, the CJK is just removed.
+A fragment in another foreign script (Tamil, Tibetan, Arabic, U+FFFD) inside an
+English sentence is the same word-for-word swap, so it is re-read and spliced
+in the same way.
+
+**Papers that print non-Latin scripts.** The default, `foreign_scripts="all"`,
+assumes the page prints Latin script only (plus Greek), so text in Hebrew,
+Cyrillic, Arabic or an Indic script on a mostly-English page is taken to be
+invented and removed. That is wrong for a Yiddish or Hebrew paper, a Russian,
+Arabic or Indic paper, or an English paper that carries an ad or a notice in
+one of those scripts. For those, choose which scripts count as foreign:
+
+| Setting | Treated as foreign | Use for |
+|---|---|---|
+| `"all"` (default) | CJK, kana, Hangul, Cyrillic, Hebrew, Arabic, Indic, Thai, Lao, Tibetan, U+FFFD | English (and other Latin-script) papers |
+| `"cjk"` | CJK, kana, bopomofo, Hangul | Yiddish/Hebrew, Cyrillic, Arabic or Indic papers, or pages with such ads |
+| `"none"` (or `None`/`False`) | nothing: no script filtering | CJK-language papers, or anything the filter shouldn't touch |
+
+```python
+Pipeline(recognizer="glm-ocr", foreign_scripts="cjk")
+Pipeline(recognizer="glm-ocr", foreign_scripts={"cjk", "arabic"})  # pick scripts by name
+```
+
+On the command line: `--foreign-scripts {all,cjk,none}`. The names a set can
+hold are in `newspaper_ocr.script_filter.SCRIPTS`: `cjk`, `cyrillic`, `hebrew`,
+`arabic`, `indic`, `thai`, `tibetan` and `replacement` (U+FFFD). A script that is
+not foreign counts as the page's own letters, like Latin, so on a Yiddish page
+run with `"cjk"` the Hebrew is kept and a stray Chinese character in it is
+still removed. Cyrillic look-alikes inside Latin words are fixed only when
+Cyrillic is foreign. Greek is never treated as foreign. `cjk_filter` is the
+older switch and still works: `cjk_filter=False` turns script filtering off
+whatever `foreign_scripts` says.
+
+For a batch run over a mixed collection, set this per title, not once for the
+run. Catalogue records list each title's languages (Chronicling America and
+the Library of Congress title records do, for example). Flag every title whose
+languages include one written in a non-Latin script (Yiddish, Hebrew, Russian,
+Ukrainian, Arabic, Hindi and so on) and run those titles with `"cjk"`, or with
+`"none"` if the language is Chinese, Japanese or Korean. Everything else keeps
+the default.
 
 **Refusals.** Given a blank or blurry crop, a VLM may answer about the image
 instead of reading it: "The image provided is too blurry to accurately
 recognize any text.", "I'm sorry, but I can't read the text in this image."
-These are cut sentence by sentence from a list of 518 seen in real output
+These are cut sentence by sentence from a list of 702 seen in real output
 (`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
-and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
+and the Dangerous Press, and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
 The words they use are everywhere in real papers ("any case of Catarrh that
 cannot be cured", "the image of God", "We are sorry to learn that Mr."), so
 there are no patterns: a wording no model has been seen to write stays, and can
@@ -214,6 +263,12 @@ be added to the list. A region left with nothing else is blanked (status
 `hallucination`, read in `text_primary`). On that corpus the list cut 5.7
 sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
 sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
+
+The refusal filter also removes picture descriptions. A line that is only a
+bracketed description, `[Image of a man with a mustache and a suit]` (with an
+optional trailing period), is cut, and a region left with nothing else is
+blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image:
+...]` is kept, because Gemini uses it to wrap a picture's printed caption.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out
@@ -771,6 +826,11 @@ Whenever `--outdir` is given, the CLI runs in batch mode:
   `--outdir`.
 
 The same runner is available from Python as `newspaper_ocr.batch.run_batch`.
+
+A collection that mixes English titles with titles in Yiddish, Russian, Arabic
+and other non-Latin scripts should be split by title, and the non-Latin titles
+run with `--foreign-scripts cjk` (or `none` for CJK-language titles); see
+"Papers that print non-Latin scripts" above.
 
 ### Slurm job arrays
 

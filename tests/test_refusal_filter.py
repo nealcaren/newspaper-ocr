@@ -168,3 +168,45 @@ def test_markers_and_spacing(text, kept):
 ])
 def test_caption_like_sentences_are_kept(text):
     assert strip_refusals(text) == (text, 0)
+
+
+# --- picture descriptions ----------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "[Image of a man with a mustache and a suit]",
+    "[Image of a man seated in a chair, holding a book].",
+    "  [image of a woman's profile]  ",
+    "[IMAGE OF a decorative border with diamond patterns]",
+])
+def test_a_picture_description_region_is_blanked(text):
+    layout = drop_refusals(_layout(STORY, text))
+    assert layout.regions[1].text == "" and layout.regions[1].status == "hallucination"
+    assert layout.regions[1].text_primary == text
+
+
+def test_a_picture_description_line_is_cut_from_real_text():
+    text = "MRS. J. W. BROWN\n[Image of a woman with short hair, wearing a light-colored dress.]\nPresident"
+    layout = drop_refusals(_layout(STORY, text))
+    assert layout.regions[1].text == "MRS. J. W. BROWN\nPresident"
+    assert layout.regions[1].status == "ok"
+    assert layout.regions[1].text_primary == text
+
+
+@pytest.mark.parametrize("text", [
+    # a bracket inside a sentence, or with text after it on the line, is kept
+    "See the [Image of the late Bishop Turner] on page 4.",
+    "[Image of the late Bishop Turner appears on page 4] Rev. Smith said",
+    "The [image of God] is in every man.",
+    # gemini writes a picture's printed caption as "[Image: ...]": real text
+    "[Image: Hopkins House, Where Washington Stayed on First Visit to Providence.]",
+    "[Illustration]",
+    "Image of a man with a mustache",
+])
+def test_other_brackets_are_kept(text):
+    assert strip_refusals(text) == (text, 0)
+
+
+def test_image_line_spacing_and_empty_bracket():
+    assert strip_refusals("[Image  of a man in a suit]")[0] == ""
+    assert strip_refusals("[Image of]") == ("[Image of]", 0)

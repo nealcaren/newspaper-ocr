@@ -481,9 +481,124 @@ def test_a_stray_cjk_reread_that_still_has_cjk_or_disagrees_is_not_used(reread):
     assert r.text == "Steam are on the way by rail from other towns."
 
 
+def test_a_word_swapped_for_another_script_is_reread_upscaled():
+    """GLM-OCR puts a Tamil (or Tibetan, Arabic, U+FFFD) fragment where a word
+    was; that region is re-read like a CJK one and the word spliced in."""
+    rec_first = "Steam\u0bbf\u0bb0 are on the way by rail from other towns."
+
+    class StrayTamil(StrayCjk):
+        def recognize(self, region):
+            region = super().recognize(region)
+            if region.text.startswith("Steam\u8239"):
+                region.text = rec_first
+            return region
+
+    r = _stray_pipeline(StrayTamil()).analyze(_page_img()).regions[0]
+    assert r.text == "Steamers are on the way by rail from other towns."
+    assert r.text_primary == rec_first
+
+
 def test_cjk_filter_can_be_turned_off():
     regions = _cjk_pipeline(cjk_filter=False).analyze(_page_img()).regions
     assert regions[1].text == "信"
+
+
+class HebrewTail(RegionRecognizer):
+    """English on top, a printed Yiddish line below (with one stray CJK char
+    when *cjk*)."""
+
+    def __init__(self, tail="די פארווערטס"):
+        self.tail = tail
+
+    def recognize(self, region):
+        region.text = self.tail if region.bbox.y0 else "The council met on Tuesday evening."
+        return region
+
+
+def _script_pipeline(rec, **kwargs):
+    return Pipeline(detector=TwoBoxDetector(), recognizer=rec, output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, **kwargs)
+
+
+def test_foreign_scripts_cjk_keeps_a_printed_hebrew_line():
+    yiddish = HebrewTail().tail
+    assert _script_pipeline(HebrewTail()).analyze(_page_img()).regions[1].status == "hallucination"
+    r = _script_pipeline(HebrewTail(), foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish and r.status == "ok"
+    r = _script_pipeline(HebrewTail(yiddish + " 表"),
+                         foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish                      # the CJK still goes
+
+
+def test_foreign_scripts_cjk_still_blanks_cjk():
+    regions = _cjk_pipeline(foreign_scripts="cjk").analyze(_page_img()).regions
+    assert regions[1].text == "" and regions[1].status == "hallucination"
+
+
+@pytest.mark.parametrize("off", ["none", None, False])
+def test_foreign_scripts_none_keeps_everything(off):
+    assert _cjk_pipeline(foreign_scripts=off).analyze(_page_img()).regions[1].text == "信"
+    r = _script_pipeline(HebrewTail(), foreign_scripts=off).analyze(_page_img()).regions[1]
+    assert r.text == HebrewTail().tail
+
+
+def test_cjk_filter_false_overrides_foreign_scripts():
+    pipe = _cjk_pipeline(cjk_filter=False, foreign_scripts="all")
+    assert pipe.foreign_scripts == frozenset()
+    assert pipe.analyze(_page_img()).regions[1].text == "信"
+    pipe.cjk_filter = True                       # the attribute still works as a switch
+    assert pipe.foreign_scripts == _cjk_pipeline().foreign_scripts
+
+
+def test_foreign_scripts_rejects_a_bad_value():
+    with pytest.raises(ValueError):
+        _cjk_pipeline(foreign_scripts="latin")
+    with pytest.raises(ValueError):
+        _cjk_pipeline(cjk_filter=False, foreign_scripts="latin")
+
+
+def test_cjk_setting_accepts_a_hebrew_reread_of_a_blanked_region():
+    """A Yiddish heading read as Chinese is blanked; under "cjk" the bigger-crop
+    re-read in Hebrew is a real read and replaces the blank."""
+    yiddish = HebrewTail().tail
+
+    class ReadsWhenBig(RegionRecognizer):
+        def recognize(self, region):
+            if not region.bbox.y0:
+                region.text = "The council met on Tuesday evening."
+            else:
+                region.text = yiddish if region.image.size[1] > 200 else "信"
+            return region
+
+    r = _script_pipeline(ReadsWhenBig(), foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish and r.status == "ok"
+    r = _script_pipeline(ReadsWhenBig()).analyze(_page_img()).regions[1]
+    assert r.text == "" and r.status == "hallucination"      # "all": Hebrew isn't a read
+
+
+def test_cjk_setting_splices_a_hebrew_word_back():
+    first = "Der Forverts 表 is a daily paper."
+    reread = "Der Forverts די is a daily paper."
+    assert Pipeline._splice_recovered(first, reread, "cjk") == reread
+    assert Pipeline._splice_recovered(first, reread) is None       # "all": Hebrew is foreign
+    assert Pipeline._splice_recovered(first, "Der Forverts ве is a daily paper.",
+                                      {"cjk", "cyrillic"}) is None
+
+
+def test_a_stray_tamil_fragment_is_left_for_cjk_setting():
+    """With "cjk" a Tamil fragment isn't foreign: no re-read, no strip."""
+    first = "Steamிர are on the way by rail from other towns."
+
+    class StrayTamil(StrayCjk):
+        def recognize(self, region):
+            region = super().recognize(region)
+            if region.text.startswith("Steam船"):
+                region.text = first
+            return region
+
+    rec = StrayTamil()
+    r = _script_pipeline(rec, foreign_scripts="cjk").analyze(_page_img()).regions[0]
+    assert r.text == first and len(rec.sizes) == 2
 
 
 # --- reading pictures --------------------------------------------------------
@@ -754,6 +869,18 @@ class TestStrayCjkSplice:
     ("a 船 b", "a ship ship b", None),                                 # a repeated word
     ("The 船 rose", "The a b c d e f g h rose", None),                  # more than 3 words
     ("The the 船 the", "The the dock the", None),                       # an anchor that isn't unique
+    # other foreign scripts are spliced the same way
+    ("so far as the\u0bbf\u0bb0upper is", "so far as the supper is", "so far as the supper is"),
+    ("Roberts 225 Cut\u0f42\u0f0b Grove Ave.", "Roberts 225 Cutage Grove Ave.",
+     "Roberts 225 Cutage Grove Ave."),
+    # the first read's own letters around the run aren't rewritten ("Cut" -> "Cottage")
+    ("Roberts 225 Cut\u0f42\u0f0b Grove Ave.", "Roberts 225 Cottage Grove Ave.", None),
+    ("Mrs. L\ufffds Baxter Harris", "Mrs. Lois Baxter Harris", "Mrs. Lois Baxter Harris"),
+    # a multiword fragment, and one wrapped in bidi marks, is one run (Codex review)
+    ("The morning \u0627\u0644\u0646\u0627\u062f\u064a \u0627\u0644\u062b\u0642\u0627\u0641\u064a came early on Monday.",
+     "The morning train came early on Monday.", "The morning train came early on Monday."),
+    ("The morning \u200f\u0627\u0644\u0646\u0627\u062f\u064a\u200f came early on Monday.",
+     "The morning train came early on Monday.", "The morning train came early on Monday."),
 ])
 def test_splice_by_context(first, reread, expected):
     assert Pipeline._splice_recovered(first, reread) == expected
