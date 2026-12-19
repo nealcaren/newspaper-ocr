@@ -142,3 +142,37 @@ class TestFractionsAndPrices:
     ])
     def test_price_ranges_keep_their_dollars(self, raw, plain):
         assert to_plain(raw) == plain
+
+
+class TestCodeFences:
+    """Issue #75: GLM-OCR via OpenAiCompatRecognizer leaves ```markdown fences."""
+
+    def test_empty_fenced_crop_is_empty(self):
+        from newspaper_ocr.markup import strip_code_fences
+        assert to_plain("```markdown\n\n```") == ""
+        assert to_plain("```markdown\n```") == ""
+        assert strip_code_fences("```markdown\n\n```") == ""
+        assert to_plain("```") == ""
+
+    def test_fenced_content_is_kept(self):
+        raw = "```markdown\nTHE DAILY NEWS\n\nSecond paragraph.\n```"
+        assert to_plain(raw) == "THE DAILY NEWS\n\nSecond paragraph."
+        assert to_plain("  ```text \nBody\n   ```  ") == "Body"
+
+    def test_inline_backticks_untouched(self):
+        line = "He said ```hello``` to the crowd"
+        assert to_plain(line) == line
+        assert to_plain("``` and more words") == "``` and more words"
+        # two backticks, or four-plus with words, aren't fence lines here
+        assert to_plain("``") == "``"
+        # a space then a word after the backticks isn't a language tag
+        assert to_plain("``` NEWS") == "``` NEWS"
+
+    def test_crlf_fences(self):
+        assert to_plain("```markdown\r\n\r\n```") == ""
+        assert to_plain("```markdown\r\nBody\r\n```\r\n") == "Body"
+
+    def test_raw_markup_strip_helper_leaves_other_markup(self):
+        from newspaper_ocr.markup import strip_code_fences
+        raw = "```markdown\n**BOLD** <td>x</td>\n```"
+        assert strip_code_fences(raw) == "**BOLD** <td>x</td>"
