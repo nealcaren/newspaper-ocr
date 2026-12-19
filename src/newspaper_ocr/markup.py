@@ -42,8 +42,10 @@ from html.parser import HTMLParser
 
 MODES = ("plain", "raw")
 
-# A line that is only a Markdown code fence: ``` plus an optional language tag.
-_FENCE_LINE = re.compile(r"^[ \t]*```[ \t]*[A-Za-z0-9_+.-]*[ \t]*$")
+# A line that is only a Markdown code fence: ``` plus an optional language tag
+# written right after it ("```markdown"). "``` NEWS" (a space, then a word)
+# isn't a fence line; a trailing "\r" (CRLF text) is.
+_FENCE_LINE = re.compile(r"^[ \t]*```[A-Za-z0-9_+.-]*[ \t\r]*$")
 
 
 def strip_code_fences(text: str) -> str:

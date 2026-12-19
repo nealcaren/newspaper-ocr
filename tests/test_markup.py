@@ -165,6 +165,12 @@ class TestCodeFences:
         assert to_plain("``` and more words") == "``` and more words"
         # two backticks, or four-plus with words, aren't fence lines here
         assert to_plain("``") == "``"
+        # a space then a word after the backticks isn't a language tag
+        assert to_plain("``` NEWS") == "``` NEWS"
+
+    def test_crlf_fences(self):
+        assert to_plain("```markdown\r\n\r\n```") == ""
+        assert to_plain("```markdown\r\nBody\r\n```\r\n") == "Body"
 
     def test_raw_markup_strip_helper_leaves_other_markup(self):
         from newspaper_ocr.markup import strip_code_fences
