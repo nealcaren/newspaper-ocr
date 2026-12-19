@@ -863,6 +863,80 @@ stopped.
 | `json` | `--output json` | Structured: regions, lines, bounding boxes, confidence, status |
 | `hocr` | `--output hocr` | HTML with spatial coordinates (for text overlay on images) |
 | `viewer` | `--output viewer` | OpenSeadragon review page: the scan, clickable region boxes, synced text pane (also registered as `html`) |
+| `alto` | `--output alto` | ALTO v2 in the NDNP profile, with a box per word when `--word-geometry doctr` is on (see below) |
+
+### Word positions and ALTO for library platforms
+
+Chronicling America and the state newspaper sites built on Open ONI (DigitalNC
+and others) index a page from its ALTO file: search text from each word's
+`CONTENT`, hit highlighting from its box.  A region recognizer (GLM-OCR,
+MinerU) gives a region's text but not where each word is printed, so
+`word_geometry="doctr"` adds a pass that finds them:
+
+```python
+from newspaper_ocr import Pipeline
+from newspaper_ocr.formatters.alto import AltoFormatter
+
+pipe = Pipeline(detector="doclayout_yolo", recognizer="glm-ocr", word_geometry="doctr")
+layout = pipe.analyze("0532.jp2")
+xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(layout)
+```
+
+On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
+It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
+
+**How words are placed.** docTR detects every word on the page and reads it
+(roughly). A word of ours that reads the same as a detected word takes its box;
+the words between two such anchors are aligned to the detected words between
+them by width and by how much each detected read looks like the word, so a
+slip can't run past the next anchor. Words left over go on their printed line
+next to their placed neighbours. Each `Word` records how it was placed
+(`source`), and its ALTO `WC` follows: 1.0 anchor, 0.8 aligned, 0.5 on its line,
+0.2 laid out in its region. A word broken across a line end is written as
+`HypPart1` + `HYP` + `HypPart2` with the whole word in `SUBS_CONTENT`, where the
+detector saw the printed hyphen.
+
+**Text the layout lost** (`text_census`, on with `word_geometry` for region
+recognizers). The detected words are also a census of the page's text: a
+picture region over 10% of the page whose read has words (a layout model that
+boxed columns and ads as one figure) is laid out and read again on its own; a
+region read short of the words detected in it (two columns in one box) is split
+at its gutters and re-read; and detected words outside every region (display
+type in ads) are read as new regions.
+
+On 21 DigitalNC pages (1855-1949, 21 titles), against DigitalNC's ABBYY ALTO:
+
+| | |
+|---|---|
+| words both read the same whose box is inside ABBYY's | 99% |
+| words of 6+ letters on the right line | about 98% |
+| dictionary words we have that ABBYY garbled or lacks | about 15,000 (720 a page) |
+| ABBYY dictionary words with nothing of ours nearby | 113 of 48,396 (0.2%); 15 after `fill_from_existing` |
+| ALTO v2 schema | all 21 valid |
+| whole page, GLM-OCR on vLLM + word geometry (L40S) | 11-33 s; docTR 3-12 s of it |
+
+A hand check of 210 of our dictionary words that ABBYY reads differently found
+184 right in the right place, 9 right in the wrong place (placed on their line,
+`WC` 0.5 or less), 2 wrong and 15 that couldn't be judged from the scan.
+
+**Replacing a library's ALTO.** Write the new file with the same file name,
+`PHYSICAL_IMG_NR` and image (the formatter's `dpi` is the image's, so
+coordinates line up), and keep whatever the old OCR read that the new one has
+nothing for:
+
+```python
+from newspaper_ocr.alto_merge import fill_from_existing
+merged, kept = fill_from_existing(xml, open("0532.xml").read())
+```
+
+or `python -m newspaper_ocr.alto_merge NEW.xml EXISTING.xml OUT.xml`. The old
+file's dictionary words with no word of the new one nearby are added, with
+their own boxes, in a `TextBlock` with `ID="TB.fill"` and `WC="0.30"`, so a
+replacement never loses a searchable word.
+
+Open ONI builds search text from `CONTENT` line by line and ignores
+`SUBS_CONTENT`, so on those sites a word broken across lines is found by
+neither half, whoever made the file.
 
 ### JSON schema
 

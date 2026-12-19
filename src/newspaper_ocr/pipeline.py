@@ -55,6 +55,8 @@ class Pipeline:
         band_tall_regions: int | None = None,
         refusal_filter: bool = True,
         foreign_scripts="all",
+        word_geometry: str | bool | Callable | None = None,
+        text_census: bool | str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -155,6 +157,25 @@ class Pipeline:
         if refusal_filter not in (False, True):
             raise ValueError(f"refusal_filter must be True or False; got {refusal_filter!r}")
         self.refusal_filter = refusal_filter
+
+        # Word positions for region reads (word_geometry): "doctr" detects and
+        # reads every word on the page and lays the recognizer's words on those
+        # boxes; a callable (image -> list[word_geometry.DetWord]) supplies them.
+        # text_census ("auto": on with word_geometry for region recognizers) uses
+        # the same words to recover text the layout lost (word_geometry.census_repair).
+        if word_geometry in (None, False):
+            self.word_detector = None
+        elif word_geometry in (True, "doctr"):
+            from newspaper_ocr.word_geometry import DoctrWords
+            self.word_detector = DoctrWords()  # GPU when available
+        elif callable(word_geometry):
+            self.word_detector = word_geometry
+        else:
+            raise ValueError(f'word_geometry must be None, "doctr" or a callable; got {word_geometry!r}')
+        if text_census not in (True, False, "auto"):
+            raise ValueError(f'text_census must be True, False or "auto"; got {text_census!r}')
+        self.text_census = text_census
+        self._nested = False
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -1058,6 +1079,49 @@ class Pipeline:
             layout = drop_duplicate_regions(layout)
 
         layout = self.spell_checker.check(layout)
+        if self.word_detector is not None and not self._nested:
+            layout = self._word_geometry(layout)
+        return layout
+
+    def _word_geometry(self, layout: PageLayout) -> PageLayout:
+        """Word boxes for the page (word_geometry), after the census repair (text_census)."""
+        import logging
+        from newspaper_ocr import word_geometry as wg
+        census = self.text_census is True or (
+            self.text_census == "auto" and isinstance(self.recognizer, RegionRecognizer))
+        if census:
+            layout = self._expand_big_pictures(layout)
+        detected = self.word_detector(layout.image)
+        if census:
+            layout, stats = wg.census_repair(layout, detected, self.recognizer, layout.image)
+            if stats:
+                logging.getLogger(__name__).info("text census: %s", stats)
+        return wg.add_word_geometry(layout, detected)
+
+    def _expand_big_pictures(self, layout: PageLayout, share: float = 0.10,
+                             min_words: int = 20) -> PageLayout:
+        """A picture region over *share* of the page whose read has *min_words* or
+        more (a layout model boxed columns and ads as one figure) is laid out and
+        read again on its own crop; its regions replace it."""
+        from newspaper_ocr.labels import PICTURE_LABELS
+        W, H = layout.image.size
+        out = []
+        for r in layout.regions:
+            b = r.bbox
+            if (r.label in PICTURE_LABELS and (b.x1 - b.x0) * (b.y1 - b.y0) > share * W * H
+                    and len((r.text or "").split()) >= min_words):
+                self._nested = True
+                try:
+                    sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
+                finally:
+                    self._nested = False
+                for x in sub.regions:
+                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
+                    x.source = "census"
+                    out.append(x)
+            else:
+                out.append(r)
+        layout.regions = out
         return layout
 
     def run(self, image: Image.Image | str | Path) -> str:
