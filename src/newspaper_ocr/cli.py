@@ -19,7 +19,7 @@ import click
               help="Second detector whose boxes fill inked holes the main "
                    "detector missed (e.g. doclayout_yolo)")
 @click.option("--output", "-o", default="text",
-              help="Output format: text, json, hocr")
+              help="Output format: text, json, hocr, alto (NDNP ALTO v2), html")
 @click.option("--model", "-m", default=None,
               help="Custom model path (e.g., traineddata for Tesseract)")
 @click.option("--model-dir", default=None,
@@ -50,6 +50,10 @@ import click
                    "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
                    "Arabic or Indic script; none: no script filtering (Greek is "
                    "never treated as foreign)")
+@click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr"]),
+              help="Word boxes for region recognizers: doctr detects every word on the "
+                   "page and lays the recognizer's words on them, and recovers text the "
+                   "layout lost (needs the [words] extra). Use with -o alto")
 @click.option("--outdir", default=None,
               help="Output directory (default: stdout)")
 @click.option("--rotate", default=0, type=click.Choice(["0", "90", "180", "270"]),
@@ -57,7 +61,8 @@ import click
 @click.option("--pages", "page_spec", default=None,
               help="PDF input: 1-based pages to read, e.g. 1-3,7 (default: all)")
 @click.option("--dpi", default=300, type=int,
-              help="PDF input: render resolution for pages with no embedded scan")
+              help="PDF input: render resolution for pages with no embedded scan; with "
+                   "-o alto, the page images' resolution for ALTO's 1/1200-inch units")
 @click.option("--files-from", type=click.File("r"), default=None,
               help="Read input paths from this file, one per line ('-' for stdin)")
 @click.option("--shard", default=None,
@@ -70,7 +75,7 @@ import click
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -122,11 +127,18 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
 
     recognizer = rec_cls(**rec_kwargs)
 
+    formatter = output
+    if output == "alto":
+        # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
+        # rendered at --dpi is at that resolution; scans are taken as 300 dpi.
+        from newspaper_ocr.formatters.alto import AltoFormatter
+        formatter = AltoFormatter(dpi=dpi)
+
     pipe = Pipeline(
         detector=detector,
         hole_fill_detector=hole_fill_detector,
         recognizer=recognizer,
-        output=output,
+        output=formatter,
         model_cache_dir=model_dir,
         layout_processing=not no_layout_processing,
         text_cleaning=not no_text_cleaning,
@@ -137,6 +149,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         short_read_check=False if no_short_read_check else "auto",
         markup=markup,
         foreign_scripts=foreign_scripts,
+        word_geometry=None if word_geometry == "none" else word_geometry,
     )
 
     if outdir:

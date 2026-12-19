@@ -24,11 +24,36 @@ class BBox:
 
 
 @dataclass
+class Word:
+    """A word on the page: its box and text.
+
+    ``source`` says how the box was found, so consumers can choose which
+    positions to trust (see :mod:`newspaper_ocr.word_geometry`): ``anchor``
+    (a detected word that reads the same), ``gap`` (aligned to a detected
+    word between anchors), ``interp`` (no detected word of its own; placed on
+    its printed line) or ``block`` (no printed line found; laid out in rows in
+    the region).  ``confidence`` follows the source.
+
+    A word hyphenated across a line end is two ``Word`` objects, one per
+    printed part, each with ``hyphen`` 1 or 2 and the whole word in ``full``.
+    """
+
+    bbox: BBox
+    text: str
+    confidence: float = 0.0
+    source: str = ""
+    hyphen: int = 0
+    full: str = ""
+
+
+@dataclass
 class Line:
     bbox: BBox
-    image: Image.Image
+    image: Image.Image | None
     text: str = ""
     confidence: float = 0.0
+    #: Word boxes, when a word-geometry pass ran (``Pipeline(word_geometry="doctr")``).
+    words: list[Word] = field(default_factory=list)
 
 
 # Per-region OCR outcomes recorded in Region.status.

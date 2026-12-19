@@ -28,7 +28,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr"}
+EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr", "alto": ".xml"}
 
 
 @dataclass

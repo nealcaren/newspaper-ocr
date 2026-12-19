@@ -51,8 +51,9 @@ mineru = ["mineru-vl-utils[transformers]>=2.0", "torch"]
 mineru-vllm = ["mineru-vl-utils>=2.0", "vllm>=0.19.1,<0.29"]  # mineru-vl-utils 2.0.x breaks on vLLM 0.29+
 api = ["httpx>=0.24"]
 pdf = ["pymupdf>=1.24"]
-all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonocr,paddleocr-vl,mineru,api,pdf]"]
-dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24", "rapidfuzz>=3.0"]
+words = ["python-doctr>=1.0", "torch", "wordfreq>=3.0"]
+all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonocr,paddleocr-vl,mineru,api,pdf,words]"]
+dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24", "rapidfuzz>=3.0", "wordfreq>=3.0", "lxml"]
 
 [project.scripts]
 newspaper-ocr = "newspaper_ocr.cli:main"
