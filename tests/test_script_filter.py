@@ -158,3 +158,95 @@ def test_old_keyword_arguments_still_work():
     assert is_mostly_cjk("\u8349 ab", region_cjk_max=0.3)
     assert stray_cjk_regions(_layout(STORY), region_cjk_max=0.3) == []
     drop_cjk_hallucinations(_layout(STORY), region_cjk_max=0.3)
+
+
+# --- which scripts are foreign (foreign_scripts / scripts=) ------------------
+
+from newspaper_ocr.script_filter import (  # noqa: E402
+    ALL, SCRIPTS, is_mostly_foreign, resolve_scripts)
+
+YIDDISH = "די פארווערטס"   # די פארווערטס
+RUSSIAN = ("Новое Русское "
+           "Слово")                                     # Новое Русское Слово
+
+
+@pytest.mark.parametrize("spec,expected", [
+    ("all", ALL), (True, ALL), ("ALL", ALL),
+    ("cjk", frozenset({"cjk"})),
+    ("none", frozenset()), (None, frozenset()), (False, frozenset()), ([], frozenset()),
+    ({"cjk", "arabic"}, frozenset({"cjk", "arabic"})),
+    (["cjk", "replacement"], frozenset({"cjk", "replacement"})),
+    ("hebrew", frozenset({"hebrew"})),
+])
+def test_resolve_scripts(spec, expected):
+    assert resolve_scripts(spec) == expected
+
+
+@pytest.mark.parametrize("spec", ["latin", "greek", ["cjk", "klingon"], 3, [None]])
+def test_resolve_scripts_rejects_unknown_names(spec):
+    with pytest.raises(ValueError):
+        resolve_scripts(spec)
+
+
+def test_presets_name_real_scripts():
+    assert ALL == frozenset(SCRIPTS) and "cjk" in SCRIPTS and "cyrillic" in SCRIPTS
+
+
+def test_cjk_setting_keeps_hebrew_and_cyrillic_but_still_drops_cjk():
+    """A paper that prints Yiddish or Russian (or an English page with such an
+    ad) runs with "cjk": those lines stay, invented CJK still goes."""
+    layout = drop_foreign_hallucinations(
+        _layout(STORY, YIDDISH, RUSSIAN, "(1)基因通过控制 通过控制", "Mr. Fortune 表 spoke."),
+        scripts="cjk")
+    assert [r.text for r in layout.regions] == [STORY, YIDDISH, RUSSIAN, "", "Mr. Fortune spoke."]
+    assert [r.status for r in layout.regions] == ["ok", "ok", "ok", "hallucination", "ok"]
+    assert layout.regions[1].text_primary == "" and layout.regions[2].text_primary == ""
+
+
+def test_default_still_drops_hebrew_and_cyrillic():
+    layout = drop_foreign_hallucinations(_layout(STORY, STORY, YIDDISH, RUSSIAN))
+    assert [r.status for r in layout.regions] == ["ok", "ok", "hallucination", "hallucination"]
+
+
+def test_non_foreign_script_counts_as_the_pages_own_letters():
+    """On a Yiddish page run with "cjk", Hebrew outnumbers the stray CJK, so the
+    CJK is stripped and the Hebrew line is not blanked for it."""
+    page = _layout(YIDDISH + " " + YIDDISH, YIDDISH + " 表")
+    layout = drop_foreign_hallucinations(page, scripts="cjk")
+    assert [r.text for r in layout.regions] == [YIDDISH + " " + YIDDISH, YIDDISH]
+    assert not is_mostly_foreign(YIDDISH + " 表", scripts="cjk")
+    assert is_mostly_foreign(YIDDISH + " 表")
+
+
+def test_none_setting_keeps_everything():
+    texts = (STORY, YIDDISH, RUSSIAN, "(1)基因通过控制", "Mr. Fortune 表 spoke.",
+             "nthе New York�")
+    layout = drop_foreign_hallucinations(_layout(*texts), scripts="none")
+    assert tuple(r.text for r in layout.regions) == texts
+    assert stray_foreign_regions(_layout(*texts), scripts=None) == []
+    assert strip_foreign("Mr. Fortune 表 spoke.", scripts=False) == "Mr. Fortune 表 spoke."
+
+
+def test_a_set_of_scripts_picks_them_one_by_one():
+    layout = drop_foreign_hallucinations(
+        _layout(STORY, YIDDISH, "النادي الثقافي", "信"), scripts={"cjk", "arabic"})
+    assert [r.status for r in layout.regions] == ["ok", "ok", "hallucination", "hallucination"]
+
+
+def test_homoglyphs_are_fixed_only_when_cyrillic_is_foreign():
+    word = "nthе"                       # Cyrillic е
+    assert fix_homoglyphs(word) == "nthe"
+    assert fix_homoglyphs(word, scripts="cjk") == word
+    assert fix_homoglyphs(word, scripts={"cjk", "hebrew"}) == word
+    assert fix_homoglyphs(word, scripts={"cyrillic"}) == "nthe"
+    layout = drop_foreign_hallucinations(_layout(STORY, "Go to " + word + " 表 hall."),
+                                         scripts="cjk")
+    assert layout.regions[1].text == "Go to " + word + " hall."
+    assert strip_foreign(word + " 表", scripts="cjk") == word
+
+
+def test_cjk_setting_lists_only_cjk_strays():
+    layout = _layout(STORY, "Mr. Fortune 表 spoke.", "Cutག་ Grove Ave.",
+                     "the " + YIDDISH)
+    assert [r.text for r in stray_foreign_regions(layout, scripts="cjk")] == [
+        "Mr. Fortune 表 spoke."]

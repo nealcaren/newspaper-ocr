@@ -197,3 +197,33 @@ def test_cli_mode_not_forwarded_to_glm_style_mode(tmp_path, fake_pipeline, monke
         result = CliRunner().invoke(main, [str(img), "--backend", backend, "--mode", "line"])
         assert result.exit_code == 0, result.output
     assert built == {"tess": "line", "glm": "api"}
+
+
+@pytest.mark.parametrize("args,expected", [([], "all"),
+                                           (["--foreign-scripts", "cjk"], "cjk"),
+                                           (["--foreign-scripts", "none"], "none")])
+def test_cli_foreign_scripts_reaches_the_pipeline(tmp_path, monkeypatch, args, expected):
+    from newspaper_ocr.recognizers import RECOGNIZERS
+    seen = {}
+
+    class Capture:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def ocr(self, path):
+            return "text"
+
+    monkeypatch.setattr("newspaper_ocr.Pipeline", Capture)
+    monkeypatch.setattr(RECOGNIZERS, "get", lambda name: type("R", (), {"__init__": lambda s: None}))
+    img = tmp_path / "page.jpg"
+    img.write_bytes(b"")
+    result = CliRunner().invoke(main, [str(img)] + args)
+    assert result.exit_code == 0, result.output
+    assert seen["foreign_scripts"] == expected
+
+
+def test_cli_rejects_an_unknown_foreign_scripts_value(tmp_path):
+    img = tmp_path / "page.jpg"
+    img.write_bytes(b"")
+    result = CliRunner().invoke(main, [str(img), "--foreign-scripts", "latin"])
+    assert result.exit_code != 0 and "foreign-scripts" in result.output

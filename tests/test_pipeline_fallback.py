@@ -490,6 +490,7 @@ class TestBandTallRegionsChecks:
         params = list(inspect.signature(Pipeline.__init__).parameters)
         assert params.index("band_tall_regions") > params.index("read_pictures")
         assert params.index("refusal_filter") > params.index("band_tall_regions")
+        assert params.index("foreign_scripts") > params.index("refusal_filter")
 
     @pytest.mark.parametrize("height,band,ov", [(1001, 1000, 50), (2501, 50, 0), (6421, 100, 20),
                                                 (1200, 500, 50), (999, 1000, 60), (3000, 101, 50)])

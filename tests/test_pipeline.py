@@ -503,6 +503,76 @@ def test_cjk_filter_can_be_turned_off():
     assert regions[1].text == "信"
 
 
+class HebrewTail(RegionRecognizer):
+    """English on top, a printed Yiddish line below (with one stray CJK char
+    when *cjk*)."""
+
+    def __init__(self, tail="די פארווערטס"):
+        self.tail = tail
+
+    def recognize(self, region):
+        region.text = self.tail if region.bbox.y0 else "The council met on Tuesday evening."
+        return region
+
+
+def _script_pipeline(rec, **kwargs):
+    return Pipeline(detector=TwoBoxDetector(), recognizer=rec, output=MockFormatter(),
+                    residual_ocr=False, layout_processing=False, **kwargs)
+
+
+def test_foreign_scripts_cjk_keeps_a_printed_hebrew_line():
+    yiddish = HebrewTail().tail
+    assert _script_pipeline(HebrewTail()).analyze(_page_img()).regions[1].status == "hallucination"
+    r = _script_pipeline(HebrewTail(), foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish and r.status == "ok"
+    r = _script_pipeline(HebrewTail(yiddish + " 表"),
+                         foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish                      # the CJK still goes
+
+
+def test_foreign_scripts_cjk_still_blanks_cjk():
+    regions = _cjk_pipeline(foreign_scripts="cjk").analyze(_page_img()).regions
+    assert regions[1].text == "" and regions[1].status == "hallucination"
+
+
+@pytest.mark.parametrize("off", ["none", None, False])
+def test_foreign_scripts_none_keeps_everything(off):
+    assert _cjk_pipeline(foreign_scripts=off).analyze(_page_img()).regions[1].text == "信"
+    r = _script_pipeline(HebrewTail(), foreign_scripts=off).analyze(_page_img()).regions[1]
+    assert r.text == HebrewTail().tail
+
+
+def test_cjk_filter_false_overrides_foreign_scripts():
+    pipe = _cjk_pipeline(cjk_filter=False, foreign_scripts="all")
+    assert pipe.foreign_scripts == frozenset()
+    assert pipe.analyze(_page_img()).regions[1].text == "信"
+    pipe.cjk_filter = True                       # the attribute still works as a switch
+    assert pipe.foreign_scripts == _cjk_pipeline().foreign_scripts
+
+
+def test_foreign_scripts_rejects_a_bad_value():
+    with pytest.raises(ValueError):
+        _cjk_pipeline(foreign_scripts="latin")
+    with pytest.raises(ValueError):
+        _cjk_pipeline(cjk_filter=False, foreign_scripts="latin")
+
+
+def test_a_stray_tamil_fragment_is_left_for_cjk_setting():
+    """With "cjk" a Tamil fragment isn't foreign: no re-read, no strip."""
+    first = "Steamிர are on the way by rail from other towns."
+
+    class StrayTamil(StrayCjk):
+        def recognize(self, region):
+            region = super().recognize(region)
+            if region.text.startswith("Steam船"):
+                region.text = first
+            return region
+
+    rec = StrayTamil()
+    r = _script_pipeline(rec, foreign_scripts="cjk").analyze(_page_img()).regions[0]
+    assert r.text == first and len(rec.sizes) == 2
+
+
 # --- reading pictures --------------------------------------------------------
 
 

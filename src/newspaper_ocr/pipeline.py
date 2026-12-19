@@ -54,6 +54,7 @@ class Pipeline:
         read_pictures: bool | str = "auto",
         band_tall_regions: int | None = None,
         refusal_filter: bool = True,
+        foreign_scripts="all",
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -184,7 +185,15 @@ class Pipeline:
 
         # Blank CJK and other non-Latin text (Arabic, Hebrew, Cyrillic, Indic,
         # Thai, Tibetan, U+FFFD; not Greek) a VLM invented on a Latin-script
-        # page (see newspaper_ocr.script_filter).
+        # page (see newspaper_ocr.script_filter).  foreign_scripts picks which
+        # scripts count as foreign: "all" (default), "cjk" (CJK, kana, Hangul
+        # only: for papers that print Hebrew, Cyrillic, Arabic or Indic
+        # script), "none"/None/False, or a collection of names from
+        # script_filter.SCRIPTS.  cjk_filter is the older switch, kept for
+        # callers: cjk_filter=False turns script filtering off whatever
+        # foreign_scripts says (it is the same as foreign_scripts="none").
+        from newspaper_ocr.script_filter import resolve_scripts
+        self._foreign_scripts_setting = resolve_scripts(foreign_scripts)  # ValueError if bad
         self.cjk_filter = cjk_filter
 
         # Drop picture reads that don't look like the page's text (see
@@ -239,6 +248,17 @@ class Pipeline:
                     )
                 from newspaper_ocr.residual_ocr import ResidualOcr
                 self.residual = ResidualOcr(recognizer=self.recognizer)
+
+    @property
+    def foreign_scripts(self) -> frozenset:
+        """The scripts treated as foreign on a Latin-script page (empty: no
+        script filtering).  Empty whenever ``cjk_filter`` is False."""
+        return self._foreign_scripts_setting if self.cjk_filter else frozenset()
+
+    @foreign_scripts.setter
+    def foreign_scripts(self, value) -> None:
+        from newspaper_ocr.script_filter import resolve_scripts
+        self._foreign_scripts_setting = resolve_scripts(value)
 
     @staticmethod
     def _resolve_detector_name(detector: str) -> str:
@@ -478,6 +498,7 @@ class Pipeline:
         replaces the blank (issue #35).  The original read stays in ``text_primary``.
         """
         from newspaper_ocr.script_filter import fix_homoglyphs, is_mostly_foreign, strip_foreign
+        scripts = self.foreign_scripts
         blanked = [r for r in layout.regions if r.status == "hallucination"]
         if not blanked or layout.image is None:
             return layout
@@ -497,8 +518,8 @@ class Pipeline:
             if self.markup == "plain":
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
-            text = fix_homoglyphs(text)
-            text = strip_foreign(text) if not is_mostly_foreign(text) else ""
+            text = fix_homoglyphs(text, scripts)
+            text = strip_foreign(text, scripts) if not is_mostly_foreign(text, scripts=scripts) else ""
             text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
             if read.status == "ok" and self._WORD.search(text):
                 r.text, r.status = text, "ok"
@@ -520,7 +541,7 @@ class Pipeline:
     SPLICE_ANCHOR = 8
 
     @classmethod
-    def _splice_recovered(cls, cjk_read: str, new: str) -> str | None:
+    def _splice_recovered(cls, cjk_read: str, new: str, scripts="all") -> str | None:
         """*cjk_read* with each foreign-script run (CJK, Arabic, Tamil, U+FFFD,
         ...; see :mod:`~newspaper_ocr.script_filter`) replaced by what *new* has
         in its place.
@@ -533,10 +554,14 @@ class Pipeline:
         ' and - allowed), at most 30 chars and 3 words, with no word repeated.
         Nothing outside the runs changes, so a re-read that differs elsewhere
         (a name, an amount) can't rewrite it. A run with no recovery is dropped;
-        None if no run was recovered.
+        None if no run was recovered.  *scripts* is which scripts are foreign
+        (see :func:`~newspaper_ocr.script_filter.resolve_scripts`).
         """
-        from newspaper_ocr.script_filter import FOREIGN_RUN
-        runs = list(FOREIGN_RUN.finditer(cjk_read))
+        from newspaper_ocr.script_filter import patterns
+        run = patterns(scripts).run
+        if run is None:
+            return None
+        runs = list(run.finditer(cjk_read))
         k = cls.SPLICE_ANCHOR
         words: dict[int, str] = {}
         for n, m in enumerate(runs):
@@ -597,7 +622,9 @@ class Pipeline:
         word-for-word swap as the CJK one, so those regions are re-read and
         spliced the same way.
         """
-        from newspaper_ocr.script_filter import _FOREIGN, fix_homoglyphs
+        from newspaper_ocr.script_filter import fix_homoglyphs, patterns
+        scripts = self.foreign_scripts
+        foreign = patterns(scripts).foreign
         stray = [(r, t) for r, t in stray if r.status != "hallucination"]
         if not stray or layout.image is None:
             return layout
@@ -613,10 +640,10 @@ class Pipeline:
             if self.markup == "plain":
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
-            text = fix_homoglyphs(self._strip_refusals(text)[0])
-            if read.status != "ok" or not text.strip() or _FOREIGN.search(text):
+            text = fix_homoglyphs(self._strip_refusals(text)[0], scripts)
+            if read.status != "ok" or not text.strip() or foreign.search(text):
                 continue
-            spliced = self._splice_recovered(cjk_read, text)
+            spliced = self._splice_recovered(cjk_read, text, scripts)
             if spliced is not None:
                 r.text = spliced              # status and engine stay the first read's
         return layout
@@ -993,12 +1020,14 @@ class Pipeline:
             layout = drop_refusals(layout)
 
         stray = []
-        if self.cjk_filter:
+        if self.foreign_scripts:
             from newspaper_ocr.script_filter import (
                 drop_foreign_hallucinations, fix_homoglyphs, stray_foreign_regions)
-            stray = [(r, fix_homoglyphs(r.text)) for r in stray_foreign_regions(layout)]
-            layout = drop_foreign_hallucinations(layout)
-        if self.cjk_filter or self.refusal_filter:
+            scripts = self.foreign_scripts
+            stray = [(r, fix_homoglyphs(r.text, scripts))
+                     for r in stray_foreign_regions(layout, scripts=scripts)]
+            layout = drop_foreign_hallucinations(layout, scripts=scripts)
+        if self.foreign_scripts or self.refusal_filter:
             layout = self._reread_hallucinations(layout)
         if stray:
             layout = self._reread_stray_cjk(layout, stray)
