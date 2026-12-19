@@ -220,9 +220,12 @@ def _write_block(ps, q, bid, lines, style: str | None = "TS_10.0") -> int:
 
 def _box_hyp(e):
     try:
-        return float(e.get("HPOS")), float(e.get("VPOS")), max(1.0, float(e.get("WIDTH") or 1)), 1.0
+        x, y, w = float(e.get("HPOS")), float(e.get("VPOS")), float(e.get("WIDTH") or 1)
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(v) for v in (x, y, w)):        # NaN and INF are valid xs:float
+        return None
+    return x, y, max(1.0, w), 1.0
 
 
 def main(argv=None):

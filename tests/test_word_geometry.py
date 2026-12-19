@@ -6,7 +6,7 @@ from newspaper_ocr import word_geometry as wg
 from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.word_geometry import DetWord, align, lines_of, place_region, region_words
 
-needs_wordfreq = pytest.mark.skipif(wg._zipf("the") is None, reason="needs wordfreq")
+needs_wordfreq = pytest.mark.skipif(not wg.has_wordfreq(), reason="needs wordfreq")
 
 
 def _seq(*rows):
@@ -280,6 +280,7 @@ def test_no_hyphen_join_without_a_line_end():
     assert not any(w.hyphen for w in words)
 
 
+@needs_wordfreq
 def test_kept_hyphen_joins_across_a_line_end():
     det = [DetWord(0, 0, 40, 20, 1, "see", 0), DetWord(50, 0, 100, 20, 1, "Caro-", 0), DetWord(0, 30, 40, 50, 1, "lina", 1)]
     words = [w for ln in region_words("see Caro- lina", (0, 0, 120, 50), det, 8.0) for w in ln.words]

@@ -258,21 +258,31 @@ _NOT_A_SECOND_HALF = frozenset({"and", "or", "nor", "to", "the", "a", "an", "of"
                                 "with", "at", "as", "but", "from"})
 
 
-def _zipf(w: str) -> float | None:
+def _zipf(w: str) -> float:
+    """wordfreq's Zipf frequency.  Word geometry's dictionary checks need wordfreq;
+    without it this raises rather than quietly skipping them."""
     try:
         from wordfreq import zipf_frequency
-    except ImportError:
-        return None
+    except ImportError as e:
+        raise ImportError('word geometry needs wordfreq: pip install "newspaper-ocr[words]"') from e
     return zipf_frequency(w, "en")
+
+
+def has_wordfreq() -> bool:
+    try:
+        import wordfreq  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def is_split(a: str, b: str) -> bool:
     """``'suc' 'cessful'`` -> True: joined, a common word, and one half clearly
     rarer than the whole (``'is' 'offered'`` -> False).  False without wordfreq."""
     a, b = re.sub(r"[^A-Za-z]", "", a).lower(), re.sub(r"[^A-Za-z]", "", b).lower()
-    whole = _zipf(a + b) if a and b else None
-    if whole is None:
+    if not (a and b):
         return False
+    whole = _zipf(a + b)
     return whole >= 3.0 and min(_zipf(a), _zipf(b)) <= whole - 1.0
 
 
@@ -281,10 +291,7 @@ def real_words(text: str) -> bool:
     toks = [t for t in (re.sub(r"[^A-Za-z]", "", t).lower() for t in text.split()) if t]
     if len(toks) < 3:
         return False
-    z = [_zipf(t) for t in toks]
-    if z[0] is None:
-        return True
-    return sum(v >= 2.5 for v in z) >= 0.5 * len(toks)
+    return sum(_zipf(t) >= 2.5 for t in toks) >= 0.5 * len(toks)
 
 
 def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list[dict]:
@@ -450,7 +457,7 @@ def region_words(text: str, rbox, detected: list[DetWord], cw: float) -> list[Li
         if not (re.match(r"[a-z]", b) or upper):
             return False
         z = _zipf(re.sub(r"[^A-Za-z]", "", a + b).lower())
-        if z is None or z < 3.0:                              # only into a dictionary word:
+        if z < 3.0:                                           # only into a dictionary word:
             return False                                      # 'with-in', not 'state-local'
         if re.search(r"[A-Za-z]-$", a):                       # the text kept the printed hyphen
             return True
@@ -519,9 +526,7 @@ def _inside(b: DetWord, rb) -> bool:
 
 def _wordy(tokens: list[str]) -> bool:
     z = [_zipf(re.sub(r"[^A-Za-z]", "", t).lower()) for t in tokens]
-    if not z or z[0] is None:
-        return False
-    return sum(v >= 2.5 for v in z) >= 0.5 * len(z)
+    return bool(z) and sum(v >= 2.5 for v in z) >= 0.5 * len(z)
 
 
 def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image: Image.Image,
@@ -586,7 +591,7 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
     kept_boxes = [(x.bbox.x0, x.bbox.y0, x.bbox.x1, x.bbox.y1) for x in kept]
     loose = [b for b in detected if len(re.sub(r"[^A-Za-z0-9]", "", b.text)) >= 2
              and not any(_inside(b, k) for k in kept_boxes)]
-    if _zipf("the") is not None:
+    if loose:
         for g in _blocks(loose):
             ts = [b.text for b in g]
             if (len(g) < 2 and len(re.sub(r"[^A-Za-z]", "", ts[0])) < 6) or not _wordy(ts):
@@ -611,9 +616,22 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
     return layout, dict(stats)
 
 
+_EDGE = " \t.,;:!?\"'()[]{}<>«»“”‘’—–-*_/\\|"
+
+
+def token_key(t: str) -> str:
+    """How census compares words: case-folded, surrounding punctuation off, Unicode
+    letters kept ('北京'); a number keeps what's inside and a currency sign, so
+    '$1.00', '$100' and '1,000' all differ."""
+    t = t.strip(_EDGE).lower()
+    if any(c.isdigit() for c in t):
+        return t
+    return re.sub(r"[^\w]", "", t)
+
+
 def _tokens(text: str) -> list[str]:
-    """Every word, number and short word (normalized), so a changed 'to' or '123' counts."""
-    return [w for w in (norm(x) for x in text.split()) if w]
+    """Every word, number and short word (see token_key), so a changed 'to' or '123' counts."""
+    return [w for w in (token_key(x) for x in text.split()) if w]
 
 
 def _kept_share(old: str, new: str) -> float:
@@ -622,7 +640,7 @@ def _kept_share(old: str, new: str) -> float:
     o = Counter(_tokens(old))
     if not o:
         return 0.0
-    n = Counter(_tokens(new))
+    n = Counter(_tokens(new))   # same keys as old
     return sum(min(c, n[w]) for w, c in o.items()) / sum(o.values())
 
 
@@ -686,7 +704,7 @@ def replacement_ok(old: str, new_parts: list[str], detected_reads: list[str],
     added = Counter(nt) - Counter(_tokens(old))
     n_added = sum(added.values())
     if n_added:
-        reads = {norm(r) for r in detected_reads if norm(r)}
+        reads = {token_key(r) for r in detected_reads if token_key(r)}
         ok = sum(c for w, c in added.items() if detected_like(w, reads))
         if ok < support * n_added:
             return False

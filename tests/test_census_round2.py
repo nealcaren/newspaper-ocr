@@ -8,7 +8,7 @@ from newspaper_ocr import word_geometry as wg
 from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.word_geometry import DetWord, region_words, replacement_ok
 
-needs_wordfreq = pytest.mark.skipif(wg._zipf("the") is None, reason="needs wordfreq")
+needs_wordfreq = pytest.mark.skipif(not wg.has_wordfreq(), reason="needs wordfreq")
 WORDS = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
 
 

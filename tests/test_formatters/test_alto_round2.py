@@ -10,12 +10,12 @@ from PIL import Image
 from newspaper_ocr.alto_merge import fill_from_existing
 from newspaper_ocr.formatters.alto import AltoFormatter
 from newspaper_ocr.models import BBox, Line, PageLayout, Region
-from newspaper_ocr.word_geometry import DetWord, _zipf, region_words
+from newspaper_ocr.word_geometry import DetWord, has_wordfreq, region_words
 
 from .test_alto import _page, _valid
 
 NS = "http://www.loc.gov/standards/alto/ns-v2#"
-needs_wordfreq = pytest.mark.skipif(_zipf("the") is None, reason="needs wordfreq")
+needs_wordfreq = pytest.mark.skipif(not has_wordfreq(), reason="needs wordfreq")
 
 
 def _strings(xml):
@@ -157,7 +157,7 @@ def test_recovery_to_alto_to_merge():
     layout = PageLayout(image=Image.new("RGB", (600, 800)), regions=[r], width=600, height=800)
     xml = AltoFormatter().format(layout)
     _valid(xml)
-    assert _strings(xml) == ["north", "and", "south", "Caro", "lina"] and _pairs_whole(xml)
+    assert _strings(xml) == ["north", "and", "south", "Caro-", "lina"] and _pairs_whole(xml)   # the final tokens
     merged, n = fill_from_existing(xml, _existing([("market", 400, None, None)]))
     _valid(merged)
-    assert _strings(merged) == ["north", "and", "south", "Caro", "lina", "market"] and n == 1 and _pairs_whole(merged)
+    assert _strings(merged) == ["north", "and", "south", "Caro-", "lina", "market"] and n == 1 and _pairs_whole(merged)

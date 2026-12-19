@@ -172,6 +172,11 @@ class Pipeline:
             self.word_detector = word_geometry
         else:
             raise ValueError(f'word_geometry must be None, "doctr" or a callable; got {word_geometry!r}')
+        if self.word_detector is not None:
+            from newspaper_ocr.word_geometry import has_wordfreq
+            if not has_wordfreq():
+                raise ImportError('word_geometry needs wordfreq for its dictionary checks: '
+                                  'pip install "newspaper-ocr[words]"')
         if text_census not in (True, False, "auto"):
             raise ValueError(f'text_census must be True, False or "auto"; got {text_census!r}')
         self.text_census = text_census
