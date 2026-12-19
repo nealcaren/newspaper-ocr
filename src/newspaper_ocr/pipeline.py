@@ -477,7 +477,7 @@ class Pipeline:
         ``REREAD_SCALE`` times; a clean read that isn't mostly foreign script
         replaces the blank (issue #35).  The original read stays in ``text_primary``.
         """
-        from newspaper_ocr.script_filter import is_mostly_foreign, strip_foreign
+        from newspaper_ocr.script_filter import fix_homoglyphs, is_mostly_foreign, strip_foreign
         blanked = [r for r in layout.regions if r.status == "hallucination"]
         if not blanked or layout.image is None:
             return layout
@@ -497,6 +497,7 @@ class Pipeline:
             if self.markup == "plain":
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
+            text = fix_homoglyphs(text)
             text = strip_foreign(text) if not is_mostly_foreign(text) else ""
             text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
             if read.status == "ok" and self._WORD.search(text):
@@ -534,8 +535,8 @@ class Pipeline:
         (a name, an amount) can't rewrite it. A run with no recovery is dropped;
         None if no run was recovered.
         """
-        from newspaper_ocr.script_filter import _FOREIGN
-        runs = list(re.finditer(f"(?:{_FOREIGN.pattern})+", cjk_read))
+        from newspaper_ocr.script_filter import FOREIGN_RUN
+        runs = list(FOREIGN_RUN.finditer(cjk_read))
         k = cls.SPLICE_ANCHOR
         words: dict[int, str] = {}
         for n, m in enumerate(runs):

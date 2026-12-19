@@ -67,6 +67,15 @@ _HOMOGLYPHS = str.maketrans(
     "aeopcyxijsdqwABEKMHOPCTXIJS",
 )
 _CYRILLIC_IN_WORD = re.compile(r"\w*[\u0400-\u052f]\w*")
+# Greek letters (society names: ΑΦΑ) count as real letters in a region, so a
+# stray foreign character next to them can't blank the name.
+_GREEK = re.compile("[\u0370-\u03ff\u1f00-\u1fff]")
+# Zero-width and bidi controls a VLM writes around RTL/Indic fragments.
+_CONTROLS = "\u200b-\u200f\u202a-\u202e\u2066-\u2069"
+#: A foreign run as a whole: foreign characters, with the spaces and controls
+#: between them ("النادي الثقافي" is one run); not across tabs or newlines.
+FOREIGN_RUN = re.compile(
+    f"[{_CONTROLS}]*{_FOREIGN.pattern}(?:[ {_CONTROLS}]*{_FOREIGN.pattern})*[{_CONTROLS}]*")
 
 #: A region at or above this foreign share of its letters is blanked.
 REGION_FOREIGN_MAX = 0.3
@@ -77,13 +86,20 @@ def _counts(text: str) -> tuple[int, int]:
     return len(_FOREIGN.findall(text)), len(_LATIN.findall(text))
 
 
-def _page_is_latin(layout: PageLayout) -> bool:
-    """True if the page has foreign characters and more Latin letters than them."""
+def _page_counts(layout: PageLayout) -> tuple[int, int]:
+    """Foreign characters and Latin letters on the page, counted after fixing
+    Cyrillic look-alikes."""
     foreign = latin = 0
     for r in layout.regions:
-        c, l = _counts(r.text or "")
+        c, l = _counts(fix_homoglyphs(r.text or ""))
         foreign += c
         latin += l
+    return foreign, latin
+
+
+def _page_is_latin(layout: PageLayout) -> bool:
+    """True if the page has foreign characters and more Latin letters than them."""
+    foreign, latin = _page_counts(layout)
     return 0 < foreign < latin
 
 
@@ -100,8 +116,10 @@ def fix_homoglyphs(text: str) -> str:
 
 
 def is_mostly_foreign(text: str, region_max: float = REGION_FOREIGN_MAX) -> bool:
-    """True if foreign script makes up at least *region_max* of the letters in *text*."""
+    """True if foreign script makes up at least *region_max* of the letters in
+    *text* (Latin and Greek letters count as the region's own)."""
     c, l = _counts(text or "")
+    l += len(_GREEK.findall(text or ""))
     return c > 0 and c >= region_max * (c + l)
 
 
@@ -109,15 +127,17 @@ def strip_foreign(text: str) -> str:
     """Remove foreign-script characters (after fixing Cyrillic look-alikes),
     collapsing the runs of spaces they leave.  Tabs (table cells) are kept, and
     an ideographic space (U+3000) becomes a space rather than gluing two words."""
-    text = _FOREIGN.sub("", fix_homoglyphs(text).replace("\u3000", " "))
+    text = FOREIGN_RUN.sub("", fix_homoglyphs(text).replace("\u3000", " "))
     return re.sub(r" {2,}", " ", text).strip(" \n\r")
 
 
 def drop_foreign_hallucinations(layout: PageLayout,
                                 region_max: float = REGION_FOREIGN_MAX) -> PageLayout:
     """Blank mostly-foreign regions and strip stray foreign characters on a
-    Latin-script page."""
-    if not _page_is_latin(layout):
+    Latin-script page (one whose only foreign letters were Cyrillic look-alikes
+    just gets those fixed)."""
+    foreign, latin = _page_counts(layout)
+    if foreign >= latin:
         return layout
     for r in layout.regions:
         if not _FOREIGN.search(r.text or ""):
@@ -153,8 +173,18 @@ def stray_foreign_regions(layout: PageLayout,
     return out
 
 
-# Old names, from when the filter covered CJK only.
-is_mostly_cjk = is_mostly_foreign
+# Old names, from when the filter covered CJK only (same keyword arguments).
+def is_mostly_cjk(text: str, region_cjk_max: float = REGION_CJK_MAX) -> bool:
+    return is_mostly_foreign(text, region_cjk_max)
+
+
 strip_cjk = strip_foreign
-drop_cjk_hallucinations = drop_foreign_hallucinations
-stray_cjk_regions = stray_foreign_regions
+
+
+def drop_cjk_hallucinations(layout: PageLayout,
+                            region_cjk_max: float = REGION_CJK_MAX) -> PageLayout:
+    return drop_foreign_hallucinations(layout, region_cjk_max)
+
+
+def stray_cjk_regions(layout: PageLayout, region_cjk_max: float = REGION_CJK_MAX) -> list:
+    return stray_foreign_regions(layout, region_cjk_max)

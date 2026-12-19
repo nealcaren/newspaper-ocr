@@ -132,3 +132,29 @@ def test_an_ideographic_space_is_a_space():
     assert strip_foreign(text) == "street, lower floor. Oct. 7."
     # on its own it isn't foreign script
     assert not stray_foreign_regions(_layout(STORY, "lower floor.\u3000\u3000Oct. 7."))
+
+
+# --- Codex review of the wider filter ---------------------------------------
+
+
+def test_a_greek_name_with_a_stray_character_is_not_blanked():
+    layout = drop_foreign_hallucinations(_layout(STORY, "\u0391\u03a6\u0391\ufffd"))
+    assert layout.regions[1].text == "\u0391\u03a6\u0391" and layout.regions[1].status == "ok"
+
+
+def test_look_alikes_are_fixed_before_the_page_count():
+    # "Sаlе" (Cyrillic а, е): two foreign, two Latin before fixing
+    layout = drop_foreign_hallucinations(_layout("S\u0430l\u0435 today"))
+    assert layout.regions[0].text == "Sale today"
+
+
+def test_a_multiword_fragment_and_bidi_marks_go_whole():
+    text = "The morning \u200f\u0627\u0644\u0646\u0627\u062f\u064a \u0627\u0644\u062b\u0642\u0627\u0641\u064a\u200f came early on Monday."
+    assert strip_foreign(text) == "The morning came early on Monday."
+
+
+def test_old_keyword_arguments_still_work():
+    from newspaper_ocr.script_filter import drop_cjk_hallucinations, is_mostly_cjk, stray_cjk_regions
+    assert is_mostly_cjk("\u8349 ab", region_cjk_max=0.3)
+    assert stray_cjk_regions(_layout(STORY), region_cjk_max=0.3) == []
+    drop_cjk_hallucinations(_layout(STORY), region_cjk_max=0.3)

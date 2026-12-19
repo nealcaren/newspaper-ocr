@@ -205,3 +205,8 @@ def test_a_picture_description_line_is_cut_from_real_text():
 ])
 def test_other_brackets_are_kept(text):
     assert strip_refusals(text) == (text, 0)
+
+
+def test_image_line_spacing_and_empty_bracket():
+    assert strip_refusals("[Image  of a man in a suit]")[0] == ""
+    assert strip_refusals("[Image of]") == ("[Image of]", 0)

@@ -778,6 +778,11 @@ class TestStrayCjkSplice:
     # the first read's own letters around the run aren't rewritten ("Cut" -> "Cottage")
     ("Roberts 225 Cut\u0f42\u0f0b Grove Ave.", "Roberts 225 Cottage Grove Ave.", None),
     ("Mrs. L\ufffds Baxter Harris", "Mrs. Lois Baxter Harris", "Mrs. Lois Baxter Harris"),
+    # a multiword fragment, and one wrapped in bidi marks, is one run (Codex review)
+    ("The morning \u0627\u0644\u0646\u0627\u062f\u064a \u0627\u0644\u062b\u0642\u0627\u0641\u064a came early on Monday.",
+     "The morning train came early on Monday.", "The morning train came early on Monday."),
+    ("The morning \u200f\u0627\u0644\u0646\u0627\u062f\u064a\u200f came early on Monday.",
+     "The morning train came early on Monday.", "The morning train came early on Monday."),
 ])
 def test_splice_by_context(first, reread, expected):
     assert Pipeline._splice_recovered(first, reread) == expected

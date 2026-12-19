@@ -542,7 +542,7 @@ REFUSALS = (
     'The image has been flipped vertically.',
     'The text in the image is:',
     # GLM-OCR, Dangerous Press production (17.46M regions): sentences seen 2+ times and
-    # marked likely by the DP refusal audit, each read by hand: 188
+    # marked likely by the DP refusal audit, each read by hand: 184
     'It appears to be a blank or heavily blurred document.',
     'It appears to be a blank or heavily distorted image.',
     'It appears to be a blank or heavily distorted document.',
@@ -564,7 +564,6 @@ REFUSALS = (
     'It appears to be a grayscale background with no discernible content.',
     'It appears to be a grayscale image with a blurry and pixelated appearance.',
     'It appears to be a grayscale photograph of a person standing in a room with a window.',
-    'No text is visible.',
     'The image provided is too blurry and pixelated to be accurately described.',
     'The text is not clear, and the image is too blurry to recognize any text content.',
     'I am sorry, but I cannot provide a full response to the provided image.',
@@ -643,7 +642,6 @@ REFUSALS = (
     'I am sorry, but I cannot provide a full list of the names listed in the image.',
     'I am sorry, but I cannot provide a list of every item listed in the image.',
     'I am sorry, but the image provided is not a chart or a graph.',
-    'I will try to transcribe the text as accurately as possible.',
     'If you need a clearer image, please provide the original content.',
     'It appears to be a blank or empty document with no visible content.',
     'It appears to be a blank or empty space with decorative borders.',
@@ -705,7 +703,6 @@ REFUSALS = (
     'It does not contain any data, labels, or numerical values that can be extracted into a table.',
     'Please provide the text content or a description of the image.',
     'The content is not clearly visible, and no text can be identified.',
-    'The details are not clear enough to transcribe accurately.',
     'The image does not contain any discernible features or objects.',
     'The image does not contain any discernible objects or figures.',
     'The image does not contain any discernible text or images.',
@@ -717,7 +714,6 @@ REFUSALS = (
     'The instructions say to "read the document carefully and transcribe the text accurately."',
     'The screen displays a black and white image with some text that is not clearly visible.',
     'The text in the image is too blurry and illegible to be accurately transcribed.',
-    'The text is clearly visible and reads:',
     'The text is not clearly visible due to the low resolution and blurry quality of the image.',
     'The text is not clearly visible due to the pixelation.',
     'The text is too blurry to be read accurately, but it seems to be a block of text.',

@@ -217,7 +217,7 @@ in the same way.
 **Refusals.** Given a blank or blurry crop, a VLM may answer about the image
 instead of reading it: "The image provided is too blurry to accurately
 recognize any text.", "I'm sorry, but I can't read the text in this image."
-These are cut sentence by sentence from a list of 706 seen in real output
+These are cut sentence by sentence from a list of 702 seen in real output
 (`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
 and the Dangerous Press, and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
 The words they use are everywhere in real papers ("any case of Catarrh that

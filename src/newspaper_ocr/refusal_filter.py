@@ -45,7 +45,8 @@ _ABBREV = re.compile(
     r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
 # A line that is only a picture description: "[Image of a man in a suit]".
-_IMAGE_LINE = re.compile(r"^\s*\[\s*image of\b[^\[\]\n]*\]\s*\.?\s*$", re.IGNORECASE)
+_IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
+                         re.IGNORECASE)
 # A list marker that is all a region has left once its item was cut ("1.", "-").
 _MARKER = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*$")
 
