@@ -243,15 +243,9 @@ def align(tokens: list[str], seq: list[DetWord], second: dict | None = None) -> 
     return out
 
 
-def merge_hyphens(tokens: list[str]) -> list[str]:
-    """``'Caro-' 'lina'`` -> ``'Caro-lina'``: one word broken at a line end, read as two."""
-    out = []
-    for t in tokens:
-        if out and re.search(r"[A-Za-z]-$", out[-1]) and re.match(r"[a-z]", t):
-            out[-1] = out[-1] + t
-        else:
-            out.append(t)
-    return out
+#: Words a line-end join never produces as its second half ("state- and county-wide").
+_NOT_A_SECOND_HALF = frozenset({"and", "or", "nor", "to", "the", "a", "an", "of", "in", "on", "for", "by",
+                                "with", "at", "as", "but", "from"})
 
 
 def _zipf(w: str) -> float | None:
@@ -414,8 +408,15 @@ def _bbox(b) -> BBox:
 
 
 def region_words(text: str, rbox, detected: list[DetWord], cw: float) -> list[Line]:
-    """One region's text as printed lines of :class:`Word` (see :func:`place_region`)."""
-    tokens = merge_hyphens(text.split())
+    """One region's text as printed lines of :class:`Word` (see :func:`place_region`).
+
+    Words keep the text's order within each line.  Two tokens become one
+    hyphenated word only across a printed line end: the first is the last word
+    placed on its line and the second starts the next, and either the text kept
+    the hyphen (``'Caro-' 'lina'``) or the detector saw it and the joined word
+    is a dictionary word (``'suc' 'cessful'``).
+    """
+    tokens = text.split()
     if not tokens:
         return []
     inside = [b for b in detected
@@ -425,19 +426,32 @@ def region_words(text: str, rbox, detected: list[DetWord], cw: float) -> list[Li
         for b in ln:
             seq.append(DetWord(b.x0, b.y0, b.x1, b.y1, b.score, b.text, li))
     P = place_region(tokens, seq, rbox, cw)
-    # A word GLM wrote as two at a line end ("Carol ina"): the detector read the printed hyphen.
-    joins = {k for k in range(len(tokens) - 1)
-             if P[k]["read"].endswith("-") and not tokens[k].endswith("-") and tokens[k][-1:].isalpha()
-             and not P[k]["part2"] and not P[k + 1]["part2"] and P[k + 1]["line"] != P[k]["line"]
-             and re.match(r"[a-z]", tokens[k + 1]) and is_split(tokens[k], tokens[k + 1])}
+    last_on_line = {}
+    for k, p in enumerate(P):
+        last_on_line[p["line"]] = k
+
+    def joinable(k: int) -> bool:
+        p, q, a, b = P[k], P[k + 1], tokens[k], tokens[k + 1]
+        if p["part2"] or q["part2"] or q["line"] == p["line"] or last_on_line.get(p["line"]) != k:
+            return False
+        if not re.match(r"[a-z]", b) or re.sub(r"[^a-z]", "", b.lower()) in _NOT_A_SECOND_HALF:
+            return False
+        if re.search(r"[A-Za-z]-$", a):                       # the text kept the printed hyphen
+            return True
+        return a[-1:].isalpha() and p["read"].endswith("-") and is_split(a, b)
+
+    joins = {k for k in range(len(tokens) - 1) if joinable(k)}
+    joins -= {k + 1 for k in joins}                           # a token is in at most one pair
     lines: dict = defaultdict(list)
     first: dict = {}
     for k, (t, p) in enumerate(zip(tokens, P)):
         conf = CONFIDENCE[p["src"]]
         b1 = p["box"]
         if k in joins or k - 1 in joins:
-            whole = re.sub(r"[^\w]+$", "", tokens[k] + tokens[k + 1] if k in joins else tokens[k - 1] + t)
-            lines[p["line"]].append(Word(_bbox(b1), t, conf, p["src"], 1 if k in joins else 2, whole))
+            a_, b_ = (t, tokens[k + 1]) if k in joins else (tokens[k - 1], t)
+            whole = re.sub(r"[^\w]+$", "", a_.rstrip("-") + b_)
+            part = t.rstrip("-") if k in joins else t
+            lines[p["line"]].append(Word(_bbox(b1), part, conf, p["src"], 1 if k in joins else 2, whole))
             first.setdefault(p["line"], k)
         elif p["part2"]:
             b2, l2 = p["part2"]
@@ -452,7 +466,7 @@ def region_words(text: str, rbox, detected: list[DetWord], cw: float) -> list[Li
             first.setdefault(p["line"], k)
     out = []
     for key in sorted(lines, key=lambda key: first[key]):
-        ws = sorted(lines[key], key=lambda w: w.bbox.x0)
+        ws = lines[key]                                       # text order, not x order
         lb = BBox(min(w.bbox.x0 for w in ws), min(w.bbox.y0 for w in ws),
                   max(w.bbox.x1 for w in ws), max(w.bbox.y1 for w in ws))
         out.append(Line(bbox=lb, image=None, text=" ".join(w.text for w in ws),
@@ -530,7 +544,9 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
             if parts:
                 reads = [(pb, *read(pb)) for pb in parts]
                 got = sum(len(t.split()) for _, t, _ in reads)
-                if got >= 1.15 * n:
+                ok = all(nr.status == "ok" and len(t.split()) >= 0.25 * sum(1 for b in det if pb[0] <= (b.x0 + b.x1) / 2 < pb[2])
+                         for pb, t, nr in reads)
+                if ok and got >= 1.15 * n and _kept_share(text, " ".join(t for _, t, _ in reads)) >= 0.8:
                     stats["split regions"] += 1
                     stats["words added"] += got - n
                     for _, t, nr in reads:
@@ -544,19 +560,30 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
     if _zipf("the") is not None:
         for g in _blocks(loose):
             ts = [b.text for b in g]
-            if (len(g) < 2 and len(re.sub(r"[^A-Za-z]", "", ts[0])) < 4) or not _wordy(ts):
+            if (len(g) < 2 and len(re.sub(r"[^A-Za-z]", "", ts[0])) < 6) or not _wordy(ts):
                 continue
             h = statistics.median([b.y1 - b.y0 for b in g])
             gb = (min(b.x0 for b in g) - h / 2, min(b.y0 for b in g) - h / 3,
                   max(b.x1 for b in g) + h / 2, max(b.y1 for b in g) + h / 3)
             t, nr = read(gb)
-            if t and _wordy(t.split()) and len(t) <= 3 * sum(len(x) for x in ts) + 20:
+            if (t and _wordy(t.split()) and len(t) <= 3 * sum(len(x) for x in ts) + 20
+                    and SequenceMatcher(None, norm(" ".join(ts)), norm(t), autojunk=False).ratio() >= 0.5):
                 stats["blocks added"] += 1
                 stats["words added"] += len(t.split())
                 nr.text, nr.source = t, "census"
                 out.append(nr)
     layout.regions = out
     return layout, dict(stats)
+
+
+def _kept_share(old: str, new: str) -> float:
+    """Share of *old*'s words (3+ letters) that *new* still has."""
+    from collections import Counter
+    o = Counter(w for w in (norm(x) for x in old.split()) if len(w) >= 3)
+    if not o:
+        return 1.0
+    n = Counter(norm(x) for x in new.split())
+    return sum(min(c, n[w]) for w, c in o.items()) / sum(o.values())
 
 
 def _split_columns(rb, det: list[DetWord]) -> list[tuple] | None:
@@ -580,8 +607,7 @@ def _split_columns(rb, det: list[DetWord]) -> list[tuple] | None:
     cols = [[b for b in det if a <= (b.x0 + b.x1) / 2 < c] for a, c in zip(edges, edges[1:])]
     if len(cols) < 2 or any(len(c) < 15 for c in cols):
         return None
-    return [(a, min(b.y0 for b in cb) - 4, c, max(b.y1 for b in cb) + 4)
-            for a, c, cb in zip(edges, edges[1:], cols)]
+    return [(a, rb[1], c, rb[3]) for a, c in zip(edges, edges[1:])]
 
 
 def _blocks(words: list[DetWord]) -> list[list[DetWord]]:

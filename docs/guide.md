@@ -911,7 +911,7 @@ On 21 DigitalNC pages (1855-1949, 21 titles), against DigitalNC's ABBYY ALTO:
 | words both read the same whose box is inside ABBYY's | 99% |
 | words of 6+ letters on the right line | about 98% |
 | dictionary words we have that ABBYY garbled or lacks | about 15,000 (720 a page) |
-| ABBYY dictionary words with nothing of ours nearby | 113 of 48,396 (0.2%); 15 after `fill_from_existing` |
+| ABBYY dictionary words with nothing of ours nearby | 113 of 48,396 (0.2%); 21 after `fill_from_existing` |
 | ALTO v2 schema | all 21 valid |
 | whole page, GLM-OCR on vLLM + word geometry (L40S) | 11-33 s; docTR 3-12 s of it |
 

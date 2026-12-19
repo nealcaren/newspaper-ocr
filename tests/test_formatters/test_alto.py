@@ -91,3 +91,108 @@ def test_fill_with_nothing_missing_changes_nothing():
     pytest.importorskip("wordfreq")
     ours = AltoFormatter().format(_page())
     assert fill_from_existing(ours, _existing([("xqzt", 540)])) == (ours, 0)
+
+
+def test_xml_safe_text_and_attributes():
+    """Review #4: control characters, attribute escaping, PHYSICAL_IMG_NR as int."""
+    layout = _page()
+    layout.regions[0].lines[1].words[1].text = "to\x01bacco"
+    xml = AltoFormatter(language="en-US", physical_img_nr="532").format(layout)
+    _valid(xml)
+    assert 'CONTENT="tobacco"' in xml and 'language="en-US"' in xml and 'PHYSICAL_IMG_NR="532"' in xml
+    with pytest.raises(ValueError):
+        AltoFormatter(physical_img_nr="A1")
+    with pytest.raises(ValueError):
+        AltoFormatter(language="a&b")
+
+
+def test_no_empty_negative_or_zero_values():
+    """Review #14: empty words dropped, coordinates clamped, extents at least 1."""
+    layout = _page()
+    words = layout.regions[0].lines[1].words
+    words.append(Word(BBox(-1, 40, 0, 60), "", 1.0, "anchor"))
+    words.append(Word(BBox(200, 40, 201, 60), "x", 1.0, "anchor"))
+    xml = AltoFormatter(dpi=2400).format(layout)
+    _valid(xml)
+    assert 'CONTENT=""' not in xml and 'HPOS="-' not in xml and 'WIDTH="0"' not in xml
+
+
+def test_orphan_hyphen_parts_are_written_plain():
+    """Review #14: a HypPart1 that isn't last on its line loses its partner's annotation too."""
+    layout = _page()
+    ln1 = layout.regions[0].lines[0]
+    ln1.words.append(Word(BBox(130, 10, 160, 30), "extra", 1.0, "anchor"))
+    xml = AltoFormatter().format(layout)
+    _valid(xml)
+    assert "HypPart" not in xml and "<HYP" not in xml
+    assert ln1.words[1].hyphen == 1                       # the layout itself is not changed
+
+
+def test_mixed_word_and_line_geometry_keeps_every_line():
+    """Review #9: a word-less line before a line with words is still written."""
+    layout = _page()
+    r = layout.regions[0]
+    r.lines.insert(0, Line(BBox(0, 0, 200, 8), None, "this goes missing"))
+    xml = AltoFormatter().format(layout)
+    _valid(xml)
+    assert re.findall(r'<String [^>]*? CONTENT="([^"]*)"', xml)[:3] == ["this", "goes", "missing"]
+
+
+def _hyphen_existing():
+    return ('<?xml version="1.0"?><alto xmlns="http://www.loc.gov/standards/alto/ns-v2#"><Layout>'
+            '<Page WIDTH="2400" HEIGHT="3200"><PrintSpace>'
+            '<TextBlock><TextLine><String HPOS="2000" VPOS="1600" WIDTH="200" HEIGHT="80" CONTENT="North"/>'
+            '<String HPOS="2240" VPOS="1600" WIDTH="120" HEIGHT="80" CONTENT="Caro" SUBS_TYPE="HypPart1" SUBS_CONTENT="Carolina"/>'
+            '<HYP HPOS="2360" VPOS="1600" WIDTH="20" CONTENT="-"/></TextLine>'
+            '<TextLine><String HPOS="2000" VPOS="1700" WIDTH="120" HEIGHT="80" CONTENT="lina" SUBS_TYPE="HypPart2" SUBS_CONTENT="Carolina"/>'
+            '<String HPOS="2140" VPOS="1700" WIDTH="200" HEIGHT="80" CONTENT="tobacco"/></TextLine>'
+            '</TextBlock></PrintSpace></Page></Layout></alto>')
+
+
+def test_fill_carries_hyphen_pairs():
+    """Review #5: HypPart2 and the HYP come with a kept HypPart1."""
+    pytest.importorskip("wordfreq")
+    empty = AltoFormatter().format(PageLayout(image=Image.new("RGB", (600, 800)), regions=[], width=600, height=800))
+    merged, n = fill_from_existing(empty, _hyphen_existing())
+    _valid(merged)
+    contents = re.findall(r'<(?:\w+:)?String [^>]*? CONTENT="([^"]*)"', merged)
+    assert contents == ["North", "Caro", "lina", "tobacco"] and n == 4
+    assert re.search(r'CONTENT="Caro"[^>]*SUBS_TYPE="HypPart1"[^>]*/>\s*<(?:\w+:)?HYP ', merged)
+
+
+def test_fill_into_self_closing_or_prefixed_printspace():
+    """Review #6: the count is of what was inserted, whatever the PrintSpace looks like."""
+    pytest.importorskip("wordfreq")
+    ns = "http://www.loc.gov/standards/alto/ns-v2#"
+    for page in (f'<alto xmlns="{ns}"><Description><MeasurementUnit>inch1200</MeasurementUnit></Description><Layout>'
+                 '<Page ID="P" WIDTH="2400" HEIGHT="3200" PHYSICAL_IMG_NR="1"><PrintSpace/></Page></Layout></alto>',
+                 f'<a:alto xmlns:a="{ns}"><a:Layout><a:Page ID="P" WIDTH="2400" HEIGHT="3200" PHYSICAL_IMG_NR="1">'
+                 '<a:PrintSpace></a:PrintSpace></a:Page></a:Layout></a:alto>'):
+        merged, n = fill_from_existing(page, _existing([("Raleigh", 400), ("market", 470)]))
+        assert n == 2 and len(re.findall(r"<(?:\w+:)?String ", merged)) == 2
+
+
+def test_fill_skips_incomplete_strings_and_stays_unique_when_repeated():
+    """Review #7: a String without WIDTH is skipped; merging twice keeps IDs unique."""
+    pytest.importorskip("wordfreq")
+    ours = AltoFormatter().format(_page())
+    existing = _existing([("Raleigh", 300), ("market", 550)]).replace('WIDTH="200" HEIGHT="80" CONTENT="Raleigh"', 'HEIGHT="80" CONTENT="Raleigh"')
+    merged, n = fill_from_existing(ours, existing)
+    assert n == 1
+    again, n2 = fill_from_existing(merged, _existing([("Raleigh", 300), ("market", 550)]))
+    _valid(again)
+    ids = re.findall(r' ID="([^"]+)"', again)
+    assert len(ids) == len(set(ids)) and n2 == 1             # 'market' is already there; 'Raleigh' now added
+    with pytest.raises(ValueError):
+        fill_from_existing(ours, _existing([("Raleigh", 400)]).replace(' WIDTH="2400"', ""))
+
+
+def test_fill_scales_x_and_y_separately():
+    """Review #12: an existing page at a different aspect ratio."""
+    pytest.importorskip("wordfreq")
+    empty = AltoFormatter(units="pixel").format(PageLayout(image=Image.new("RGB", (600, 800)), regions=[], width=600, height=800))
+    existing = _existing([("Raleigh", 400)]).replace('HEIGHT="3200"', 'HEIGHT="1600"')   # half as tall
+    merged, n = fill_from_existing(empty, existing)
+    m = re.search(r'<(?:\w+:)?String [^>]*HEIGHT="(\d+)" WIDTH="(\d+)" HPOS="(\d+)" VPOS="(\d+)"', merged)
+    h, w, x, y = map(int, m.groups())
+    assert (x, y, w, h) == (400, 80, 50, 40)                 # x by 600/2400, y by 800/1600

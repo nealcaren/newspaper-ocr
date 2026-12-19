@@ -125,10 +125,22 @@ def test_census_splits_two_columns_read_as_one():
 
 
 def test_census_leaves_a_picture_region_alone():
-    det = [DetWord(10 + 40 * (i % 5), 30 * (i // 5), 45 + 40 * (i % 5), 30 * (i // 5) + 20, 1, f"w{i}", i // 5) for i in range(60)]
-    r = Region(bbox=BBox(0, 0, 400, 400), image=None, label="figure", text="a few words here")
-    layout, stats = wg.census_repair(_layout([r], (600, 600)), det, _Reader(det), Image.new("RGB", (600, 600), "white"))
-    assert "split regions" not in stats
+    # the same two-column words that split a text region (test above) don't split a figure
+    left = [DetWord(10 + 40 * (i % 5), 30 * (i // 5), 45 + 40 * (i % 5), 30 * (i // 5) + 20, 1, f"left{i}", i // 5) for i in range(30)]
+    right = [DetWord(300 + 40 * (i % 5), 30 * (i // 5), 335 + 40 * (i % 5), 30 * (i // 5) + 20, 1, f"right{i}", i // 5) for i in range(30)]
+    det = left + right
+    r = Region(bbox=BBox(0, 0, 520, 200), image=None, label="figure", text=" ".join(w.text for w in left))
+    layout, stats = wg.census_repair(_layout([r], (600, 300)), det, _Reader(det), Image.new("RGB", (600, 300), "white"))
+    assert "split regions" not in stats and layout.regions[0] is r
+
+
+def test_default_pipeline_never_loads_word_geometry():
+    import subprocess, sys
+    code = ("import sys; from newspaper_ocr.pipeline import Pipeline; p = Pipeline(detector='as_yolo', recognizer='tesseract'); "
+            "assert p.word_detector is None; assert 'newspaper_ocr.word_geometry' not in sys.modules; "
+            "assert 'doctr' not in sys.modules; print('ok')")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip() == "ok", out.stderr
 
 
 @needs_wordfreq
@@ -152,14 +164,133 @@ def test_pipeline_word_geometry_option(monkeypatch):
         Pipeline(detector="as_yolo", recognizer="tesseract", word_geometry="tesseract")
 
 
-def test_big_picture_is_laid_out_again(monkeypatch):
+def _pipe():
     from newspaper_ocr.pipeline import Pipeline
-    pipe = Pipeline(detector="as_yolo", recognizer="tesseract")
-    big = Region(bbox=BBox(100, 100, 300, 200), image=None, label="figure", text=" ".join(["word"] * 25))
+    return Pipeline(detector="as_yolo", recognizer="tesseract")
+
+
+def test_big_picture_is_laid_out_again(monkeypatch):
+    pipe = _pipe()
+    words = "Imperial Theater tonight Gary Cooper Pride Yankees " * 4
+    big = Region(bbox=BBox(100, 100, 300, 200), image=None, label="figure", text=words)
     small = Region(bbox=BBox(0, 0, 50, 20), image=None, label="figure", text=" ".join(["word"] * 25))
-    inner = Region(bbox=BBox(10, 10, 60, 30), image=None, label="plain_text", text="Imperial Theater")
-    monkeypatch.setattr(pipe, "analyze", lambda image: PageLayout(image=image, regions=[inner]))
+    inner = [Region(bbox=BBox(10, 10, 60, 30), image=None, label="plain_text", text=words + " matinee daily"),
+             Region(bbox=BBox(10, 40, 60, 60), image=None, label="plain_text", text="Admission ten cents")]
+    monkeypatch.setattr(pipe, "analyze", lambda image: PageLayout(image=image, regions=inner))
     layout = pipe._expand_big_pictures(_layout([small, big], (400, 400)))
     assert layout.regions[0] is small
-    assert layout.regions[1].text == "Imperial Theater" and layout.regions[1].bbox == BBox(110, 110, 160, 130)
-    assert layout.regions[1].source == "census"
+    assert layout.regions[1].bbox == BBox(110, 110, 160, 130) and layout.regions[1].source == "census"
+    assert len(layout.regions) == 3
+
+
+def test_big_picture_is_kept_when_the_relayout_loses_its_text(monkeypatch):
+    """Review #1: a nested read that finds nothing must not delete the figure's text."""
+    pipe = _pipe()
+    big = Region(bbox=BBox(0, 0, 300, 300), image=None, label="figure", text=" ".join(["Easter"] * 20))
+    monkeypatch.setattr(pipe, "analyze", lambda image: PageLayout(image=image, regions=[]))
+    layout = pipe._expand_big_pictures(_layout([big], (400, 400)))
+    assert layout.regions == [big]
+    other = Region(bbox=BBox(0, 0, 50, 50), image=None, label="plain_text", text="unrelated words here " * 10)
+    monkeypatch.setattr(pipe, "analyze", lambda image: PageLayout(image=image, regions=[other]))
+    assert pipe._expand_big_pictures(_layout([big], (400, 400))).regions == [big]
+
+
+def test_nested_flag_is_per_thread(monkeypatch):
+    """Review #11: a nested analysis on one thread doesn't switch word geometry off on another."""
+    import threading
+    pipe = _pipe()
+    seen = []
+    pipe._local.nested = True
+    t = threading.Thread(target=lambda: seen.append(getattr(pipe._local, "nested", False)))
+    t.start(); t.join()
+    assert seen == [False]
+
+
+class _Fixed:
+    """A recognizer whose reads are given by crop x-position: {x0: text}."""
+    def __init__(self, by_x0, status="ok"):
+        self.by_x0, self.status = by_x0, status
+
+    def recognize(self, region):
+        region.text = self.by_x0.get(region.bbox.x0, "")
+        region.status = self.status
+        return region
+
+
+def _two_columns():
+    left = [DetWord(10 + 40 * (i % 5), 30 * (i // 5), 45 + 40 * (i % 5), 30 * (i // 5) + 20, 1, f"l{i}", i // 5) for i in range(30)]
+    right = [DetWord(300 + 40 * (i % 5), 30 * (i // 5), 335 + 40 * (i % 5), 30 * (i // 5) + 20, 1, f"r{i}", i // 5) for i in range(30)]
+    return left + right
+
+
+def test_census_split_rejects_a_destructive_reread():
+    """Review #2: more words, but none of the original text and one column empty."""
+    det = _two_columns()
+    r = Region(bbox=BBox(0, 0, 520, 200), image=None, label="plain_text", text=" ".join(["old"] * 20))
+    reader = _Fixed({0: " ".join(["news"] * 23), 520: ""})
+    layout, stats = wg.census_repair(_layout([r], (600, 300)), det, reader, Image.new("RGB", (600, 300), "white"))
+    assert layout.regions == [r] and "split regions" not in stats
+
+
+def test_census_split_crops_span_the_region():
+    det = _two_columns()
+    parts = wg._split_columns((0, 0, 520, 400), det)
+    assert parts and all(p[1] == 0 and p[3] == 400 for p in parts)
+
+
+@needs_wordfreq
+def test_census_block_must_agree_with_the_detector():
+    """Review #8: one detected word can't authorize an unrelated reread ('sale' read as 'market')."""
+    body = [DetWord(10, 10, 60, 30, 1, "market", 0)]
+    loose = [DetWord(10, 150, 80, 175, 1, "sale", 0)]
+    r = Region(bbox=BBox(0, 0, 400, 40), image=None, label="plain_text", text="market")
+    reader = _Fixed({}, "ok")
+    reader.recognize = lambda region: (setattr(region, "text", "market"), region)[1]
+    layout, stats = wg.census_repair(_layout([r]), body + loose, reader, Image.new("RGB", (400, 200), "white"))
+    assert [x.text for x in layout.regions] == ["market"] and not stats
+
+
+def test_census_regions_get_the_pipeline_cleanup():
+    """Review #8: census reads go through refusal and script filters and page dedup."""
+    from newspaper_ocr.pipeline import Pipeline
+    pipe = Pipeline(detector="as_yolo", recognizer="tesseract", region_dedup=True)
+    keep = Region(bbox=BBox(0, 0, 400, 40), image=None, label="plain_text", text="The market was steady")
+    refusal = Region(bbox=BBox(0, 50, 400, 90), image=None, label="text", text="The image provided is too blurry to accurately recognize any text.")
+    dup = Region(bbox=BBox(0, 0, 400, 38), image=None, label="text", text="The market was steady")
+    layout = pipe._clean_new_regions(_layout([keep, refusal, dup]), [refusal, dup])
+    assert [x.text for x in layout.regions] == ["The market was steady"]
+
+
+def test_word_order_survives_touching_anchors():
+    """Review #3: 'north and south' with north [0,50] and south [50,100]."""
+    det = [DetWord(0, 0, 50, 20, 1, "north", 0), DetWord(50, 0, 100, 20, 1, "south", 0)]
+    lines = region_words("north and south", (0, 0, 100, 20), det, 8.0)
+    assert " ".join(w.text for ln in lines for w in ln.words) == "north and south"
+
+
+def test_no_hyphen_join_without_a_line_end():
+    """Review #10: 'state- and county-wide' stays three words."""
+    det = [DetWord(0, 0, 50, 20, 1, "state-", 0), DetWord(60, 0, 90, 20, 1, "and", 0), DetWord(100, 0, 200, 20, 1, "county-wide", 0)]
+    words = [w for ln in region_words("state- and county-wide", (0, 0, 200, 20), det, 8.0) for w in ln.words]
+    assert [w.text for w in words] == ["state-", "and", "county-wide"] and not any(w.hyphen for w in words)
+    # across a line end, into 'and': still no join
+    det2 = [DetWord(0, 0, 50, 20, 1, "state-", 0), DetWord(0, 30, 30, 50, 1, "and", 1), DetWord(40, 30, 140, 50, 1, "county-wide", 1)]
+    words = [w for ln in region_words("state- and county-wide", (0, 0, 200, 50), det2, 8.0) for w in ln.words]
+    assert not any(w.hyphen for w in words)
+
+
+def test_kept_hyphen_joins_across_a_line_end():
+    det = [DetWord(0, 0, 40, 20, 1, "see", 0), DetWord(50, 0, 100, 20, 1, "Caro-", 0), DetWord(0, 30, 40, 50, 1, "lina", 1)]
+    words = [w for ln in region_words("see Caro- lina", (0, 0, 120, 50), det, 8.0) for w in ln.words]
+    assert [(w.text, w.hyphen, w.full) for w in words if w.hyphen] == [("Caro", 1, "Carolina"), ("lina", 2, "Carolina")]
+
+
+def test_census_and_word_geometry_renumber_region_ids():
+    """Review #15: page-unique ids after census."""
+    pipe = _pipe()
+    pipe.word_detector = lambda image: []
+    pipe.text_census = False
+    a = Region(bbox=BBox(0, 0, 100, 20), image=None, label="text", text="one", id="r0")
+    b = Region(bbox=BBox(0, 30, 100, 50), image=None, label="text", text="two", id="r0")
+    layout = pipe._word_geometry(_layout([a, b]))
+    assert [x.id for x in layout.regions] == ["r0", "r1"]

@@ -175,7 +175,8 @@ class Pipeline:
         if text_census not in (True, False, "auto"):
             raise ValueError(f'text_census must be True, False or "auto"; got {text_census!r}')
         self.text_census = text_census
-        self._nested = False
+        import threading
+        self._local = threading.local()      # nested analysis (_expand_big_pictures), per thread
 
         # Layout post-processing
         self.layout_processor = LayoutProcessor(enabled=layout_processing)
@@ -1079,7 +1080,7 @@ class Pipeline:
             layout = drop_duplicate_regions(layout)
 
         layout = self.spell_checker.check(layout)
-        if self.word_detector is not None and not self._nested:
+        if self.word_detector is not None and not getattr(self._local, "nested", False):
             layout = self._word_geometry(layout)
         return layout
 
@@ -1093,16 +1094,45 @@ class Pipeline:
             layout = self._expand_big_pictures(layout)
         detected = self.word_detector(layout.image)
         if census:
+            before = {id(r) for r in layout.regions}
             layout, stats = wg.census_repair(layout, detected, self.recognizer, layout.image)
+            new = [r for r in layout.regions if id(r) not in before]
+            if new:
+                layout = self._clean_new_regions(layout, new)
             if stats:
                 logging.getLogger(__name__).info("text census: %s", stats)
+        for i, region in enumerate(layout.regions):    # census and re-laid-out regions get page ids
+            region.id = f"r{i}"
         return wg.add_word_geometry(layout, detected)
+
+    def _clean_new_regions(self, layout: PageLayout, new: list[Region]) -> PageLayout:
+        """The cleanup analyze() gives every read, for regions the census added:
+        markup, refusals and invented scripts; then duplicate text page-wide."""
+        if self.markup == "plain":
+            from newspaper_ocr.markup import to_plain
+            for r in new:
+                r.text = to_plain(r.text)
+        sub = PageLayout(image=layout.image, regions=new, width=layout.width, height=layout.height)
+        if self.refusal_filter:
+            from newspaper_ocr.refusal_filter import drop_refusals
+            sub = drop_refusals(sub)
+        if self.foreign_scripts:
+            from newspaper_ocr.script_filter import drop_foreign_hallucinations
+            sub = drop_foreign_hallucinations(sub, scripts=self.foreign_scripts)
+        dropped = {id(r) for r in new if r.status != "ok" or not (r.text or "").strip()}
+        layout.regions = [r for r in layout.regions if id(r) not in dropped]
+        if self.region_dedup is True or (
+                self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer)):
+            from newspaper_ocr.region_repair import drop_duplicate_regions
+            layout = drop_duplicate_regions(layout)
+        return layout
 
     def _expand_big_pictures(self, layout: PageLayout, share: float = 0.10,
                              min_words: int = 20) -> PageLayout:
         """A picture region over *share* of the page whose read has *min_words* or
         more (a layout model boxed columns and ads as one figure) is laid out and
-        read again on its own crop; its regions replace it."""
+        read again on its own crop.  Its regions replace it only if they keep 80%
+        of its words and have at least as many; otherwise it stays."""
         from newspaper_ocr.labels import PICTURE_LABELS
         W, H = layout.image.size
         out = []
@@ -1110,11 +1140,17 @@ class Pipeline:
             b = r.bbox
             if (r.label in PICTURE_LABELS and (b.x1 - b.x0) * (b.y1 - b.y0) > share * W * H
                     and len((r.text or "").split()) >= min_words):
-                self._nested = True
+                from newspaper_ocr.word_geometry import _kept_share
+                self._local.nested = True
                 try:
                     sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
                 finally:
-                    self._nested = False
+                    self._local.nested = False
+                new_text = " ".join(x.text or "" for x in sub.regions)
+                if (len(new_text.split()) < len(r.text.split())
+                        or _kept_share(r.text, new_text) < 0.8):
+                    out.append(r)
+                    continue
                 for x in sub.regions:
                     x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
                     x.source = "census"

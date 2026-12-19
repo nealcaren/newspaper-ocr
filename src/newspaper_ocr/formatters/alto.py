@@ -19,12 +19,29 @@ line in file order, and ignores ``SUBS_CONTENT``.
 """
 from __future__ import annotations
 
-from xml.sax.saxutils import escape, quoteattr
+import re
+from dataclasses import replace
+from xml.sax.saxutils import escape as _escape, quoteattr as _quoteattr
 
 from newspaper_ocr.formatters.base import Formatter
 from newspaper_ocr.models import BBox, Line, PageLayout, Word
 
 NS = "http://www.loc.gov/standards/alto/ns-v2#"
+
+#: Code points XML 1.0 forbids (C0 controls but tab/newline/CR, surrogates, U+FFFE/U+FFFF).
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def xml_text(s) -> str:
+    return _XML_BAD.sub("", str(s))
+
+
+def escape(s) -> str:
+    return _escape(xml_text(s))
+
+
+def quoteattr(s) -> str:
+    return _quoteattr(xml_text(s))
 
 
 class AltoFormatter(Formatter):
@@ -40,6 +57,14 @@ class AltoFormatter(Formatter):
                  physical_img_nr: int | str = 1, language: str = "eng", software: str = "newspaper-ocr"):
         if units not in ("inch1200", "pixel"):
             raise ValueError("units must be 'inch1200' or 'pixel'")
+        try:
+            physical_img_nr = int(physical_img_nr)
+        except (TypeError, ValueError):
+            raise ValueError(f"physical_img_nr must be an integer (ALTO xs:int); got {physical_img_nr!r}") from None
+        if dpi <= 0:
+            raise ValueError("dpi must be positive")
+        if not re.fullmatch(r"[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*", language or ""):
+            raise ValueError(f"language must be a language tag (xs:language), e.g. 'eng'; got {language!r}")
         self.units, self.dpi, self.file_name = units, dpi, file_name
         self.physical_img_nr, self.language, self.software = physical_img_nr, language, software
 
@@ -50,7 +75,8 @@ class AltoFormatter(Formatter):
         except PackageNotFoundError:  # pragma: no cover
             ver = ""
         k = 1200 / self.dpi if self.units == "inch1200" else 1.0
-        q = lambda v: str(int(round(v * k)))
+        q = lambda v: str(max(0, int(round(v * k))))
+        span = lambda a, b: str(max(1, int(round(b * k)) - int(round(a * k))))   # extent from rounded ends
         W, H = layout.width or layout.image.size[0], layout.height or layout.image.size[1]
         settings = ("Word positions: WC is how each word's box was found: 1.0 a detected word that reads the same, "
                     "0.8 aligned between those, 0.5 placed on its printed line, 0.2 laid out in its region.")
@@ -69,36 +95,34 @@ class AltoFormatter(Formatter):
                f'PROCESSING="OCR.0">',
                f'<PrintSpace ID="PS.0" HEIGHT="{q(H)}" WIDTH="{q(W)}" HPOS="0" VPOS="0">']
         cw = max(4.0, W / 600)
+        lang = quoteattr(self.language)
         for bi, region in enumerate(layout.regions, 1):
-            lines = region_lines(region, cw)
+            lines = [ln for ln in region_lines(region, cw) if ln.words]
             if not lines:
                 continue
-            bx = _union([ln.bbox for ln in lines])
-            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{q(bx.x0)}" VPOS="{q(bx.y0)}" WIDTH="{q(bx.x1 - bx.x0)}" '
-                       f'HEIGHT="{q(bx.y1 - bx.y0)}" language="{self.language}">')
+            _pair_hyphens(lines)
+            bx = _union([w.bbox for ln in lines for w in ln.words])
+            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{q(bx.x0)}" VPOS="{q(bx.y0)}" WIDTH="{span(bx.x0, bx.x1)}" '
+                       f'HEIGHT="{span(bx.y0, bx.y1)}" language={lang}>')
             for li, ln in enumerate(lines):
-                lb = ln.bbox
+                lb = _union([w.bbox for w in ln.words])
                 out.append(f'<TextLine ID="TB.{bi}_{li}" HPOS="{q(lb.x0)}" VPOS="{q(lb.y0)}" '
-                           f'WIDTH="{q(lb.x1 - lb.x0)}" HEIGHT="{q(lb.y1 - lb.y0)}">')
+                           f'WIDTH="{span(lb.x0, lb.x1)}" HEIGHT="{span(lb.y0, lb.y1)}">')
                 prev = None
                 for si, w in enumerate(ln.words):
                     b = w.bbox
-                    if prev is not None and b.x0 > prev.x1:
-                        out.append(f'<SP WIDTH="{q(b.x0 - prev.x1)}" HPOS="{q(prev.x1)}" VPOS="{q(b.y0)}"/>')
-                    last = si == len(ln.words) - 1
-                    hyp = w.hyphen == 1 and last
-                    text, x1 = w.text, b.x1
-                    if hyp:                       # the printed hyphen: the last third of a character
-                        hw = min(cw, (b.x1 - b.x0) / 3)
-                        x1 = b.x1 - hw
-                    sub = ""
-                    if w.hyphen in (1, 2) and w.full and (w.hyphen == 2 or hyp):
-                        sub = f' SUBS_TYPE="HypPart{w.hyphen}" SUBS_CONTENT={quoteattr(w.full)}'
-                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{q(b.y1 - b.y0)}" '
-                               f'WIDTH="{q(max(1, x1 - b.x0))}" HPOS="{q(b.x0)}" VPOS="{q(b.y0)}" '
-                               f'CONTENT={quoteattr(text)}{sub} WC="{w.confidence:.2f}"/>')
+                    if prev is not None and int(round(b.x0 * k)) > int(round(prev.x1 * k)):
+                        out.append(f'<SP WIDTH="{span(prev.x1, b.x0)}" HPOS="{q(prev.x1)}" VPOS="{q(b.y0)}"/>')
+                    hyp = w.hyphen == 1 and si == len(ln.words) - 1
+                    x1 = b.x1
+                    if hyp:                       # the printed hyphen: the end of the box
+                        x1 = b.x1 - min(cw, (b.x1 - b.x0) / 3)
+                    sub = f' SUBS_TYPE="HypPart{w.hyphen}" SUBS_CONTENT={quoteattr(w.full)}' if w.hyphen in (1, 2) else ""
+                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{span(b.y0, b.y1)}" '
+                               f'WIDTH="{span(b.x0, x1)}" HPOS="{q(b.x0)}" VPOS="{q(b.y0)}" '
+                               f'CONTENT={quoteattr(w.text)}{sub} WC="{w.confidence:.2f}"/>')
                     if hyp:
-                        out.append(f'<HYP WIDTH="{q(b.x1 - x1)}" HPOS="{q(x1)}" VPOS="{q(b.y0)}" CONTENT="-"/>')
+                        out.append(f'<HYP WIDTH="{span(x1, b.x1)}" HPOS="{q(x1)}" VPOS="{q(b.y0)}" CONTENT="-"/>')
                     prev = b
                 out.append('</TextLine>')
             out.append('</TextBlock>')
@@ -110,29 +134,50 @@ def _union(boxes: list[BBox]) -> BBox:
     return BBox(min(b.x0 for b in boxes), min(b.y0 for b in boxes), max(b.x1 for b in boxes), max(b.y1 for b in boxes))
 
 
+def _pair_hyphens(lines: list[Line]) -> None:
+    """Keep a hyphenated pair only as HypPart1 ending one line and HypPart2 starting
+    the next; any other part is written as a plain word (no orphan halves)."""
+    for i, ln in enumerate(lines):
+        for j, w in enumerate(ln.words):
+            if w.hyphen == 1:
+                nxt = lines[i + 1].words[0] if i + 1 < len(lines) and lines[i + 1].words else None
+                if not (j == len(ln.words) - 1 and nxt is not None and nxt.hyphen == 2 and nxt.full == w.full):
+                    w.hyphen, w.full = 0, ""
+            elif w.hyphen == 2:
+                prv = lines[i - 1].words[-1] if i > 0 and lines[i - 1].words else None
+                if not (j == 0 and prv is not None and prv.hyphen == 1 and prv.full == w.full):
+                    w.hyphen, w.full = 0, ""
+
+
+def _spread(text: str, b: BBox, conf: float, source: str) -> list[Word]:
+    toks = [t for t in (xml_text(t) for t in (text or "").split()) if t]
+    if not toks:
+        return []
+    room = b.x1 - b.x0
+    total = sum(len(t) for t in toks) + 0.5 * (len(toks) + 1)
+    x, words = b.x0 + 0.5 * room / total, []
+    for t in toks:
+        w = room * len(t) / total
+        words.append(Word(BBox(int(x), b.y0, max(int(x) + 1, int(x + w)), b.y1), t, conf, source))
+        x += w + 0.5 * room / total
+    return words
+
+
 def region_lines(region, cw: float) -> list[Line]:
-    """The region's printed lines with words: its own (word geometry), else its
-    line boxes with the line's words spread over each, else rows over the region."""
-    if any(ln.words for ln in region.lines):
-        return [ln for ln in region.lines if ln.words]
+    """The region's printed lines with words, in order: a line's own words (word
+    geometry), else its text spread over its box; a region with no lines, in rows
+    over the region.  Words with no XML-writable text are dropped."""
     from newspaper_ocr.word_geometry import region_words
-    if region.lines and any((ln.text or "").strip() for ln in region.lines):
-        out = []
+    out = []
+    if region.lines and any(ln.words or (ln.text or "").strip() for ln in region.lines):
         for ln in region.lines:
-            toks = (ln.text or "").split()
-            if not toks:
-                continue
-            b = ln.bbox
-            room = b.x1 - b.x0
-            total = sum(len(t) for t in toks) + 0.5 * (len(toks) + 1)
-            x, words = b.x0 + 0.5 * room / total, []
-            for t in toks:
-                w = room * len(t) / total
-                words.append(Word(BBox(int(x), b.y0, max(int(x) + 1, int(x + w)), b.y1), t, 0.5, "interp"))
-                x += w + 0.5 * room / total
-            out.append(Line(bbox=b, image=None, text=ln.text, confidence=0.5, words=words))
+            words = ([replace(w) for w in ln.words if xml_text(w.text).strip()] if ln.words   # copies: pairing edits them
+                     else _spread(ln.text, ln.bbox, 0.5, "interp"))
+            if words:
+                out.append(Line(bbox=ln.bbox, image=None, text=" ".join(w.text for w in words),
+                                confidence=min(w.confidence for w in words), words=words))
         return out
-    text = (region.text or "").strip()
+    text = xml_text(region.text or "").strip()
     if not text:
         return []
     rb = (region.bbox.x0, region.bbox.y0, region.bbox.x1, region.bbox.y1)

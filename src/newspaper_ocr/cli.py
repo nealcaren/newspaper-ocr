@@ -61,7 +61,8 @@ import click
 @click.option("--pages", "page_spec", default=None,
               help="PDF input: 1-based pages to read, e.g. 1-3,7 (default: all)")
 @click.option("--dpi", default=300, type=int,
-              help="PDF input: render resolution for pages with no embedded scan")
+              help="PDF input: render resolution for pages with no embedded scan; with "
+                   "-o alto, the page images' resolution for ALTO's 1/1200-inch units")
 @click.option("--files-from", type=click.File("r"), default=None,
               help="Read input paths from this file, one per line ('-' for stdin)")
 @click.option("--shard", default=None,
@@ -126,11 +127,18 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
 
     recognizer = rec_cls(**rec_kwargs)
 
+    formatter = output
+    if output == "alto":
+        # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
+        # rendered at --dpi is at that resolution; scans are taken as 300 dpi.
+        from newspaper_ocr.formatters.alto import AltoFormatter
+        formatter = AltoFormatter(dpi=dpi)
+
     pipe = Pipeline(
         detector=detector,
         hole_fill_detector=hole_fill_detector,
         recognizer=recognizer,
-        output=output,
+        output=formatter,
         model_cache_dir=model_dir,
         layout_processing=not no_layout_processing,
         text_cleaning=not no_text_cleaning,
