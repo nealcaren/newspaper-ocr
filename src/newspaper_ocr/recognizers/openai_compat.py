@@ -36,6 +36,7 @@ from PIL import Image
 
 from newspaper_ocr import repetition
 from newspaper_ocr.errors import is_timeout
+from newspaper_ocr.markup import strip_code_fences
 from newspaper_ocr.models import Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
 
@@ -268,7 +269,10 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         # Some providers/models return content: null (empty completion) with a
         # 200; treat that as empty text rather than crashing on .strip().
         content = choice["message"].get("content")
-        return (content or "").strip()
+        # GLM-OCR wraps reads in ```markdown fences and answers an empty crop
+        # with only the fence (issue #75): drop fence-only lines so an empty
+        # crop reads as "" (and the empty-read retry/rescue logic sees it).
+        return strip_code_fences((content or "").strip()).strip()
 
     def _record_usage(self, usage: dict | None) -> None:
         """Accumulate the ``usage`` block from a response, if present.
