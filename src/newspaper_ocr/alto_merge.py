@@ -23,6 +23,7 @@ Needs wordfreq (``pip install "newspaper-ocr[words]"``).
 """
 from __future__ import annotations
 
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -50,6 +51,8 @@ def _box(s) -> tuple[float, float, float, float] | None:
         x, y, w, h = (float(s.get(a)) for a in ("HPOS", "VPOS", "WIDTH", "HEIGHT"))
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)):     # NaN and INF are valid xs:float
+        return None
     return (x, y, w, h) if w > 0 and h > 0 else None
 
 
@@ -70,6 +73,7 @@ def fill_from_existing(new_xml: str, existing_xml: str, min_zipf: float = 3.0) -
     ns = _ns(ours)
     q = (lambda n: f"{{{ns}}}{n}") if ns else (lambda n: n)
     ids = {e.get("ID") for e in ours.iter() if e.get("ID")}
+    style = "TS_10.0" if "TS_10.0" in ids else None      # a STYLEREFS must name a style in this file
     added, blocks = 0, []
     for op, tp in zip(our_pages, their_pages):
         lines = _missing_lines(op, tp, unit, lambda n: len(n) >= 3 and zipf_frequency(n, "en") >= min_zipf)
@@ -84,7 +88,7 @@ def fill_from_existing(new_xml: str, existing_xml: str, min_zipf: float = 3.0) -
             w, h = _page_size(op)
             ps = ET.SubElement(op, q("PrintSpace"), {"ID": bid + "_PS", "HPOS": "0", "VPOS": "0",
                                                      "WIDTH": str(round(w)), "HEIGHT": str(round(h))})
-        added += _write_block(ps, q, bid, lines)
+        added += _write_block(ps, q, bid, lines, style)
         blocks.append(bid)
     if not added:
         return new_xml, 0
@@ -140,54 +144,49 @@ def _missing_lines(our_page, their_page, unit, is_word) -> list:
         return x0, y0, max(1, x1 - x0), max(1, y1 - y0)
 
     tls = [e for e in their_page.iter() if _tag(e) == "TextLine"]
-    strings = [[s for s in tl if _tag(s) == "String" and _box(s)] for tl in tls]
-    paired = set()                                     # (line, index) of a HypPart2 that moves with its HypPart1
-    out = []
-    for li, tl in enumerate(tls):
-        ss = strings[li]
-        got, hyp = [], None
+    strings = [[k for k in tl if _tag(k) == "String"] for tl in tls]   # every String: adjacency is in the file
+
+    def word_of(t):
+        return _norm.sub("", (t or "").lower())
+
+    def plain(s, b):
+        """A String judged on its own: by its own text, or for half of a hyphenated word, by the whole
+        word (written as the half that is printed here)."""
+        t, sc = s.get("CONTENT") or "", s.get("SUBS_CONTENT")
+        whole = word_of(sc) if s.get("SUBS_TYPE") in ("HypPart1", "HypPart2") and sc else ""
+        w = whole if whole and is_word(whole) else word_of(t)   # 'state-' of 'statelocal': its own word
+        return is_word(w) and not has_near(b)
+
+    lines: dict = defaultdict(lambda: {"words": [], "hyp": None})
+    used = set()                                        # (line, index) placed as a second half
+    for li, ss in enumerate(strings):
         for si, s in enumerate(ss):
-            if (li, si) in paired:
+            if (li, si) in used or not (b := _box(s)):
                 continue
-            t, b = s.get("CONTENT") or "", _box(s)
-            st, sc = s.get("SUBS_TYPE"), s.get("SUBS_CONTENT")
+            t, st, sc = s.get("CONTENT") or "", s.get("SUBS_TYPE"), s.get("SUBS_CONTENT")
             partner = None
-            if (st == "HypPart1" and sc and si == len(ss) - 1 and li + 1 < len(tls) and strings[li + 1]
-                    and strings[li + 1][0].get("SUBS_TYPE") == "HypPart2" and strings[li + 1][0].get("SUBS_CONTENT") == sc):
+            if (st == "HypPart1" and sc and si == len(ss) - 1 and li + 1 < len(strings) and strings[li + 1]
+                    and strings[li + 1][0].get("SUBS_TYPE") == "HypPart2"
+                    and strings[li + 1][0].get("SUBS_CONTENT") == sc and _box(strings[li + 1][0])):
                 partner = strings[li + 1][0]
-            word = _norm.sub("", (sc if partner is not None else t).lower())
-            if not is_word(word) or has_near(b):
-                continue
             if partner is not None:
-                got.append((t, scaled(b), "HypPart1", sc))
-                paired.add((li + 1, 0))
-                pending_partner = (partner, sc)
-                hyp_el = next((k for k in list(tl)[list(tl).index(s) + 1:] if _tag(k) == "HYP"), None)
-                hb = _box_hyp(hyp_el) if hyp_el is not None else None
-                hyp = scaled(hb) if hb else None
-                out.append(("line", li, got, hyp, pending_partner))
-                got, hyp = None, None
-                break
-            got.append((t, scaled(b), None, None))
-        if got:
-            out.append(("line", li, got, None, None))
-    # second halves go at the start of the next line's block of words, in their own line
-    lines, by_line = [], {}
-    for _, li, got, hyp, partner in out:
-        entry = by_line.setdefault(li, {"words": [], "hyp": None})
-        entry["words"].extend(got)
-        entry["hyp"] = hyp or entry["hyp"]
-        if partner is not None:
-            p, sc = partner
-            nxt = by_line.setdefault(li + 1, {"words": [], "hyp": None})
-            nxt["words"].insert(0, (p.get("CONTENT") or "", scaled(_box(p)), "HypPart2", sc))
-    for li in sorted(by_line):
-        if by_line[li]["words"]:
-            lines.append((by_line[li]["words"], by_line[li]["hyp"]))
-    return lines
+                b2 = _box(partner)
+                if is_word(word_of(sc)) and not has_near(b) and not has_near(b2):
+                    lines[li]["words"].append((t, scaled(b), "HypPart1", sc))
+                    lines[li + 1]["words"].insert(0, (partner.get("CONTENT") or "", scaled(b2), "HypPart2", sc))
+                    used.add((li + 1, 0))
+                    rest = list(tls[li])
+                    hyp_el = next((k for k in rest[rest.index(s) + 1:] if _tag(k) == "HYP"), None)
+                    hb = _box_hyp(hyp_el) if hyp_el is not None else None
+                    lines[li]["hyp"] = scaled(hb) if hb else None
+                    continue
+                # the compound isn't a word, or we have part of it: each half on its own (below and next line)
+            if plain(s, b):
+                lines[li]["words"].append((t, scaled(b), None, None))
+    return [(lines[li]["words"], lines[li]["hyp"]) for li in sorted(lines) if lines[li]["words"]]
 
 
-def _write_block(ps, q, bid, lines) -> int:
+def _write_block(ps, q, bid, lines, style: str | None = "TS_10.0") -> int:
     allb = [b for got, _ in lines for _, b, _, _ in got]
     x0, y0 = min(b[0] for b in allb), min(b[1] for b in allb)
     x1, y1 = max(b[0] + b[2] for b in allb), max(b[1] + b[3] for b in allb)
@@ -203,8 +202,10 @@ def _write_block(ps, q, bid, lines) -> int:
         for si, (t, (x, y, w, h), st, sc) in enumerate(got):
             if prev is not None and x > prev:
                 ET.SubElement(tl, q("SP"), {"WIDTH": str(x - prev), "HPOS": str(prev), "VPOS": str(y)})
-            attrs = {"ID": f"{bid}_{li}_{si}", "STYLEREFS": "TS_10.0", "HEIGHT": str(h), "WIDTH": str(w),
-                     "HPOS": str(x), "VPOS": str(y), "CONTENT": t}
+            attrs = {"ID": f"{bid}_{li}_{si}", "HEIGHT": str(h), "WIDTH": str(w), "HPOS": str(x), "VPOS": str(y),
+                     "CONTENT": t}
+            if style:
+                attrs = {"ID": attrs.pop("ID"), "STYLEREFS": style, **attrs}
             if st and sc:
                 attrs.update(SUBS_TYPE=st, SUBS_CONTENT=sc)
             attrs["WC"] = "0.30"

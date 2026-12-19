@@ -169,36 +169,109 @@ def _spread(text: str, b: BBox, conf: float, source: str) -> list[Word]:
 UNWRITTEN = frozenset({"hallucination", "error", "timeout"})
 
 
-def _same_text(a: str, b: str) -> bool:
-    n = lambda t: re.sub(r"[^a-z0-9]", "", (t or "").lower())
-    return n(a) == n(b)
+def _bare(t: str) -> str:
+    """Case-folded, without trailing punctuation: how a hyphenated word's halves are compared."""
+    return re.sub(r"[^\w]+$", "", t).lower()
 
 
 def region_lines(region, cw: float) -> list[Line]:
-    """The region's printed lines with words, in order, for its final text.
+    """The region's final text as printed lines of words.
 
     Nothing for a region whose final status is blanked or failed (hallucination,
-    error, timeout) or whose text is empty.  Otherwise its lines when they
-    carry that text (word geometry builds them from it; a line recognizer's
-    lines unless cleanup changed the text): a line's own words, else its text
-    spread over its box.  When the lines don't match the final text, that text
-    is laid out over the region (WC 0.2).  Words with no XML-writable text are
-    dropped.
+    error, timeout) or whose text is empty.  The words written are always the
+    region's final text: its lines only say where they are.  Final tokens are
+    aligned to the lines' words (a line without word boxes has its text spread
+    over its box), case-insensitively, a hyphenated pair as one word; a token
+    that matches takes that word's box, one that doesn't (cleanup or a
+    correction changed it) is placed on its neighbour's line (WC 0.5).  With no
+    lines, the text is laid out over the region (WC 0.2).
     """
+    from difflib import SequenceMatcher
     from newspaper_ocr.word_geometry import region_words
     text = xml_text(region.text or "").strip()
     if region.status in UNWRITTEN or not text:
         return []
-    out = []
-    if region.lines and any(ln.words or (ln.text or "").strip() for ln in region.lines):
-        for ln in region.lines:
-            words = ([replace(w) for w in ln.words if xml_text(w.text).strip()] if ln.words   # copies: pairing edits them
-                     else _spread(ln.text, ln.bbox, 0.5, "interp"))
-            if words:
-                out.append(Line(bbox=ln.bbox, image=None, text=" ".join(w.text for w in words),
-                                confidence=min(w.confidence for w in words), words=words))
-        if _same_text(" ".join(ln.text for ln in out), text) or _same_text(
-                " ".join(w.full if w.hyphen == 1 else ("" if w.hyphen == 2 else w.text) for ln in out for w in ln.words), text):
-            return out
     rb = (region.bbox.x0, region.bbox.y0, region.bbox.x1, region.bbox.y1)
-    return region_words(text, rb, [], cw)
+    lines = [ln for ln in region.lines if ln.words or (ln.text or "").strip()]
+    if not lines:
+        return region_words(text, rb, [], cw)
+    # the lines' words as units: a word, or a hyphenated pair (its halves on two lines)
+    units = []                                    # [kind, key, [(Word, line index)]]
+    for li, ln in enumerate(lines):
+        for w in (ln.words or _spread(ln.text, ln.bbox, 0.5, "interp")):
+            if (w.hyphen == 2 and units and units[-1][0] == "pair" and len(units[-1][2]) == 1
+                    and units[-1][2][0][0].full == w.full):
+                units[-1][2].append((w, li))
+            elif w.hyphen == 1 and w.full:
+                units.append(["pair", _bare(w.full), [(w, li)]])
+            else:
+                units.append(["word", w.text.lower(), [(w, li)]])
+    for u in units:
+        if u[0] == "pair" and len(u[2]) < 2:
+            u[0], u[1] = "word", u[2][0][0].text.lower()
+    pairs = {u[1] for u in units if u[0] == "pair"}
+    toks = [t for t in (xml_text(t) for t in text.split()) if t]
+    fin, i = [], 0                                # [key, [tokens]]
+    while i < len(toks):
+        if i + 1 < len(toks) and _bare(toks[i].rstrip("-") + toks[i + 1]) in pairs:
+            fin.append([_bare(toks[i].rstrip("-") + toks[i + 1]), toks[i:i + 2]])
+            i += 2
+            continue
+        fin.append([_bare(toks[i]) if _bare(toks[i]) in pairs else toks[i].lower(), [toks[i]]])
+        i += 1
+    placed = [None] * len(fin)                    # per final unit: [(Word, line index)]
+    sm = SequenceMatcher(None, [f[0] for f in fin], [u[1] for u in units], autojunk=False)
+    for blk in sm.get_matching_blocks():
+        for k in range(blk.size):
+            f, u = fin[blk.a + k], units[blk.b + k]
+            if u[0] == "pair":
+                (w1, l1), (w2, l2) = u[2]
+                if len(f[1]) == 2:
+                    t1, t2 = f[1][0].rstrip("-"), f[1][1]
+                else:
+                    t1, t2 = w1.text, w2.text
+                full = re.sub(r"[^\w]+$", "", "".join(f[1]).replace("-", "") if len(f[1]) == 2 else f[1][0])
+                placed[blk.a + k] = [(replace(w1, text=t1, full=full), l1), (replace(w2, text=t2, full=full), l2)]
+            else:
+                w, li = u[2][0]
+                placed[blk.a + k] = [(replace(w, text=f[1][0], hyphen=0, full=""), li)]
+    # unmatched final tokens: on the line of the word before them (or after), between the two
+    i = 0
+    while i < len(fin):
+        if placed[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(fin) and placed[j] is None:
+            j += 1
+        run = [t for f in fin[i:j] for t in f[1]]
+        prev = placed[i - 1][-1] if i > 0 else None
+        nxt = placed[j][0] if j < len(fin) else None
+        if prev is None and nxt is None:
+            return region_words(text, rb, [], cw)
+        if prev is not None and (nxt is None or nxt[1] != prev[1] or nxt[0].bbox.x0 <= prev[0].bbox.x1):
+            li = prev[1]
+            x0, x1 = prev[0].bbox.x1, lines[li].bbox.x1
+        else:
+            li = nxt[1]
+            x0 = prev[0].bbox.x1 if prev is not None and prev[1] == li else lines[li].bbox.x0
+            x1 = nxt[0].bbox.x0
+        lb = lines[li].bbox
+        if x1 - x0 < 2 * len(run):                # no room beside it: share the line's box
+            x0, x1 = lb.x0, lb.x1
+        room = BBox(int(x0), lb.y0, max(int(x0) + 1, int(x1)), lb.y1)
+        ws = _spread(" ".join(run), room, 0.5, "interp")
+        for k in range(i, j):
+            placed[k] = []
+        placed[i] = [(w, li) for w in ws]
+        i = j
+    by_line: dict = {}
+    for unit in placed:
+        for w, li in unit or []:
+            by_line.setdefault(li, []).append(w)
+    out = []
+    for li in sorted(by_line, key=lambda li: next(k for k, unit in enumerate(placed) if any(x[1] == li for x in unit or []))):
+        ws = by_line[li]
+        out.append(Line(bbox=_union([w.bbox for w in ws]), image=None, text=" ".join(w.text for w in ws),
+                        confidence=min(w.confidence for w in ws), words=ws))
+    return out

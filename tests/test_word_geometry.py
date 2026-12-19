@@ -213,7 +213,7 @@ class _Fixed:
         self.by_x0, self.status = by_x0, status
 
     def recognize(self, region):
-        region.text = self.by_x0.get(region.bbox.x0, "")
+        region.text = self.by_x0.get(0 if region.bbox.x0 < 150 else 520, "")   # left or right column
         region.status = self.status
         return region
 

@@ -32,7 +32,7 @@ class _ByColumn:
         self.reads = reads
 
     def recognize(self, region):
-        text, status = self.reads.get(region.bbox.x0, ("", "ok"))
+        text, status = self.reads.get(0 if region.bbox.x0 < 150 else 520, ("", "ok"))   # left or right column
         return Region(bbox=region.bbox, image=region.image, label=region.label, text=text, status=status)
 
 

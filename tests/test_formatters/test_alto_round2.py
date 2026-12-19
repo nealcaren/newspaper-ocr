@@ -112,16 +112,16 @@ def test_merge_keeps_line_order():
       [("nia", 100, "HypPart2", "California"), ("North", 300, None, None), ("Caro", 500, "HypPart1", "Carolina")],
       [("lina", 100, "HypPart2", "Carolina"), ("tobacco", 300, None, None)]],
      ["Califor", "nia", "North", "Caro", "lina", "tobacco"]),
-    # the second half has no SUBS_CONTENT: no pair; each half judged as a plain word ('lina' is in the dictionary)
+    # the second half has no SUBS_CONTENT: no pair; each half kept as a plain word (Caro by its whole word)
     ([[("North", 100, None, None), ("Caro", 300, "HypPart1", "Carolina")], [("lina", 100, "HypPart2", None), ("tobacco", 300, None, None)]],
-     ["North", "lina", "tobacco"]),
-    # no second half
+     ["North", "Caro", "lina", "tobacco"]),
+    # no second half: the first half is kept as a plain word
     ([[("North", 100, None, None), ("Caro", 300, "HypPart1", "Carolina")], [("tobacco", 100, None, None)]],
-     ["North", "tobacco"]),
+     ["North", "Caro", "tobacco"]),
     # the second half two lines down
     ([[("North", 100, None, None), ("Caro", 300, "HypPart1", "Carolina")], [("tobacco", 100, None, None)],
       [("lina", 100, "HypPart2", "Carolina")]],
-     ["North", "tobacco", "lina"]),
+     ["North", "Caro", "tobacco", "lina"]),
 ])
 def test_merge_hyphen_pairs_resolve_against_the_next_line(lines, expected):
     """B5: no lost halves, no orphan annotations, no pairing across lines."""

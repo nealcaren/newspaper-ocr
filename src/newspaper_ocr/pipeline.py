@@ -1091,21 +1091,24 @@ class Pipeline:
         census = self.text_census is True or (
             self.text_census == "auto" and isinstance(self.recognizer, RegionRecognizer))
         detected = self.word_detector(layout.image)
-        before = {id(r) for r in layout.regions}
+        # ids (by value: the page dedup returns copies) of the regions analyze() produced
+        before = {r.id for r in layout.regions if r.id}
         if census:
-            layout = self._expand_big_pictures(layout, detected)
+            replaced = []                  # (original, replacements, detected reads)
+            layout = self._expand_big_pictures(layout, detected, record=replaced)
             layout, stats = wg.census_repair(layout, detected, self.recognizer, layout.image,
-                                             clean=self._clean_text)
-            new = [r for r in layout.regions if id(r) not in before]
+                                             clean=self._clean_text, record=replaced)
+            new = [r for r in layout.regions if (r.id or "").startswith("~census")]
             if new:
                 layout = self._clean_new_regions(layout, new)
+                layout = self._restore_failed(layout, replaced)
             if stats:
                 logging.getLogger(__name__).info("text census: %s", stats)
         # page-unique ids: an original region keeps its id (the first holder of a repeated
         # one does); new regions and later duplicates get the next free rN
         taken, renumber = set(), []
         for region in layout.regions:
-            if region.id and id(region) in before and region.id not in taken:
+            if region.id and region.id in before and region.id not in taken:
                 taken.add(region.id)
             else:
                 renumber.append(region)
@@ -1117,12 +1120,26 @@ class Pipeline:
             taken.add(region.id)
         return wg.add_word_geometry(layout, detected)
 
+    def _restore_failed(self, layout: PageLayout, replaced: list) -> PageLayout:
+        """After the page-wide cleanup: a replacement whose surviving text no longer
+        passes word_geometry.replacement_ok gives way to the original region."""
+        from newspaper_ocr.word_geometry import replacement_ok
+        for orig, reps, reads in replaced:
+            gone = {r.id for r in reps}
+            alive = [r for r in layout.regions if r.id in gone]
+            if replacement_ok(orig.text, [r.text or "" for r in alive], reads):
+                continue
+            at = next((i for i, r in enumerate(layout.regions) if r.id in gone), len(layout.regions))
+            layout.regions = [r for r in layout.regions if r.id not in gone]
+            layout.regions.insert(min(at, len(layout.regions)), orig)
+        return layout
+
     def _clean_text(self, text: str) -> str:
         """One read through the cleanup analyze() gives every read (markup,
         refusals, invented scripts); "" when it would be blanked."""
-        r = Region(bbox=BBox(0, 0, 1, 1), image=None, label="text", text=text)
-        self._clean_new_regions(PageLayout(image=None, regions=[r]), [r], dedup=False)
-        return r.text if r.status == "ok" else ""
+        r = Region(bbox=BBox(0, 0, 1, 1), image=None, label="text", text=text, id="~clean")
+        out = self._clean_new_regions(PageLayout(image=None, regions=[r]), [r], dedup=False)
+        return out.regions[0].text if out.regions else ""
 
     def _clean_new_regions(self, layout: PageLayout, new: list[Region], dedup: bool = True) -> PageLayout:
         """The cleanup analyze() gives every read, for regions the census added:
@@ -1138,8 +1155,13 @@ class Pipeline:
         if self.foreign_scripts:
             from newspaper_ocr.script_filter import drop_foreign_hallucinations
             sub = drop_foreign_hallucinations(sub, scripts=self.foreign_scripts)
-        dropped = {id(r) for r in new if r.status != "ok" or not (r.text or "").strip()}
-        layout.regions = [r for r in layout.regions if id(r) not in dropped]
+        # the filters may return copies: take the cleaned regions back by id (object, if no id)
+        key = lambda r: r.id or id(r)
+        cleaned = {key(r): r for r in sub.regions}
+        ids = {key(r) for r in new}
+        layout.regions = [cleaned.get(key(r), r) if key(r) in ids else r for r in layout.regions]
+        layout.regions = [r for r in layout.regions
+                          if key(r) not in ids or (r.status == "ok" and (r.text or "").strip())]
         if dedup and (self.region_dedup is True or (
                 self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer))):
             from newspaper_ocr.region_repair import drop_duplicate_regions
@@ -1147,7 +1169,7 @@ class Pipeline:
         return layout
 
     def _expand_big_pictures(self, layout: PageLayout, detected=(), share: float = 0.10,
-                             min_words: int = 20) -> PageLayout:
+                             min_words: int = 20, record: list | None = None) -> PageLayout:
         """A picture region over *share* of the page whose read has *min_words* or
         more (a layout model boxed columns and ads as one figure) is laid out and
         read again on its own crop.  Its regions replace it only if they have at
@@ -1172,10 +1194,13 @@ class Pipeline:
                         or not replacement_ok(r.text, parts, reads)):
                     out.append(r)
                     continue
+                from newspaper_ocr.word_geometry import census_id
                 for x in sub.regions:
                     x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
-                    x.source = "census"
+                    x.source, x.id = "census", census_id()
                     out.append(x)
+                if record is not None:
+                    record.append((r, list(sub.regions), reads))
             else:
                 out.append(r)
         layout.regions = out
@@ -1188,6 +1213,9 @@ class Pipeline:
 
     def __setstate__(self, state):
         import threading
+        # a Pipeline pickled before word geometry existed lacks these fields
+        state.setdefault("word_detector", None)
+        state.setdefault("text_census", "auto")
         self.__dict__.update(state)
         self._local = threading.local()
 
