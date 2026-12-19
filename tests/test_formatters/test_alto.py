@@ -133,6 +133,7 @@ def test_mixed_word_and_line_geometry_keeps_every_line():
     layout = _page()
     r = layout.regions[0]
     r.lines.insert(0, Line(BBox(0, 0, 200, 8), None, "this goes missing"))
+    r.text = "this goes missing " + r.text
     xml = AltoFormatter().format(layout)
     _valid(xml)
     assert re.findall(r'<String [^>]*? CONTENT="([^"]*)"', xml)[:3] == ["this", "goes", "missing"]

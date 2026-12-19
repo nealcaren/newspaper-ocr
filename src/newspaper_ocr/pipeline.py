@@ -1090,22 +1090,41 @@ class Pipeline:
         from newspaper_ocr import word_geometry as wg
         census = self.text_census is True or (
             self.text_census == "auto" and isinstance(self.recognizer, RegionRecognizer))
-        if census:
-            layout = self._expand_big_pictures(layout)
         detected = self.word_detector(layout.image)
+        before = {id(r) for r in layout.regions}
         if census:
-            before = {id(r) for r in layout.regions}
-            layout, stats = wg.census_repair(layout, detected, self.recognizer, layout.image)
+            layout = self._expand_big_pictures(layout, detected)
+            layout, stats = wg.census_repair(layout, detected, self.recognizer, layout.image,
+                                             clean=self._clean_text)
             new = [r for r in layout.regions if id(r) not in before]
             if new:
                 layout = self._clean_new_regions(layout, new)
             if stats:
                 logging.getLogger(__name__).info("text census: %s", stats)
-        for i, region in enumerate(layout.regions):    # census and re-laid-out regions get page ids
-            region.id = f"r{i}"
+        # page-unique ids: an original region keeps its id (the first holder of a repeated
+        # one does); new regions and later duplicates get the next free rN
+        taken, renumber = set(), []
+        for region in layout.regions:
+            if region.id and id(region) in before and region.id not in taken:
+                taken.add(region.id)
+            else:
+                renumber.append(region)
+        n = 0
+        for region in renumber:
+            while f"r{n}" in taken:
+                n += 1
+            region.id = f"r{n}"
+            taken.add(region.id)
         return wg.add_word_geometry(layout, detected)
 
-    def _clean_new_regions(self, layout: PageLayout, new: list[Region]) -> PageLayout:
+    def _clean_text(self, text: str) -> str:
+        """One read through the cleanup analyze() gives every read (markup,
+        refusals, invented scripts); "" when it would be blanked."""
+        r = Region(bbox=BBox(0, 0, 1, 1), image=None, label="text", text=text)
+        self._clean_new_regions(PageLayout(image=None, regions=[r]), [r], dedup=False)
+        return r.text if r.status == "ok" else ""
+
+    def _clean_new_regions(self, layout: PageLayout, new: list[Region], dedup: bool = True) -> PageLayout:
         """The cleanup analyze() gives every read, for regions the census added:
         markup, refusals and invented scripts; then duplicate text page-wide."""
         if self.markup == "plain":
@@ -1121,34 +1140,36 @@ class Pipeline:
             sub = drop_foreign_hallucinations(sub, scripts=self.foreign_scripts)
         dropped = {id(r) for r in new if r.status != "ok" or not (r.text or "").strip()}
         layout.regions = [r for r in layout.regions if id(r) not in dropped]
-        if self.region_dedup is True or (
-                self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer)):
+        if dedup and (self.region_dedup is True or (
+                self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer))):
             from newspaper_ocr.region_repair import drop_duplicate_regions
             layout = drop_duplicate_regions(layout)
         return layout
 
-    def _expand_big_pictures(self, layout: PageLayout, share: float = 0.10,
+    def _expand_big_pictures(self, layout: PageLayout, detected=(), share: float = 0.10,
                              min_words: int = 20) -> PageLayout:
         """A picture region over *share* of the page whose read has *min_words* or
         more (a layout model boxed columns and ads as one figure) is laid out and
-        read again on its own crop.  Its regions replace it only if they keep 80%
-        of its words and have at least as many; otherwise it stays."""
+        read again on its own crop.  Its regions replace it only if they have at
+        least as many words and pass word_geometry.replacement_ok against its
+        text and the words detected inside it; otherwise it stays."""
         from newspaper_ocr.labels import PICTURE_LABELS
+        from newspaper_ocr.word_geometry import _inside, replacement_ok
         W, H = layout.image.size
         out = []
         for r in layout.regions:
             b = r.bbox
             if (r.label in PICTURE_LABELS and (b.x1 - b.x0) * (b.y1 - b.y0) > share * W * H
                     and len((r.text or "").split()) >= min_words):
-                from newspaper_ocr.word_geometry import _kept_share
                 self._local.nested = True
                 try:
                     sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
                 finally:
                     self._local.nested = False
-                new_text = " ".join(x.text or "" for x in sub.regions)
-                if (len(new_text.split()) < len(r.text.split())
-                        or _kept_share(r.text, new_text) < 0.8):
+                parts = [x.text or "" for x in sub.regions if x.status == "ok"]
+                reads = [d.text for d in detected if _inside(d, (b.x0, b.y0, b.x1, b.y1))]
+                if (sum(len(t.split()) for t in parts) < len(r.text.split())
+                        or not replacement_ok(r.text, parts, reads)):
                     out.append(r)
                     continue
                 for x in sub.regions:
@@ -1159,6 +1180,16 @@ class Pipeline:
                 out.append(r)
         layout.regions = out
         return layout
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_local", None)          # threading.local doesn't pickle; it's per-process anyway
+        return state
+
+    def __setstate__(self, state):
+        import threading
+        self.__dict__.update(state)
+        self._local = threading.local()
 
     def run(self, image: Image.Image | str | Path) -> str:
         """Analyze a page and render it with the configured formatter."""

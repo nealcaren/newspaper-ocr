@@ -61,6 +61,8 @@ class AltoFormatter(Formatter):
             physical_img_nr = int(physical_img_nr)
         except (TypeError, ValueError):
             raise ValueError(f"physical_img_nr must be an integer (ALTO xs:int); got {physical_img_nr!r}") from None
+        if not 0 <= physical_img_nr <= 2 ** 31 - 1:
+            raise ValueError(f"physical_img_nr must be in 0..2147483647 (xs:int); got {physical_img_nr}")
         if dpi <= 0:
             raise ValueError("dpi must be positive")
         if not re.fullmatch(r"[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*", language or ""):
@@ -120,7 +122,7 @@ class AltoFormatter(Formatter):
                     sub = f' SUBS_TYPE="HypPart{w.hyphen}" SUBS_CONTENT={quoteattr(w.full)}' if w.hyphen in (1, 2) else ""
                     out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{span(b.y0, b.y1)}" '
                                f'WIDTH="{span(b.x0, x1)}" HPOS="{q(b.x0)}" VPOS="{q(b.y0)}" '
-                               f'CONTENT={quoteattr(w.text)}{sub} WC="{w.confidence:.2f}"/>')
+                               f'CONTENT={quoteattr(w.text)}{sub} WC="{min(1.0, max(0.0, w.confidence)):.2f}"/>')
                     if hyp:
                         out.append(f'<HYP WIDTH="{span(x1, b.x1)}" HPOS="{q(x1)}" VPOS="{q(b.y0)}" CONTENT="-"/>')
                     prev = b
@@ -163,11 +165,30 @@ def _spread(text: str, b: BBox, conf: float, source: str) -> list[Word]:
     return words
 
 
+#: Region statuses whose text is not written: a blanked read, a failure, a placeholder.
+UNWRITTEN = frozenset({"hallucination", "error", "timeout"})
+
+
+def _same_text(a: str, b: str) -> bool:
+    n = lambda t: re.sub(r"[^a-z0-9]", "", (t or "").lower())
+    return n(a) == n(b)
+
+
 def region_lines(region, cw: float) -> list[Line]:
-    """The region's printed lines with words, in order: a line's own words (word
-    geometry), else its text spread over its box; a region with no lines, in rows
-    over the region.  Words with no XML-writable text are dropped."""
+    """The region's printed lines with words, in order, for its final text.
+
+    Nothing for a region whose final status is blanked or failed (hallucination,
+    error, timeout) or whose text is empty.  Otherwise its lines when they
+    carry that text (word geometry builds them from it; a line recognizer's
+    lines unless cleanup changed the text): a line's own words, else its text
+    spread over its box.  When the lines don't match the final text, that text
+    is laid out over the region (WC 0.2).  Words with no XML-writable text are
+    dropped.
+    """
     from newspaper_ocr.word_geometry import region_words
+    text = xml_text(region.text or "").strip()
+    if region.status in UNWRITTEN or not text:
+        return []
     out = []
     if region.lines and any(ln.words or (ln.text or "").strip() for ln in region.lines):
         for ln in region.lines:
@@ -176,9 +197,8 @@ def region_lines(region, cw: float) -> list[Line]:
             if words:
                 out.append(Line(bbox=ln.bbox, image=None, text=" ".join(w.text for w in words),
                                 confidence=min(w.confidence for w in words), words=words))
-        return out
-    text = xml_text(region.text or "").strip()
-    if not text:
-        return []
+        if _same_text(" ".join(ln.text for ln in out), text) or _same_text(
+                " ".join(w.full if w.hyphen == 1 else ("" if w.hyphen == 2 else w.text) for ln in out for w in ln.words), text):
+            return out
     rb = (region.bbox.x0, region.bbox.y0, region.bbox.x1, region.bbox.y1)
     return region_words(text, rb, [], cw)

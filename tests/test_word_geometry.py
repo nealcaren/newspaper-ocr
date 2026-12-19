@@ -177,7 +177,8 @@ def test_big_picture_is_laid_out_again(monkeypatch):
     inner = [Region(bbox=BBox(10, 10, 60, 30), image=None, label="plain_text", text=words + " matinee daily"),
              Region(bbox=BBox(10, 40, 60, 60), image=None, label="plain_text", text="Admission ten cents")]
     monkeypatch.setattr(pipe, "analyze", lambda image: PageLayout(image=image, regions=inner))
-    layout = pipe._expand_big_pictures(_layout([small, big], (400, 400)))
+    det = [DetWord(120, 120 + i, 130, 125 + i, 1, w, 0) for i, w in enumerate(["matinee", "daily", "Admission", "ten", "cents"])]
+    layout = pipe._expand_big_pictures(_layout([small, big], (400, 400)), det)
     assert layout.regions[0] is small
     assert layout.regions[1].bbox == BBox(110, 110, 160, 130) and layout.regions[1].source == "census"
     assert len(layout.regions) == 3

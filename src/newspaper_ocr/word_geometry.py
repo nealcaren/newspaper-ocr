@@ -434,8 +434,16 @@ def region_words(text: str, rbox, detected: list[DetWord], cw: float) -> list[Li
         p, q, a, b = P[k], P[k + 1], tokens[k], tokens[k + 1]
         if p["part2"] or q["part2"] or q["line"] == p["line"] or last_on_line.get(p["line"]) != k:
             return False
-        if not re.match(r"[a-z]", b) or re.sub(r"[^a-z]", "", b.lower()) in _NOT_A_SECOND_HALF:
+        if p["src"] not in ("anchor", "gap") or q["src"] not in ("anchor", "gap"):
+            return False                                      # a line end needs detected lines
+        upper = a.rstrip("-").isupper() and b.isupper()       # 'CARO-' 'LINA'
+        if not (re.match(r"[a-z]", b) or upper):
             return False
+        whole = re.sub(r"[^A-Za-z]", "", a + b).lower()
+        if re.sub(r"[^a-z]", "", b.lower()) in _NOT_A_SECOND_HALF:
+            z = _zipf(whole)                                  # 'with-' 'in': only into a real word
+            if z is None or z < 3.0:
+                return False
         if re.search(r"[A-Za-z]-$", a):                       # the text kept the printed hyphen
             return True
         return a[-1:].isalpha() and p["read"].endswith("-") and is_split(a, b)
@@ -509,29 +517,35 @@ def _wordy(tokens: list[str]) -> bool:
 
 
 def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image: Image.Image,
-                  short: float = 0.7, min_detected: int = 40) -> tuple[PageLayout, dict]:
+                  short: float = 0.7, min_detected: int = 40, clean=None) -> tuple[PageLayout, dict]:
     """Recover text the layout lost, using the detected words as a census.
 
     1. A text region whose read has under *short* of the detected words inside
        it (and at least *min_detected* of them) is split at the vertical gaps
-       between those words and each column re-read; kept when that adds 15% or
-       more words (two columns in one box).
+       between those words and each column re-read (two columns in one box).
+       The columns replace the region only if every read succeeded, and their
+       cleaned text adds 15%+ words and passes :func:`replacement_ok` against
+       the region's text and the detected words.
     2. Detected words outside every region with text are grouped into blocks
        (near each other on a line, or on adjacent lines) and each block read;
-       kept when the detector's own read and the recognizer's are mostly
-       dictionary words (display type in ads, strips the layout missed).
-       Needs wordfreq; skipped without it.
+       kept when the detector's own read and the recognizer's agree, are mostly
+       dictionary words, and aren't already in a region next to the block
+       (display type in ads, strips the layout missed).  Needs wordfreq.
 
-    Returns the layout and counts.
+    *clean* (text -> text, "" to drop) is applied to every read before it is
+    judged: the caller's markup, refusal and script cleanup.  Returns the
+    layout and counts.
     """
     W, H = image.size
     rgb = image.convert("RGB")
     stats: dict = defaultdict(int)
+    clean = clean or (lambda t: t)
 
     def read(b) -> tuple[str, Region]:
         b = (max(0, int(b[0])), max(0, int(b[1])), min(W, int(b[2])), min(H, int(b[3])))
-        r = Region(bbox=BBox(*b), image=rgb.crop(b), label="text")
-        return (recognizer.recognize(r).text or "").strip(), r
+        got = recognizer.recognize(Region(bbox=BBox(*b), image=rgb.crop(b), label="text"))
+        text = clean((got.text or "").strip()) if got.status == "ok" else ""
+        return (text or "").strip(), got
 
     out = []
     for r in layout.regions:
@@ -544,19 +558,21 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
             if parts:
                 reads = [(pb, *read(pb)) for pb in parts]
                 got = sum(len(t.split()) for _, t, _ in reads)
-                ok = all(nr.status == "ok" and len(t.split()) >= 0.25 * sum(1 for b in det if pb[0] <= (b.x0 + b.x1) / 2 < pb[2])
-                         for pb, t, nr in reads)
-                if ok and got >= 1.15 * n and _kept_share(text, " ".join(t for _, t, _ in reads)) >= 0.8:
+                each = all(got_r.status == "ok" and len(t.split()) >= 0.25 * sum(1 for b in det if pb[0] <= (b.x0 + b.x1) / 2 < pb[2])
+                           for pb, t, got_r in reads)
+                if (each and got >= 1.15 * n
+                        and replacement_ok(text, [t for _, t, _ in reads], [b.text for b in det])):
                     stats["split regions"] += 1
                     stats["words added"] += got - n
-                    for _, t, nr in reads:
-                        nr.label, nr.text, nr.source = r.label, t, "census"
+                    for pb, t, got_r in reads:
+                        nr = Region(bbox=got_r.bbox, image=got_r.image, label=r.label, text=t, source="census")
                         out.append(nr)
                     continue
         out.append(r)
-    kept = [(x.bbox.x0, x.bbox.y0, x.bbox.x1, x.bbox.y1) for x in out if (x.text or "").strip()]
+    kept = [x for x in out if (x.text or "").strip()]
+    kept_boxes = [(x.bbox.x0, x.bbox.y0, x.bbox.x1, x.bbox.y1) for x in kept]
     loose = [b for b in detected if len(re.sub(r"[^A-Za-z0-9]", "", b.text)) >= 2
-             and not any(_inside(b, k) for k in kept)]
+             and not any(_inside(b, k) for k in kept_boxes)]
     if _zipf("the") is not None:
         for g in _blocks(loose):
             ts = [b.text for b in g]
@@ -565,25 +581,72 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
             h = statistics.median([b.y1 - b.y0 for b in g])
             gb = (min(b.x0 for b in g) - h / 2, min(b.y0 for b in g) - h / 3,
                   max(b.x1 for b in g) + h / 2, max(b.y1 for b in g) + h / 3)
-            t, nr = read(gb)
-            if (t and _wordy(t.split()) and len(t) <= 3 * sum(len(x) for x in ts) + 20
+            t, got_r = read(gb)
+            if not (t and _wordy(t.split()) and len(t) <= 3 * sum(len(x) for x in ts) + 20
                     and SequenceMatcher(None, norm(" ".join(ts)), norm(t), autojunk=False).ratio() >= 0.5):
-                stats["blocks added"] += 1
-                stats["words added"] += len(t.split())
-                nr.text, nr.source = t, "census"
-                out.append(nr)
+                continue
+            # the crop's padding can take in a neighbour's text: skip a read that region already has
+            near = [x for x in kept if x.bbox.x0 - 3 * h < gb[2] and x.bbox.x1 + 3 * h > gb[0]
+                    and x.bbox.y0 - 3 * h < gb[3] and x.bbox.y1 + 3 * h > gb[1]]
+            if any(_kept_share(t, x.text or "") >= 0.8 for x in near):
+                continue
+            stats["blocks added"] += 1
+            stats["words added"] += len(t.split())
+            out.append(Region(bbox=got_r.bbox, image=got_r.image, label="text", text=t, source="census"))
     layout.regions = out
     return layout, dict(stats)
 
 
+def _tokens(text: str) -> list[str]:
+    return [w for w in (norm(x) for x in text.split()) if len(w) >= 3]
+
+
 def _kept_share(old: str, new: str) -> float:
-    """Share of *old*'s words (3+ letters) that *new* still has."""
+    """Share of *old*'s words (3+ letters) that *new* still has; 0 when *old* has none."""
     from collections import Counter
-    o = Counter(w for w in (norm(x) for x in old.split()) if len(w) >= 3)
+    o = Counter(_tokens(old))
     if not o:
-        return 1.0
+        return 0.0
     n = Counter(norm(x) for x in new.split())
     return sum(min(c, n[w]) for w, c in o.items()) / sum(o.values())
+
+
+def _repeated_share(tokens: list[str], k: int = 6) -> float:
+    """Share of the token k-grams that occur more than once (a passage read twice)."""
+    from collections import Counter
+    grams = [tuple(tokens[i:i + k]) for i in range(len(tokens) - k + 1)]
+    if not grams:
+        return 0.0
+    c = Counter(grams)
+    return sum(1 for g in grams if c[g] > 1) / len(grams)
+
+
+def replacement_ok(old: str, new_parts: list[str], detected_reads: list[str],
+                   keep: float = 0.8, support: float = 0.5) -> bool:
+    """Whether reads *new_parts* may replace a region whose text is *old*.
+
+    They must keep *keep* of its words (3+ letters; with none to check, no);
+    must not repeat a passage more than *old* does (a column read twice, or the
+    same passage from two columns); and the words they add must be supported
+    by the detector: at least *support* of them look like a detected word.
+    """
+    from collections import Counter
+    from difflib import get_close_matches
+    new = " ".join(p for p in new_parts if p)
+    if _kept_share(old, new) < keep:
+        return False
+    nt = _tokens(new)
+    if _repeated_share(nt) > _repeated_share(_tokens(old)) + 0.05:
+        return False
+    added = Counter(nt) - Counter(_tokens(old))
+    n_added = sum(added.values())
+    if n_added >= 3:
+        reads = sorted({norm(r) for r in detected_reads if len(norm(r)) >= 2})
+        exact = set(reads)
+        ok = sum(c for w, c in added.items() if w in exact or get_close_matches(w, reads, n=1, cutoff=0.6))
+        if ok < support * n_added:
+            return False
+    return True
 
 
 def _split_columns(rb, det: list[DetWord]) -> list[tuple] | None:
