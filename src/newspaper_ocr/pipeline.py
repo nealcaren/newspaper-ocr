@@ -521,7 +521,7 @@ class Pipeline:
             text = fix_homoglyphs(text, scripts)
             text = strip_foreign(text, scripts) if not is_mostly_foreign(text, scripts=scripts) else ""
             text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
-            if read.status == "ok" and self._WORD.search(text):
+            if read.status == "ok" and self._word_re(scripts).search(text):
                 r.text, r.status = text, "ok"
         return layout
 
@@ -537,6 +537,23 @@ class Pipeline:
 
     #: A recovered word: Latin letters, spaces, ' and -; at most 30 chars, 3 words.
     _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’ \-]*")
+
+    @classmethod
+    def _word_re(cls, scripts):
+        """``_WORD``, also matching the letters of scripts that aren't foreign
+        (Hebrew under ``foreign_scripts="cjk"``); ``_WORD`` itself under "all"."""
+        from newspaper_ocr.script_filter import patterns
+        own = patterns(scripts).own_scripts
+        return re.compile(f"[A-Za-z{own}]{{2,}}") if own else cls._WORD
+
+    @classmethod
+    def _recovered_re(cls, scripts):
+        """``_RECOVERED``, also allowing the letters of scripts that aren't foreign."""
+        from newspaper_ocr.script_filter import patterns
+        own = patterns(scripts).own_scripts
+        return (re.compile(f"[A-Za-z{own}][A-Za-z{own}'’ \\-]*") if own
+                else cls._RECOVERED)
+
     #: Characters of first-read text either side of a foreign-script run that anchor it in the re-read.
     SPLICE_ANCHOR = 8
 
@@ -550,8 +567,8 @@ class Pipeline:
         (``SPLICE_ANCHOR`` chars, not past a neighbouring run). Each anchor must
         occur in the re-read exactly once, in order; what lies between them is
         the recovered text, with its own spacing ("The head船 appeared" +
-        "The headland appeared" -> "land"). It must be Latin letters (spaces,
-        ' and - allowed), at most 30 chars and 3 words, with no word repeated.
+        "The headland appeared" -> "land"). It must be Latin letters, or letters
+        of a script that isn't foreign (spaces, ' and - allowed), at most 30 chars and 3 words, with no word repeated.
         Nothing outside the runs changes, so a re-read that differs elsewhere
         (a name, an amount) can't rewrite it. A run with no recovery is dropped;
         None if no run was recovered.  *scripts* is which scripts are foreign
@@ -562,6 +579,7 @@ class Pipeline:
         if run is None:
             return None
         runs = list(run.finditer(cjk_read))
+        recovered = cls._recovered_re(scripts)
         k = cls.SPLICE_ANCHOR
         words: dict[int, str] = {}
         for n, m in enumerate(runs):
@@ -589,7 +607,7 @@ class Pipeline:
                 continue
             got = new[i:j]
             w = got.split()
-            if (got.strip() and cls._RECOVERED.fullmatch(got.strip()) and len(got.strip()) <= 30
+            if (got.strip() and recovered.fullmatch(got.strip()) and len(got.strip()) <= 30
                     and len(w) <= 3 and len({x.lower() for x in w}) == len(w)):
                 words[n] = got
         if not words:

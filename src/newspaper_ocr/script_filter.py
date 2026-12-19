@@ -123,6 +123,8 @@ class _Patterns:
         own = "".join(SCRIPTS[n] for n in sorted(set(SCRIPTS) - scripts - {"replacement"}))
         self.foreign = re.compile(f"[{fore}]") if fore else None
         self.own = re.compile(f"[A-Za-z\u00c0-\u024f{own}]")
+        #: Character ranges of the scripts that aren't foreign (empty for "all").
+        self.own_scripts = own
         # A foreign run as a whole: foreign characters, with the spaces and
         # controls between them ("النادي الثقافي" is one run); not across
         # tabs or newlines.

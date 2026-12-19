@@ -557,6 +557,34 @@ def test_foreign_scripts_rejects_a_bad_value():
         _cjk_pipeline(cjk_filter=False, foreign_scripts="latin")
 
 
+def test_cjk_setting_accepts_a_hebrew_reread_of_a_blanked_region():
+    """A Yiddish heading read as Chinese is blanked; under "cjk" the bigger-crop
+    re-read in Hebrew is a real read and replaces the blank."""
+    yiddish = HebrewTail().tail
+
+    class ReadsWhenBig(RegionRecognizer):
+        def recognize(self, region):
+            if not region.bbox.y0:
+                region.text = "The council met on Tuesday evening."
+            else:
+                region.text = yiddish if region.image.size[1] > 200 else "信"
+            return region
+
+    r = _script_pipeline(ReadsWhenBig(), foreign_scripts="cjk").analyze(_page_img()).regions[1]
+    assert r.text == yiddish and r.status == "ok"
+    r = _script_pipeline(ReadsWhenBig()).analyze(_page_img()).regions[1]
+    assert r.text == "" and r.status == "hallucination"      # "all": Hebrew isn't a read
+
+
+def test_cjk_setting_splices_a_hebrew_word_back():
+    first = "Der Forverts 表 is a daily paper."
+    reread = "Der Forverts די is a daily paper."
+    assert Pipeline._splice_recovered(first, reread, "cjk") == reread
+    assert Pipeline._splice_recovered(first, reread) is None       # "all": Hebrew is foreign
+    assert Pipeline._splice_recovered(first, "Der Forverts ве is a daily paper.",
+                                      {"cjk", "cyrillic"}) is None
+
+
 def test_a_stray_tamil_fragment_is_left_for_cjk_setting():
     """With "cjk" a Tamil fragment isn't foreign: no re-read, no strip."""
     first = "Steamிர are on the way by rail from other towns."
