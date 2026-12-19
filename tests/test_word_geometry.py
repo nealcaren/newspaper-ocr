@@ -55,6 +55,7 @@ def test_region_with_no_detected_words_is_laid_in_rows_inside_it():
     assert len({p["line"] for p in P}) == 2
 
 
+@needs_wordfreq
 def test_a_word_split_over_two_lines_is_hyphenated_only_where_the_hyphen_was_seen():
     toks = ["see", "Carolina", "now"]
     hyph = _seq([(0, 40, "see"), (50, 100, "Caro-")], [(0, 40, "lina"), (50, 90, "now")])
@@ -153,6 +154,7 @@ def test_census_reads_words_outside_every_region():
     assert layout.regions[-1].text == "Boots and Shoes" and layout.regions[-1].source == "census"
 
 
+@needs_wordfreq
 def test_pipeline_word_geometry_option(monkeypatch):
     from newspaper_ocr.pipeline import Pipeline
     det = _seq([(10, 50, "The"), (60, 120, "quick")])
@@ -269,6 +271,7 @@ def test_word_order_survives_touching_anchors():
     assert " ".join(w.text for ln in lines for w in ln.words) == "north and south"
 
 
+@needs_wordfreq
 def test_no_hyphen_join_without_a_line_end():
     """Review #10: 'state- and county-wide' stays three words."""
     det = [DetWord(0, 0, 50, 20, 1, "state-", 0), DetWord(60, 0, 90, 20, 1, "and", 0), DetWord(100, 0, 200, 20, 1, "county-wide", 0)]

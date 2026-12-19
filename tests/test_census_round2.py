@@ -100,6 +100,7 @@ def test_pipeline_pickles():
     assert getattr(q._local, "nested", False) is False
 
 
+@needs_wordfreq
 def test_existing_ids_survive():
     """Non-blocking: original ids are kept; new and duplicate ones are numbered around them."""
     from newspaper_ocr.pipeline import Pipeline

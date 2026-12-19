@@ -54,6 +54,7 @@ class _ByColumn:
 
 # --- 1. census judged on what survives the page-wide cleanup ---------------------------------------
 
+@needs_wordfreq
 @pytest.mark.parametrize("cjk", [60, 70, 80])
 def test_census_keeps_the_original_when_page_cleanup_removes_it(cjk):
     from newspaper_ocr.pipeline import Pipeline
