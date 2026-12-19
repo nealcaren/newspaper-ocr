@@ -24,6 +24,15 @@ LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commo
 HTML tables.  Hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
 markers are removed.  Single-``*`` italics are left alone — newspapers use
 asterisks for footnotes and bylines.
+
+*Code fences*: GLM-OCR (above all on an empty or picture-only crop) wraps its
+answer in ```` ```markdown ```` … ```` ``` ```` and answers an empty crop with
+nothing but the fence (issue #75).  A line that is only a fence (three
+backticks, optionally a language tag) is dropped, the content between fences
+kept; backticks inside a line of text are left alone.  This runs under
+``markup="raw"`` too, inside :class:`~newspaper_ocr.recognizers.openai_compat.
+OpenAiCompatRecognizer` and the GLM-OCR recognizer: a fence wraps the read, it
+isn't markup of anything printed.
 """
 from __future__ import annotations
 
@@ -32,6 +41,23 @@ import re
 from html.parser import HTMLParser
 
 MODES = ("plain", "raw")
+
+# A line that is only a Markdown code fence: ``` plus an optional language tag.
+_FENCE_LINE = re.compile(r"^[ \t]*```[ \t]*[A-Za-z0-9_+.-]*[ \t]*$")
+
+
+def strip_code_fences(text: str) -> str:
+    """Drop lines that are only a Markdown code fence (```` ``` ```` or
+    ```` ```markdown ````), keeping what lies between them.  A fence-only read
+    (GLM-OCR's answer to an empty crop) becomes ``""``; backticks inside a line
+    of text are left alone."""
+    if not text or "```" not in text:
+        return text
+    lines = text.split("\n")
+    kept = [ln for ln in lines if not _FENCE_LINE.match(ln)]
+    if len(kept) == len(lines):
+        return text
+    return "\n".join(kept).strip("\n")
 
 # Tags VLMs emit. Only text containing one of these is treated as HTML.
 _HTML_TAG = re.compile(
@@ -256,6 +282,7 @@ def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed."""
     if not text:
         return text
+    text = strip_code_fences(text)
     text = _SUP_FRAC.sub(lambda m: _fraction(m[1], m[2]), text)   # "nw<sup>1/2</sup>" -> "nw½"
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:

@@ -118,6 +118,24 @@ class TestRecognize:
         assert reg.text == ""
         assert reg.status == "ok"
 
+    def test_fence_only_read_is_empty(self):
+        # Issue #75: GLM-OCR answers an empty crop with a bare code fence.
+        r = OpenAiCompatRecognizer(model="m", api_key="sk-test")
+        r._client = _FakeClient(content="```markdown\n\n```")
+        reg = r.recognize(_region())
+        assert reg.text == ""
+        assert reg.status == "ok"
+
+    def test_fenced_read_keeps_content(self):
+        r = OpenAiCompatRecognizer(model="m", api_key="sk-test")
+        r._client = _FakeClient(content="```markdown\nCOLORED MEN MEET\nat the hall\n```")
+        assert r.recognize(_region()).text == "COLORED MEN MEET\nat the hall"
+
+    def test_inline_backticks_kept(self):
+        r = OpenAiCompatRecognizer(model="m", api_key="sk-test")
+        r._client = _FakeClient(content="a ```quoted``` word")
+        assert r.recognize(_region()).text == "a ```quoted``` word"
+
     def test_extra_body_merged_into_request(self):
         r = OpenAiCompatRecognizer(
             model="m", api_key="sk-test",
