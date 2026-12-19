@@ -192,6 +192,16 @@ are mostly tiny headings (median 65 × 14 px on a 2,800 px page). A real CJK pag
 is left alone. On by default for every recognizer; `Pipeline(cjk_filter=False)`
 turns it off.
 
+The same rule covers the other scripts a VLM invents on an English page. These
+are Cyrillic, Hebrew, Arabic, the Indic scripts (Devanagari to Sinhala), Thai,
+Lao and Tibetan, plus U+FFFD. GLM-OCR writes `النادي الثقافي` for a blank box,
+`حرَّجَة` for a picture, and Tamil or Tibetan fragments in place of a word
+("theிரupper"). On 500 Dangerous Press pages that came to 71 regions on 42 pages
+beyond the CJK ones. Greek is not treated as foreign, because the Black press
+prints Greek-letter society names (ΑΦΑ, ΚΑΨ, ΔΣΘ). A Cyrillic look-alike inside a
+Latin word ("nthе" with a Cyrillic е) becomes the Latin letter instead of being
+removed. Stripping collapses runs of spaces but keeps tabs (table cells).
+
 GLM-OCR does something subtler: inside an English sentence it writes the
 Chinese translation of one printed word ("Steam船 are on the way" for
 "Steamers", "quiet and 甜菜 market" for "steady"). Stripping the CJK loses the
@@ -200,13 +210,16 @@ CJK-free 96% of the time on 300 Chronicling America boxes. Only the recovered
 word is taken from the re-read: it is spliced in between the first read's own
 text either side of the CJK, so a re-read that differs elsewhere (a name, an
 amount) changes nothing else. If no word is recovered, the CJK is just removed.
+A fragment in another foreign script (Tamil, Tibetan, Arabic, U+FFFD) inside an
+English sentence is the same word-for-word swap, so it is re-read and spliced
+in the same way.
 
 **Refusals.** Given a blank or blurry crop, a VLM may answer about the image
 instead of reading it: "The image provided is too blurry to accurately
 recognize any text.", "I'm sorry, but I can't read the text in this image."
-These are cut sentence by sentence from a list of 518 seen in real output
+These are cut sentence by sentence from a list of 706 seen in real output
 (`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
-and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
+and the Dangerous Press, and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
 The words they use are everywhere in real papers ("any case of Catarrh that
 cannot be cured", "the image of God", "We are sorry to learn that Mr."), so
 there are no patterns: a wording no model has been seen to write stays, and can
@@ -214,6 +227,12 @@ be added to the list. A region left with nothing else is blanked (status
 `hallucination`, read in `text_primary`). On that corpus the list cut 5.7
 sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
 sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
+
+The refusal filter also removes picture descriptions. A line that is only a
+bracketed description, `[Image of a man with a mustache and a suit]` (with an
+optional trailing period), is cut, and a region left with nothing else is
+blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image:
+...]` is kept, because Gemini uses it to wrap a picture's printed caption.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out

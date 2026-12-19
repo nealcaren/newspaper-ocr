@@ -481,6 +481,23 @@ def test_a_stray_cjk_reread_that_still_has_cjk_or_disagrees_is_not_used(reread):
     assert r.text == "Steam are on the way by rail from other towns."
 
 
+def test_a_word_swapped_for_another_script_is_reread_upscaled():
+    """GLM-OCR puts a Tamil (or Tibetan, Arabic, U+FFFD) fragment where a word
+    was; that region is re-read like a CJK one and the word spliced in."""
+    rec_first = "Steam\u0bbf\u0bb0 are on the way by rail from other towns."
+
+    class StrayTamil(StrayCjk):
+        def recognize(self, region):
+            region = super().recognize(region)
+            if region.text.startswith("Steam\u8239"):
+                region.text = rec_first
+            return region
+
+    r = _stray_pipeline(StrayTamil()).analyze(_page_img()).regions[0]
+    assert r.text == "Steamers are on the way by rail from other towns."
+    assert r.text_primary == rec_first
+
+
 def test_cjk_filter_can_be_turned_off():
     regions = _cjk_pipeline(cjk_filter=False).analyze(_page_img()).regions
     assert regions[1].text == "信"
@@ -754,6 +771,13 @@ class TestStrayCjkSplice:
     ("a 船 b", "a ship ship b", None),                                 # a repeated word
     ("The 船 rose", "The a b c d e f g h rose", None),                  # more than 3 words
     ("The the 船 the", "The the dock the", None),                       # an anchor that isn't unique
+    # other foreign scripts are spliced the same way
+    ("so far as the\u0bbf\u0bb0upper is", "so far as the supper is", "so far as the supper is"),
+    ("Roberts 225 Cut\u0f42\u0f0b Grove Ave.", "Roberts 225 Cutage Grove Ave.",
+     "Roberts 225 Cutage Grove Ave."),
+    # the first read's own letters around the run aren't rewritten ("Cut" -> "Cottage")
+    ("Roberts 225 Cut\u0f42\u0f0b Grove Ave.", "Roberts 225 Cottage Grove Ave.", None),
+    ("Mrs. L\ufffds Baxter Harris", "Mrs. Lois Baxter Harris", "Mrs. Lois Baxter Harris"),
 ])
 def test_splice_by_context(first, reread, expected):
     assert Pipeline._splice_recovered(first, reread) == expected
