@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +37,7 @@ from PIL import Image
 
 from newspaper_ocr import repetition
 from newspaper_ocr.errors import is_timeout
-from newspaper_ocr.markup import strip_code_fences
+from newspaper_ocr.markup import strip_code_fences, strip_html
 from newspaper_ocr.models import Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
 
@@ -49,6 +50,15 @@ TIMEOUT_TEXT = "[OCR timeout]"
 #: whatever its text looks like: the server cut it before the loop grew long
 #: enough for :func:`newspaper_ocr.repetition.is_runaway` to see.
 SERVER_LOOP_FINISH = "repetition"
+#: With ``stop_loops``, a streamed read is cut once its text ends in a loop
+#: (see :func:`newspaper_ocr.repetition.tail_loop`) spanning this many
+#: characters and at least STOP_LOOP_REPS units: far past
+#: ``repetition.LOOP_MIN_CHARS``, so real repeated content (dot leaders, ditto
+#: columns) doesn't trip it.
+STOP_LOOP_CHARS = 600
+STOP_LOOP_REPS = 12
+#: How much new text arrives between loop checks while streaming.
+STOP_LOOP_CHECK_EVERY = 200
 
 #: Default instruction sent alongside each region crop.
 DEFAULT_PROMPT = (
@@ -56,6 +66,32 @@ DEFAULT_PROMPT = (
     "breaks and reading order. Return only the transcribed text with no "
     "commentary, labels, or markdown fences."
 )
+
+
+def _settled_loop(text: str) -> bool:
+    """True when *text* ends in a loop long past any real repeated content."""
+    plain = strip_html(text)
+    loop = repetition.tail_loop(plain)
+    if loop is None:
+        return False
+    start, period = loop
+    span = len(plain.rstrip()) - start
+    return span >= STOP_LOOP_CHARS and span >= STOP_LOOP_REPS * period
+
+
+class _StreamedResponse:
+    """The bits of an ``httpx.Response`` ``_recognize_api`` uses, for a
+    streamed read collected into one chat-completions body."""
+
+    def __init__(self, status_code: int, text: str, body: dict | None):
+        self.status_code, self.text, self._body = status_code, text, body
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}: {self.text[:200]}")
+
+    def json(self) -> dict:
+        return self._body
 
 
 class OpenAiCompatRecognizer(RegionRecognizer):
@@ -106,6 +142,18 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         in flight, e.g. against one ``vllm serve`` (issue #35: 4
         client workers sending regions concurrently took GLM-OCR from 10.7 to
         4.2 s/page on an L40S).
+    stop_loops:
+        Stream the response and stop reading once the model is plainly looping:
+        the text ends in a unit repeated over at least
+        :data:`STOP_LOOP_CHARS` characters (and :data:`STOP_LOOP_REPS` times).
+        Closing the stream makes a ``vllm serve`` abort the request, so a loop
+        costs a few hundred tokens instead of running to ``max_tokens``. The
+        read is then a runaway like any other (truncated, retried or flagged
+        ``repetition``). It is a heuristic: when the model would have left the
+        loop and gone on, the rest of that read is lost, and a loop's cut point
+        can differ from a full read's. Off by default; the endpoint must
+        support ``"stream": true`` (issue #69). Usage totals miss the tokens of
+        a stopped read.
 
     A ``vllm serve`` (0.31+) can stop a looping read itself, so a loop no
     longer runs to ``max_tokens``: pass its ``repetition_detection`` request
@@ -143,6 +191,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         repetition_min_len: int = repetition.MIN_LEN,
         repetition_min_reps: int = repetition.MIN_REPS,
         concurrency: int = 1,
+        stop_loops: bool = False,
     ):
         try:
             import httpx
@@ -179,6 +228,7 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         if concurrency < 1:
             raise ValueError(f"concurrency must be at least 1; got {concurrency}")
         self.concurrency = concurrency
+        self.stop_loops = stop_loops
         # Per-thread finish flag from the last response, and a lock for the
         # usage totals, so concurrent requests don't trample each other.
         self._local = threading.local()
@@ -210,6 +260,83 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         headers.update(self.extra_headers)
         return headers
 
+    def _body(self, b64: str) -> dict:
+        return {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/png;base64,{b64}"
+                            },
+                        },
+                        {"type": "text", "text": self.prompt},
+                    ],
+                }
+            ],
+            self._token_param: self.max_tokens,
+            **self.extra_body,
+        }
+
+    def _stream(self, body: dict) -> "_StreamedResponse":
+        """POST *body* as a streamed request and collect it, stopping early if
+        the text settles into a loop (``stop_loops``).
+
+        Only the first choice is kept. A non-2xx response, an ``error`` event,
+        or a stream that ends without a finish reason or ``[DONE]`` raises, so
+        the read is retried or flagged like any failed request rather than
+        passing a partial text as ``ok``.
+        """
+        body = {**body, "stream": True,
+                "stream_options": {**(body.get("stream_options") or {}),
+                                   "include_usage": True}}
+        parts: list[str] = []
+        size = checked = 0
+        finish = usage = None
+        done = False
+        with self._client.stream(
+            "POST", self.endpoint, headers=self._headers(), json=body
+        ) as resp:
+            if not 200 <= resp.status_code < 300:
+                resp.read()
+                return _StreamedResponse(resp.status_code, resp.text, None)
+            for line in resp.iter_lines():
+                if done or not line.startswith("data:"):
+                    continue          # after [DONE], drain so the connection is reused
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    done = True
+                    continue
+                chunk = json.loads(data)
+                if chunk.get("error"):
+                    raise RuntimeError(f"stream error: {chunk['error']}")
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    if choice.get("index", 0) != 0:
+                        continue
+                    piece = (choice.get("delta") or {}).get("content")
+                    if piece:
+                        parts.append(piece)
+                        size += len(piece)
+                    if choice.get("finish_reason"):
+                        finish = choice["finish_reason"]
+                if size - checked >= STOP_LOOP_CHECK_EVERY:
+                    checked = size
+                    if _settled_loop("".join(parts)):
+                        finish = "loop"   # leaving the block closes the stream
+                        break
+        if finish is None and not done:
+            raise RuntimeError("stream ended without a finish reason")
+        return _StreamedResponse(200, "", {
+            "choices": [{"message": {"content": "".join(parts)},
+                         "finish_reason": finish}],
+            **({"usage": usage} if usage else {}),
+        })
+
     def _recognize_api(self, image: Image.Image) -> str:
         """POST one region crop and return the model's text."""
         buf = io.BytesIO()
@@ -217,25 +344,9 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         b64 = base64.b64encode(buf.getvalue()).decode()
 
         def _post():
-            body = {
-                "model": self.model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/png;base64,{b64}"
-                                },
-                            },
-                            {"type": "text", "text": self.prompt},
-                        ],
-                    }
-                ],
-                self._token_param: self.max_tokens,
-                **self.extra_body,
-            }
+            body = self._body(b64)
+            if self.stop_loops:
+                return self._stream(body)
             return self._client.post(
                 self.endpoint, headers=self._headers(), json=body
             )
@@ -262,7 +373,8 @@ class OpenAiCompatRecognizer(RegionRecognizer):
         data = resp.json()
         self._record_usage(data.get("usage"))
         choice = data["choices"][0]
-        self._local.hit_limit = choice.get("finish_reason") == "length"
+        # "loop": stop_loops cut a streamed read that looped (see _stream).
+        self._local.hit_limit = choice.get("finish_reason") in ("length", "loop")
         # vLLM's repetition_detection request field ends a read whose output
         # tokens repeat with finish_reason "repetition" (vLLM >= 0.31).
         self._local.server_loop = choice.get("finish_reason") == SERVER_LOOP_FINISH
