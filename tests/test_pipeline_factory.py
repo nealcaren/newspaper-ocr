@@ -207,3 +207,27 @@ def test_keep_preserves_a_nested_headline_with_its_own_amount():
     page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False).analyze(
         Image.new("RGB", (1000, 1500), "white"))
     assert sorted(r.text for r in page.regions) == sorted(texts.values())
+
+
+def test_region_dedup_auto_runs_for_line_recognizers_when_boxes_are_kept():
+    """The base install's default, AS YOLO + Tesseract: nested boxes would otherwise be read twice."""
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import PageLayout
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        layout_overlaps = "keep"
+
+    class Lines(LineRecognizer):
+        def recognize(self, line):
+            return line
+
+    kw = dict(recognizer=Lines(), residual_ocr=False)
+    assert Pipeline(detector=Units(), **kw)._dedup_regions()
+    assert not Pipeline(detector=Blocks(), **kw)._dedup_regions()            # unchanged for merge layouts
+    assert not Pipeline(detector=Units(), region_dedup=False, **kw)._dedup_regions()
+    assert Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_regions()

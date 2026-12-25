@@ -919,6 +919,19 @@ class Pipeline:
             image = image.convert("RGB")
         return image
 
+    def _dedup_regions(self) -> bool:
+        """Whether region_dedup runs: True, or "auto" with a region recognizer
+        or a layout that kept its boxes.
+
+        A kept layout (AS YOLO, ``overlaps="keep"``) has nested boxes (a
+        headline inside its article) that are each read, whatever reads them:
+        the default base install, AS YOLO with Tesseract (a line recognizer),
+        would otherwise print every nested headline twice."""
+        if self.region_dedup != "auto":
+            return self.region_dedup is True
+        return (isinstance(self.recognizer, RegionRecognizer)
+                or getattr(self.layout_processor, "overlaps", "merge") == "keep")
+
     def analyze(self, image: Image.Image | str | Path) -> PageLayout:
         """Detect, recognize and post-process a page, returning the layout.
 
@@ -1084,9 +1097,7 @@ class Pipeline:
             layout = self._reread_stray_cjk(layout, stray)
 
         # After markup cleanup, so text containment compares clean text.
-        if self.region_dedup is True or (
-            self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer)
-        ):
+        if self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
             layout = drop_duplicate_regions(layout)
 
@@ -1173,8 +1184,7 @@ class Pipeline:
         layout.regions = [cleaned.get(key(r), r) if key(r) in ids else r for r in layout.regions]
         layout.regions = [r for r in layout.regions
                           if key(r) not in ids or (r.status == "ok" and (r.text or "").strip())]
-        if dedup and (self.region_dedup is True or (
-                self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer))):
+        if dedup and self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
             layout = drop_duplicate_regions(layout)
         return layout

@@ -77,8 +77,9 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
 
 
 def _numbers(text: str) -> set[str]:
-    """Numbers in *text*, digits only ("$50,000" -> "50000"): trigrams skip them."""
-    return {re.sub(r"\D", "", m) for m in re.findall(r"\d[\d,.]*", text or "")}
+    """Numbers in *text*, which trigrams skip: commas dropped, a decimal point
+    between digits kept ("$50,000" -> "50000", "$1.00" -> "1.00", not "100")."""
+    return {m.replace(",", "") for m in re.findall(r"\d(?:[\d,]|\.(?=\d))*", text or "")}
 
 
 #: A run of at least this many words the kept read lacks counts as new text

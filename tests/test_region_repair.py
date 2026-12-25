@@ -235,6 +235,7 @@ def test_drop_duplicate_regions_removes_a_contained_reread():
 
 @pytest.mark.parametrize("outer, inner", [
     ("Bonds amount to $500,000. More details below.", "Bonds amount to $50,000."),
+    ("Subscription price $100 a year, in advance.", "Subscription price $1.00 a year"),
     ("The bill includes $150,000 for the new road.", "$50,000 for the new road."),
 ])
 def test_drop_duplicate_regions_keeps_a_contained_read_with_a_different_amount(outer, inner):
@@ -283,6 +284,13 @@ def test_fully_repeated_box_is_removed():
     out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
                                _r(0, 0, 400, 300, COLUMN.split("\n")[0])])
     assert [r.text for r in out] == [COLUMN]
+
+
+def test_numbers_keep_decimal_points_and_drop_commas():
+    from newspaper_ocr.region_repair import _numbers
+
+    assert _numbers("$50,000 and $1.00, 1888.") == {"50000", "1.00", "1888"}
+    assert _numbers("$1.00") != _numbers("$100")
 
 
 def test_repeated_line_with_a_new_number_is_kept():
