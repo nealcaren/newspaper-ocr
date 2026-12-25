@@ -128,7 +128,8 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
 
     For each pair of boxes overlapping by more than *min_overlap* of the
     smaller one, a line of the smaller box goes when at least *min_shared* of
-    its word 3-grams occur in the larger box's text.  Typically a column box
+    its word 3-grams occur in the larger box's text and its numbers (which
+    3-grams skip) all occur there too.  Typically a column box
     and a paragraph box inside it were both read, or two boxes overlap
     partway.  Lines under three words are kept, and so is a line whose
     3-grams only partly match: single words would make any line look
@@ -272,7 +273,8 @@ class RegionRepair:
                     if ci >= self.cover_in or cj >= self.cover_in:
                         inner, outer = (i, j) if ci >= cj else (j, i)
                         ti, to = _norm(regions[inner].text), _norm(regions[outer].text)
-                        if ti and ti in to:               # strict substring -> lossless
+                        # strict substring -> lossless; "50000" inside "500000" isn't the same amount
+                        if ti and ti in to and _numbers(regions[inner].text) <= _numbers(regions[outer].text):
                             drop[inner] = True
                             self.actions.append(("contained", inner))
                             if inner == i:

@@ -275,7 +275,8 @@ it, or two boxes overlapping partway) are each read, so passages can come out
 twice. For region recognizers, `region_dedup="auto"` (default) drops a box that
 nearly matches another or whose text is contained in it, then drops each line
 of the smaller of two overlapping boxes (overlap above 20% of the smaller box)
-when at least 60% of the line's word 3-grams are in the larger box's text. Lines
+when at least 60% of the line's word 3-grams are in the larger box's text and so
+are its numbers ("$50,000" isn't a repeat of a read with "$500,000"). Lines
 under three words are kept. On 149 American Stories front pages read with
 DocLayout-YOLO + GLM-OCR, repeated 8-word passages went from 6.7% of the text to
 1.5%. A trimmed region keeps its original read in `text_primary`;

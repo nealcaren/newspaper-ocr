@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
@@ -229,6 +231,17 @@ def test_drop_duplicate_regions_removes_a_contained_reread():
     out = drop_duplicate_regions(layout)
     assert _texts(out) == [story + " ID cards are needed."]
     assert out.ordered and len(layout.regions) == 2  # input untouched
+
+
+@pytest.mark.parametrize("outer, inner", [
+    ("Bonds amount to $500,000. More details below.", "Bonds amount to $50,000."),
+    ("The bill includes $150,000 for the new road.", "$50,000 for the new road."),
+])
+def test_drop_duplicate_regions_keeps_a_contained_read_with_a_different_amount(outer, inner):
+    from newspaper_ocr.region_repair import drop_duplicate_regions
+
+    layout = _layout([_r(0, 0, 400, 600, outer), _r(10, 10, 390, 200, inner)])
+    assert _texts(drop_duplicate_regions(layout)) == [outer, inner]
 
 
 def test_drop_duplicate_regions_keeps_distinct_overlapping_text():

@@ -172,3 +172,38 @@ def test_layout_processor_pickled_before_overlaps_keeps_merging():
     del lp.__dict__["overlaps"]                     # as pickled before the attribute existed
     q = pickle.loads(pickle.dumps(lp))
     assert q.overlaps == "merge"
+    from PIL import Image
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    img = Image.new("RGB", (1000, 1500), "white")
+    regs = [Region(bbox=BBox(100, 100, 500, 300), image=img.crop((100, 100, 500, 300)), label="text", confidence=0.9),
+            Region(bbox=BBox(100, 310, 500, 500), image=img.crop((100, 310, 500, 500)), label="text", confidence=0.9)]
+    out = q.process(PageLayout(image=img, regions=regs, width=1000, height=1500))
+    assert len(out.regions) == 1                    # still merges stacked blocks, as before
+
+
+def test_keep_preserves_a_nested_headline_with_its_own_amount():
+    """End to end: AS-style nested boxes, both read; dedup keeps the nested read's amount."""
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    from newspaper_ocr.recognizers.base import RegionRecognizer
+
+    texts = {(100, 100, 600, 900): "The town council met last night.\nBonds amount to the sum voted.",
+             (100, 500, 600, 560): "Bonds amount to $50,000 the sum voted."}
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            regs = [Region(bbox=BBox(*b), image=image.crop(b), label=lab, confidence=0.9)
+                    for b, lab in zip(texts, ("article", "headline"))]
+            return PageLayout(image=image, regions=regs, width=image.size[0], height=image.size[1])
+
+    class Lookup(RegionRecognizer):
+        def recognize(self, region):
+            region.text = texts[region.bbox.to_tuple()]
+            return region
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    assert sorted(r.text for r in page.regions) == sorted(texts.values())
