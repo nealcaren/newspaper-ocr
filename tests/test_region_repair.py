@@ -272,6 +272,19 @@ def test_fully_repeated_box_is_removed():
     assert [r.text for r in out] == [COLUMN]
 
 
+def test_repeated_line_with_a_new_number_is_kept():
+    """Trigrams skip digits: a nested box's line matching the larger read in words but carrying an amount the
+    larger read lacks is new text, not a repeat."""
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    big = _r(0, 0, 400, 900, "The town council met last night.\nBonds amount to the sum voted.")
+    small = _r(0, 500, 400, 600, "Bonds amount to $50,000 the sum voted.")
+    out = drop_repeated_lines([big, small])
+    assert [r.text for r in out] == [big.text, "Bonds amount to $50,000 the sum voted."]
+    same = _r(0, 500, 400, 600, "Bonds amount to the sum voted.")
+    assert [r.text for r in drop_repeated_lines([_r(0, 0, 400, 900, big.text), same])] == [big.text]
+
+
 def test_short_lines_and_separate_boxes_are_kept():
     from newspaper_ocr.region_repair import drop_repeated_lines
 

@@ -10,7 +10,7 @@ class Detector(ABC):
     #: adjacent blocks; tuned on DocLayout-YOLO) or ``"keep"`` (keep every box
     #: as detected; for detectors whose boxes are already the units, as
     #: American Stories' are).  ``Pipeline(layout_overlaps="auto")`` reads this.
-    overlaps: str = "merge"
+    layout_overlaps: str = "merge"
 
     @abstractmethod
     def detect(self, image: Image.Image) -> PageLayout:

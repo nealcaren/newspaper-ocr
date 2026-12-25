@@ -145,14 +145,14 @@ def test_layout_overlaps_follow_the_detector():
             return PageLayout(image=image, width=image.size[0], height=image.size[1])
 
     class Units(Blocks):
-        overlaps = "keep"
+        layout_overlaps = "keep"
 
-    assert AsYoloDetector.overlaps == "keep" and Detector.overlaps == "merge"
+    assert AsYoloDetector.layout_overlaps == "keep" and Detector.layout_overlaps == "merge"
     kw = dict(recognizer=lambda img: "", residual_ocr=False)
     assert Pipeline(detector=Blocks(), **kw).layout_processor.overlaps == "merge"
     assert Pipeline(detector=Units(), **kw).layout_processor.overlaps == "keep"
     assert Pipeline(detector=Units(), hole_fill_detector=Blocks(), **kw).layout_processor.overlaps == "keep"
-    assert UnionDetector(Units(), Blocks()).overlaps == "keep"
+    assert UnionDetector(Units(), Blocks()).layout_overlaps == "keep"
     assert Pipeline(detector=Units(), layout_overlaps="merge", **kw).layout_processor.overlaps == "merge"
     with pytest.raises(ValueError):
         Pipeline(detector=Units(), layout_overlaps="trim", **kw)
@@ -163,3 +163,12 @@ def test_layout_overlaps_is_last_so_positional_calls_keep_working():
     params = list(inspect.signature(Pipeline.__init__).parameters)
     assert params[-1] == "layout_overlaps"
     assert params[params.index("layout_processing") + 1] == "text_cleaning"
+
+
+def test_layout_processor_pickled_before_overlaps_keeps_merging():
+    import pickle
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    lp = LayoutProcessor()
+    del lp.__dict__["overlaps"]                     # as pickled before the attribute existed
+    q = pickle.loads(pickle.dumps(lp))
+    assert q.overlaps == "merge"

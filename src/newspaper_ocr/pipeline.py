@@ -188,7 +188,7 @@ class Pipeline:
         # "auto": the detector's own policy (AS YOLO keeps its boxes; the
         # others dedup and merge); "merge" or "keep" overrides it.
         if layout_overlaps == "auto":
-            layout_overlaps = getattr(self.detector, "overlaps", "merge")
+            layout_overlaps = getattr(self.detector, "layout_overlaps", "merge")
         self.layout_processor = LayoutProcessor(enabled=layout_processing,
                                                 overlaps=layout_overlaps)
 

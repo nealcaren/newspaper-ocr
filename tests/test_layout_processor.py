@@ -873,5 +873,22 @@ def test_keep_still_drops_empty_text_boxes():
 def test_keep_does_not_modify_boxes():
     regs = [_region(0, 0, 420, 1000, label="article"), _region(400, 0, 800, 1000, label="article"),
             _region(0, 0, 420, 60, label="headline")]
+    before = sorted(r.bbox.to_tuple() for r in regs)
     out = LayoutProcessor(overlaps="keep").process(_layout(regs)).regions
-    assert sorted(r.bbox.to_tuple() for r in out) == sorted(r.bbox.to_tuple() for r in regs)
+    assert sorted(r.bbox.to_tuple() for r in out) == before
+
+
+def test_keep_drops_an_empty_box_before_filling_the_column_gap_it_covers():
+    """An empty middle-column box over an inked stretch (the gap-fill layout above): merge's late drop leaves
+    that stretch unread, keep drops the box first and fills the gap."""
+    w, h = 700, 1000
+    page = _page(w, h, [(260, 20, 440, 280)])
+    make = lambda: [_with_lines(_region(0, 0, 200, 1000, label="article")),
+                    _region(250, 0, 450, 290, label="article"),                     # empty: no lines
+                    _with_lines(_region(250, 300, 450, 1000, label="article")),
+                    _with_lines(_region(500, 0, 700, 1000, label="article"))]
+    lay = lambda: PageLayout(image=page, regions=make(), width=w, height=h, lines_detected=True)
+    kept = LayoutProcessor(overlaps="keep").process(lay()).regions
+    gaps = [r.bbox.to_tuple() for r in kept if r.source == "gap"]
+    assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
+    assert not any(r.source == "gap" for r in LayoutProcessor().process(lay()).regions)

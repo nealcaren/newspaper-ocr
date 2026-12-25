@@ -526,6 +526,10 @@ class LayoutProcessor:
         the filter stage.  Matches the production pipeline default of 0.5.
     """
 
+    #: Class default, so a LayoutProcessor pickled before ``overlaps`` existed
+    #: loads with the behaviour it had.
+    overlaps = "merge"
+
     def __init__(self, enabled: bool = True, confidence_thresh: float = 0.5,
                  overlaps: str = "merge") -> None:
         if overlaps not in ("merge", "keep"):

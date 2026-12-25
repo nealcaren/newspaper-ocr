@@ -76,6 +76,11 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
+def _numbers(text: str) -> set[str]:
+    """Numbers in *text*, digits only ("$50,000" -> "50000"): trigrams skip them."""
+    return {re.sub(r"\D", "", m) for m in re.findall(r"\d[\d,.]*", text or "")}
+
+
 #: A run of at least this many words the kept read lacks counts as new text
 #: when folding a near-duplicate read; shorter runs are misreads of the same text.
 FOLD_MIN_WORDS = 4
@@ -135,6 +140,7 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
     (issue #35).  Mutates and returns *regions*.
     """
     grams = [_trigrams(r.text or "") for r in regions]
+    nums = [_numbers(r.text) for r in regions]
     trimmed = set()
     for i, small in enumerate(regions):
         a = _area(small.bbox)
@@ -149,8 +155,9 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
         lines = small.text.split("\n")
         keep = []
         for line in lines:
-            g = _trigrams(line)
-            if g and any(len(g & grams[j]) >= min_shared * len(g) for j in larger):
+            g, n = _trigrams(line), _numbers(line)
+            # The words match, but a number the larger read lacks is new text.
+            if g and any(len(g & grams[j]) >= min_shared * len(g) and n <= nums[j] for j in larger):
                 continue
             keep.append(line)
         if len(keep) < len(lines):

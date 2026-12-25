@@ -461,7 +461,7 @@ class AsYoloDetector(Detector):
     # merge fuses neighbouring articles: on 40 Chronicling America pages they
     # kept 33% of American Stories' own boxes and 19% of its headlines, against
     # 80% and 76% for the boxes as detected.
-    overlaps = "keep"
+    layout_overlaps = "keep"
 
     def __init__(
         self,
