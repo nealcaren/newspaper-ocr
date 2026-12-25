@@ -526,9 +526,17 @@ class LayoutProcessor:
         the filter stage.  Matches the production pipeline default of 0.5.
     """
 
-    def __init__(self, enabled: bool = True, confidence_thresh: float = 0.5) -> None:
+    def __init__(self, enabled: bool = True, confidence_thresh: float = 0.5,
+                 overlaps: str = "merge") -> None:
+        if overlaps not in ("merge", "keep"):
+            raise ValueError(f'overlaps must be "merge" or "keep"; got {overlaps!r}')
         self.enabled = enabled
         self.confidence_thresh = confidence_thresh
+        #: ``"merge"``: dedup overlapping boxes, then merge adjacent blocks
+        #: (DocLayout-YOLO).  ``"keep"``: keep every box as detected (American
+        #: Stories YOLO, whose boxes are already the units); overlapping text
+        #: is left to the pipeline's ``region_dedup``.
+        self.overlaps = overlaps
 
     # ------------------------------------------------------------------
     # Public API
@@ -545,12 +553,18 @@ class LayoutProcessor:
         regions = layout.regions
         regions = self._filter(regions)
         regions = self._rescue_low_confidence(regions, layout.regions)
-        regions = self._deduplicate(regions)
+        if self.overlaps == "keep":
+            # Nothing is deduplicated or merged; empty text boxes go before gap
+            # filling, so one that will be dropped can't hide a column gap.
+            regions = self._drop_empty_overlaps(regions, layout.lines_detected)
+        else:
+            regions = self._deduplicate(regions)
         regions = self._fill_column_gaps(regions, layout.width, layout.height,
                                          layout.image)
         regions = self._reading_order(regions)
-        regions = self._merge_adjacent(regions, layout.image)
-        regions = self._drop_empty_overlaps(regions, layout.lines_detected)
+        if self.overlaps == "merge":
+            regions = self._merge_adjacent(regions, layout.image)
+            regions = self._drop_empty_overlaps(regions, layout.lines_detected)
         layout.regions = regions
         return layout
 

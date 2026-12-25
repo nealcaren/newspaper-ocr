@@ -57,6 +57,7 @@ class Pipeline:
         foreign_scripts="all",
         word_geometry: str | bool | Callable | None = None,
         text_census: bool | str = "auto",
+        layout_overlaps: str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -184,7 +185,12 @@ class Pipeline:
         self._local = threading.local()      # nested analysis (_expand_big_pictures), per thread
 
         # Layout post-processing
-        self.layout_processor = LayoutProcessor(enabled=layout_processing)
+        # "auto": the detector's own policy (AS YOLO keeps its boxes; the
+        # others dedup and merge); "merge" or "keep" overrides it.
+        if layout_overlaps == "auto":
+            layout_overlaps = getattr(self.detector, "overlaps", "merge")
+        self.layout_processor = LayoutProcessor(enabled=layout_processing,
+                                                overlaps=layout_overlaps)
 
         # Text cleaning (dehyphenation + line joining)
         from newspaper_ocr.text_cleaner import TextCleaner

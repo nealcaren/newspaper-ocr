@@ -830,3 +830,48 @@ def test_gap_crop_hides_a_region_it_partly_covers():
         crop = np.asarray(r.image)
         ty0, ty1 = max(0, 350 - r.bbox.y0), max(0, 450 - r.bbox.y0)
         assert (crop[ty0:ty1] == 255).all()       # the title's rows are blank
+
+
+# ---------------------------------------------------------------------------
+# overlaps="keep" (American Stories YOLO)
+# ---------------------------------------------------------------------------
+
+def test_overlaps_must_be_merge_or_keep():
+    with pytest.raises(ValueError):
+        LayoutProcessor(overlaps="trim")
+
+
+def test_keep_keeps_a_headline_inside_an_article_box():
+    """Dedup drops a headline inside an article box; keep leaves both as detected."""
+    head = _region(100, 100, 600, 160, label="headline")
+    art = _region(100, 100, 600, 900, label="article")
+    out = LayoutProcessor(overlaps="keep").process(_layout([art, head])).regions
+    assert sorted((r.label, r.bbox.to_tuple()) for r in out) == [
+        ("article", (100, 100, 600, 900)), ("headline", (100, 100, 600, 160))]
+    merged = LayoutProcessor().process(_layout([_region(100, 100, 600, 900, label="article"),
+                                                _region(100, 100, 600, 160, label="headline")])).regions
+    assert [r.label for r in merged] == ["article"]           # the DocLayout default drops the headline
+
+
+def test_keep_does_not_merge_stacked_articles():
+    a = _region(100, 100, 500, 300, label="article")
+    b = _region(100, 310, 500, 500, label="article")
+    kept = LayoutProcessor(overlaps="keep").process(_layout([a, b])).regions
+    assert sorted(r.bbox.to_tuple() for r in kept) == [(100, 100, 500, 300), (100, 310, 500, 500)]
+    merged = LayoutProcessor().process(_layout([_region(100, 100, 500, 300, label="article"),
+                                                _region(100, 310, 500, 500, label="article")])).regions
+    assert len(merged) == 1                                   # the DocLayout default joins them
+
+
+def test_keep_still_drops_empty_text_boxes():
+    art = _with_lines(_region(100, 100, 500, 400, label="article"))
+    empty = _region(600, 100, 900, 400, label="article")
+    out = LayoutProcessor(overlaps="keep").process(_layout([art, empty], lines_detected=True)).regions
+    assert [r.bbox.to_tuple() for r in out] == [(100, 100, 500, 400)]
+
+
+def test_keep_does_not_modify_boxes():
+    regs = [_region(0, 0, 420, 1000, label="article"), _region(400, 0, 800, 1000, label="article"),
+            _region(0, 0, 420, 60, label="headline")]
+    out = LayoutProcessor(overlaps="keep").process(_layout(regs)).regions
+    assert sorted(r.bbox.to_tuple() for r in out) == sorted(r.bbox.to_tuple() for r in regs)

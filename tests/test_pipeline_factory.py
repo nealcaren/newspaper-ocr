@@ -132,3 +132,34 @@ def test_residual_auto_skips_ordered_layouts(residual_ocr, ordered, expect_run):
     pipe.residual.recover = lambda layout: ran.append(1) or layout
     pipe.analyze(Image.new("RGB", (50, 50), "white"))
     assert bool(ran) == expect_run
+
+
+def test_layout_overlaps_follow_the_detector():
+    from newspaper_ocr.detectors.as_yolo import AsYoloDetector
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.detectors.union import UnionDetector
+    from newspaper_ocr.models import PageLayout
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        overlaps = "keep"
+
+    assert AsYoloDetector.overlaps == "keep" and Detector.overlaps == "merge"
+    kw = dict(recognizer=lambda img: "", residual_ocr=False)
+    assert Pipeline(detector=Blocks(), **kw).layout_processor.overlaps == "merge"
+    assert Pipeline(detector=Units(), **kw).layout_processor.overlaps == "keep"
+    assert Pipeline(detector=Units(), hole_fill_detector=Blocks(), **kw).layout_processor.overlaps == "keep"
+    assert UnionDetector(Units(), Blocks()).overlaps == "keep"
+    assert Pipeline(detector=Units(), layout_overlaps="merge", **kw).layout_processor.overlaps == "merge"
+    with pytest.raises(ValueError):
+        Pipeline(detector=Units(), layout_overlaps="trim", **kw)
+
+
+def test_layout_overlaps_is_last_so_positional_calls_keep_working():
+    import inspect
+    params = list(inspect.signature(Pipeline.__init__).parameters)
+    assert params[-1] == "layout_overlaps"
+    assert params[params.index("layout_processing") + 1] == "text_cleaning"
