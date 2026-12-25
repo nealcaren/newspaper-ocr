@@ -558,17 +558,20 @@ class LayoutProcessor:
         regions = self._filter(regions)
         regions = self._rescue_low_confidence(regions, layout.regions)
         if self.overlaps == "keep":
-            # Nothing is deduplicated or merged; empty text boxes go before gap
-            # filling, so one that will be dropped can't hide a column gap.
-            regions = self._drop_empty_overlaps(regions, layout.lines_detected)
+            # Nothing is deduplicated or merged.  Empty text boxes still count
+            # for finding columns, but not as covering a gap, so one that step
+            # 7 will drop can't hide the text under it.
+            kept = {id(r) for r in self._drop_empty_overlaps(regions, layout.lines_detected)}
+            regions = self._fill_column_gaps(regions, layout.width, layout.height, layout.image,
+                                             not_covering={id(r) for r in regions} - kept)
         else:
             regions = self._deduplicate(regions)
-        regions = self._fill_column_gaps(regions, layout.width, layout.height,
-                                         layout.image)
+            regions = self._fill_column_gaps(regions, layout.width, layout.height,
+                                             layout.image)
         regions = self._reading_order(regions)
         if self.overlaps == "merge":
             regions = self._merge_adjacent(regions, layout.image)
-            regions = self._drop_empty_overlaps(regions, layout.lines_detected)
+        regions = self._drop_empty_overlaps(regions, layout.lines_detected)
         layout.regions = regions
         return layout
 
@@ -768,6 +771,7 @@ class LayoutProcessor:
         min_gap_frac: float = 0.1,
         max_covered: float = 0.5,
         min_ink: float = 0.08,
+        not_covering: set[int] | None = None,
     ) -> list[Region]:
         """Find large vertical gaps within detected columns and add synthetic
         text regions so the reading-order and merge stages don't skip them.
@@ -783,6 +787,9 @@ class LayoutProcessor:
         already more than *max_covered* covered by other regions is skipped, and
         so is one whose uncovered part has less than *min_ink* dark pixels
         (blank space under a short column, a rule between stories).
+        Regions whose ``id()`` is in *not_covering* count for finding columns
+        but are otherwise ignored: they neither bound nor cover a gap (boxes
+        step 7 is about to drop as empty).
         """
         if len(regions) < 3:
             return regions
@@ -791,6 +798,10 @@ class LayoutProcessor:
         col_centers, median_w = _find_columns(boxes)
         if not col_centers or len(col_centers) < 2:
             return regions
+        if not_covering:
+            # Found the columns with every box; scan for gaps without these.
+            boxes = np.asarray([_bbox_tuple(r) for r in regions if id(r) not in not_covering],
+                               dtype=int).reshape(-1, 4)
 
         new_regions = list(regions)
         gray = None if page_image is None else np.asarray(page_image.convert("L"))

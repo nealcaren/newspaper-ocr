@@ -291,6 +291,21 @@ def test_numbers_keep_decimal_points_and_drop_commas():
 
     assert _numbers("$50,000 and $1.00, 1888.") == {"50000", "1.00", "1888"}
     assert _numbers("$1.00") != _numbers("$100")
+    assert _numbers("worth .50 a pound") == {".50"} != _numbers("worth 50 a pound")
+
+
+def test_contained_only_drops_a_whole_repeat_and_nothing_else():
+    from newspaper_ocr.region_repair import drop_duplicate_regions
+
+    article = "THE COUNCIL MEETS\nThe council meets tonight at the hall."
+    head = _r(10, 10, 390, 60, "THE COUNCIL MEETS")
+    partial = _r(10, 300, 390, 400, "The council meets tonight at the hall until Monday.")   # repeat + continuation
+    near = _r(0, 0, 400, 590, "THE COUNCIL MEETS\nThe council meets tonight at the hall. $1.00")  # IoU >= 0.6
+    out = drop_duplicate_regions(_layout([_r(0, 0, 400, 600, article), head, partial, near]), contained_only=True)
+    texts = _texts(out)
+    assert "THE COUNCIL MEETS" not in texts                                   # whole repeat: gone
+    assert "The council meets tonight at the hall until Monday." in texts     # continuation kept
+    assert any("$1.00" in t for t in texts) and article in texts            # no near-duplicate fold
 
 
 def test_repeated_line_with_a_new_number_is_kept():

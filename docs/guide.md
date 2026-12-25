@@ -304,18 +304,20 @@ neighbouring articles are merged. On 40 Chronicling America pages from
 1866–1889, matching boxes one-to-one at IoU ≥ 0.5 against American Stories' own
 published text boxes (articles, headlines, bylines), they kept 33% of AS's boxes
 and 19% of its headlines; the boxes as detected match 80% and 76%. So for AS
-YOLO (`overlaps="keep"`) steps 3 and 6 are skipped, and step 7 runs before gap
-filling, so an empty box that will be dropped can't hide a column gap. Boxes
-survive layout processing, but boxes that overlap are each read:
-`region_dedup="auto"` then removes repeated lines, and a region whose every line
-repeats a larger one is removed, headline or not (a line with a number the
-larger read lacks is kept). Because the boxes are kept, `region_dedup="auto"`
-also runs for line recognizers here (Tesseract, the default), which it otherwise
-skips; `region_dedup=False` turns it off. The detector sets the policy
-(`AsYoloDetector.layout_overlaps = "keep"`; the others `"merge"`;
-`UnionDetector` follows its primary), and `Pipeline(layout_overlaps="merge" |
-"keep")` overrides it. Layouts whose detector supplies reading order (MinerU)
-skip both.
+YOLO (`overlaps="keep"`) steps 3 and 6 are skipped, and an empty box that step 7
+will drop counts for finding columns but doesn't cover a gap, so it can't hide
+the text under it. Boxes survive layout processing, but boxes that overlap are
+each read: `region_dedup="auto"` then removes repeated lines, and a region whose
+every line repeats a larger one is removed, headline or not (a line with a
+number the larger read lacks is kept). Because the boxes are kept,
+`region_dedup="auto"` also runs for line recognizers here (Tesseract, the
+default), which it otherwise skips, but only removes a nested region whose whole
+text (numbers included) the larger read already has: their text is built from
+lines, so trimming lines would lose a unique continuation. `region_dedup=False`
+turns it off. The detector sets the policy (`AsYoloDetector.layout_overlaps =
+"keep"`; the others `"merge"`; `UnionDetector` follows its primary), and
+`Pipeline(layout_overlaps="merge" | "keep")` overrides it. Layouts whose
+detector supplies reading order (MinerU) skip both.
 
 Stage 7 runs only when a line detector actually ran, which the detector reports
 as `PageLayout.lines_detected`. A text region with no lines is a layout false

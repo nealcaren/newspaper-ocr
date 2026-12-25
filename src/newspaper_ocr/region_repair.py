@@ -78,8 +78,9 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
 
 def _numbers(text: str) -> set[str]:
     """Numbers in *text*, which trigrams skip: commas dropped, a decimal point
-    between digits kept ("$50,000" -> "50000", "$1.00" -> "1.00", not "100")."""
-    return {m.replace(",", "") for m in re.findall(r"\d(?:[\d,]|\.(?=\d))*", text or "")}
+    before or between digits kept, trailing punctuation not ("$50,000" ->
+    "50000", "$1.00" -> "1.00" (not "100"), ".50" -> ".50", "1888." -> "1888")."""
+    return {m.replace(",", "") for m in re.findall(r"(?:\.(?=\d))?\d(?:[\d,]|\.(?=\d))*", text or "")}
 
 
 #: A run of at least this many words the kept read lacks counts as new text
@@ -169,7 +170,7 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
     return [r for i, r in enumerate(regions) if r.text or i not in trimmed]
 
 
-def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
+def drop_duplicate_regions(layout: PageLayout, contained_only: bool = False) -> PageLayout:
     """Remove text another region already has.
 
     First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
@@ -181,9 +182,16 @@ def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
     is what keeps those pages from coming out with paragraphs printed twice.
     Then :func:`drop_repeated_lines` catches what those rules miss: partial
     overlaps, and reads that differ by a character.
+    With *contained_only*, only whole regions go: one inside another whose
+    text (numbers included) it repeats.  Nothing is trimmed or folded, so a
+    line recognizer's regions keep text and lines in step, and a repeated line
+    joined to a unique continuation stays.  The pipeline uses this for line
+    recognizers on layouts that kept their boxes (AS YOLO + Tesseract).
     Returns a new layout; *layout* is untouched.
     """
     regions = [dataclasses.replace(r) for r in layout.regions]
+    if contained_only:
+        return dataclasses.replace(layout, regions=RegionRepair(iou_dup=1.01)._dedup(regions))
     kept = drop_repeated_lines(RegionRepair()._dedup(regions))
     return dataclasses.replace(layout, regions=kept)
 

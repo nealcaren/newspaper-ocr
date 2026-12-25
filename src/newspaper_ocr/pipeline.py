@@ -932,6 +932,12 @@ class Pipeline:
         return (isinstance(self.recognizer, RegionRecognizer)
                 or getattr(self.layout_processor, "overlaps", "merge") == "keep")
 
+    def _dedup_contained_only(self) -> bool:
+        """A line recognizer's regions only lose whole repeated regions: its
+        text is built from lines (joined into paragraphs), so trimming lines
+        out of it would drop unique continuations and leave ``lines`` stale."""
+        return not isinstance(self.recognizer, RegionRecognizer)
+
     def analyze(self, image: Image.Image | str | Path) -> PageLayout:
         """Detect, recognize and post-process a page, returning the layout.
 
@@ -1099,7 +1105,7 @@ class Pipeline:
         # After markup cleanup, so text containment compares clean text.
         if self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
-            layout = drop_duplicate_regions(layout)
+            layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
 
         layout = self.spell_checker.check(layout)
         if self.word_detector is not None and not getattr(self._local, "nested", False):
@@ -1186,7 +1192,7 @@ class Pipeline:
                           if key(r) not in ids or (r.status == "ok" and (r.text or "").strip())]
         if dedup and self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
-            layout = drop_duplicate_regions(layout)
+            layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
         return layout
 
     def _expand_big_pictures(self, layout: PageLayout, detected=(), share: float = 0.10,

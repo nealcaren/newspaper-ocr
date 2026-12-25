@@ -231,3 +231,39 @@ def test_region_dedup_auto_runs_for_line_recognizers_when_boxes_are_kept():
     assert not Pipeline(detector=Blocks(), **kw)._dedup_regions()            # unchanged for merge layouts
     assert not Pipeline(detector=Units(), region_dedup=False, **kw)._dedup_regions()
     assert Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_regions()
+
+
+def test_keep_line_recognizer_reads_a_nested_headline_once():
+    """End to end with a line recognizer: the nested headline, read inside its article too, comes out once."""
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, Line, PageLayout, Region
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    words = {(100, 100, 600, 140): "THE COUNCIL MEETS", (100, 200, 600, 240): "The council meets tonight.",
+             (100, 250, 600, 290): "Bonds amount to $1.00 each."}
+
+    def lines(*keys):
+        return [Line(bbox=BBox(*k), image=None) for k in keys]
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            art = Region(bbox=BBox(100, 100, 600, 900), image=image.crop((100, 100, 600, 900)), label="article",
+                         confidence=0.9, lines=lines(*words))
+            head = Region(bbox=BBox(100, 100, 600, 150), image=image.crop((100, 100, 600, 150)), label="headline",
+                          confidence=0.9, lines=lines((100, 100, 600, 140)))
+            return PageLayout(image=image, regions=[art, head], width=image.size[0], height=image.size[1],
+                              lines_detected=True)
+
+    class Lookup(LineRecognizer):
+        def recognize(self, line):
+            line.text = words[line.bbox.to_tuple()]
+            line.confidence = 95
+            return line
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False, text_cleaning=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    text = "\n".join(r.text for r in page.regions)
+    assert text.count("THE COUNCIL MEETS") == 1 and "$1.00" in text

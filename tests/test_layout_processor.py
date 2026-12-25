@@ -892,3 +892,19 @@ def test_keep_drops_an_empty_box_before_filling_the_column_gap_it_covers():
     gaps = [r.bbox.to_tuple() for r in kept if r.source == "gap"]
     assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
     assert not any(r.source == "gap" for r in LayoutProcessor().process(lay()).regions)
+
+
+def test_keep_fills_a_gap_when_dropping_empty_boxes_would_leave_too_few():
+    """Two boxes with lines plus two empty ones: dropping the empties first would leave under three regions and
+    skip gap filling; they count for finding columns, then are ignored, and still dropped."""
+    w, h = 700, 1000
+    page = _page(w, h, [(260, 20, 440, 280)])
+    regs = [_with_lines(_region(0, 0, 200, 1000, label="article")),
+            _region(250, 0, 450, 290, label="article"),                       # empty, over the inked stretch
+            _with_lines(_region(250, 300, 450, 1000, label="article")),
+            _region(500, 0, 700, 1000, label="article")]                      # empty, blank
+    lay = PageLayout(image=page, regions=regs, width=w, height=h, lines_detected=True)
+    out = LayoutProcessor(overlaps="keep").process(lay).regions
+    gaps = [r.bbox.to_tuple() for r in out if r.source == "gap"]
+    assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
+    assert all(r.lines or r.source == "gap" for r in out)                     # the empties still go
