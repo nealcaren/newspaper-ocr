@@ -304,6 +304,11 @@ def test_numbers_keep_decimal_points_and_drop_commas():
     ("The news-\npaper is out.", "the newspaper", True),
     ("The news paper is out.", "newspaper is", True),
     ("Bonds of $50,000 voted.", "bonds of $50000", True),
+    ("Bonds $50,000 voted.", "Bonds $50", False),
+    ("Sold at $1.50 each.", "$50 each", False),
+    ("Sold at $.50 each.", "$.50 each", True),
+    ("Tickets $100 and $1.00 at the door.", "Tickets $1.00 and $100", False),
+    ("WHOLE_SALE today.", "SALE", False),
 ])
 def test_contained_means_whole_words_in_one_run(outer, inner, dup):
     from newspaper_ocr.region_repair import _contained

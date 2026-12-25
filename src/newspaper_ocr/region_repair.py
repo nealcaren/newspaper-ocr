@@ -87,24 +87,34 @@ def _chars(text: str) -> tuple[str, list[int]]:
     return "".join(out), pos
 
 
+def _number_list(text: str) -> list[str]:
+    """:func:`_numbers` in the order they occur."""
+    return [m.replace(",", "") for m in re.findall(r"(?:\.(?=\d))?\d(?:[\d,]|\.(?=\d))*", text or "")]
+
+
 def _contained(inner: str, outer: str) -> bool:
     """*inner* occurs in *outer* ignoring case, spacing and punctuation (so
     "news-paper" and "newspaper" match), starting and ending on word
-    boundaries ("SALE" isn't in "Wholesale"), with its numbers in the passage
-    it matched ("Tickets $1.00" isn't the "Tickets $100" of "Tickets $100.
-    Coat check $1.00.")."""
+    boundaries ("SALE" isn't in "Wholesale"; a comma or point between digits
+    is no boundary, so "$50" isn't in "$50,000" or "$1.50"), with the same
+    numbers in the same order as the passage it matched ("Tickets $1.00"
+    isn't the "Tickets $100" of "Tickets $100. Coat check $1.00.")."""
     ni, _ = _chars(inner)
     no, pos = _chars(outer)
     if not ni:
         return False
-    nums = _numbers(inner)
+    word = lambda i: 0 <= i < len(outer) and (outer[i].isalnum() or outer[i] == "_")
+    digit = lambda i: 0 <= i < len(outer) and outer[i].isdigit()
+    nums = _number_list(inner)
     k = no.find(ni)
     while k != -1:
         s0, s1 = pos[k], pos[k + len(ni) - 1]
-        if (s0 == 0 or not outer[s0 - 1].isalnum()) and \
-                (s1 + 1 >= len(outer) or not outer[s1 + 1].isalnum()) and \
-                nums <= _numbers(outer[s0:s1 + 1]):
-            return True
+        starts = not word(s0 - 1) and not (outer[s0 - 1:s0] in (",", ".") and digit(s0 - 2) and digit(s0))
+        ends = not word(s1 + 1) and not (outer[s1 + 1:s1 + 2] in (",", ".") and digit(s1) and digit(s1 + 2))
+        if starts and ends:
+            lead = 1 if outer[s0 - 1:s0] == "." and digit(s0) else 0
+            if _number_list(outer[s0 - lead:s1 + 1]) == nums:
+                return True
         k = no.find(ni, k + 1)
     return False
 
