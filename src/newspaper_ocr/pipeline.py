@@ -57,6 +57,7 @@ class Pipeline:
         foreign_scripts="all",
         word_geometry: str | bool | Callable | None = None,
         text_census: bool | str = "auto",
+        layout_overlaps: str = "auto",
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -184,7 +185,12 @@ class Pipeline:
         self._local = threading.local()      # nested analysis (_expand_big_pictures), per thread
 
         # Layout post-processing
-        self.layout_processor = LayoutProcessor(enabled=layout_processing)
+        # "auto": the detector's own policy (AS YOLO keeps its boxes; the
+        # others dedup and merge); "merge" or "keep" overrides it.
+        if layout_overlaps == "auto":
+            layout_overlaps = getattr(self.detector, "layout_overlaps", "merge")
+        self.layout_processor = LayoutProcessor(enabled=layout_processing,
+                                                overlaps=layout_overlaps)
 
         # Text cleaning (dehyphenation + line joining)
         from newspaper_ocr.text_cleaner import TextCleaner
@@ -913,6 +919,27 @@ class Pipeline:
             image = image.convert("RGB")
         return image
 
+    def _dedup_regions(self) -> bool:
+        """Whether region_dedup runs: True, or "auto" with a region recognizer
+        or a layout that kept its boxes.
+
+        A kept layout (AS YOLO, ``overlaps="keep"``) has nested boxes (a
+        headline inside its article) that are each read, whatever reads them:
+        the default base install, AS YOLO with Tesseract (a line recognizer),
+        would otherwise print every nested headline twice."""
+        if self.region_dedup != "auto":
+            return self.region_dedup is True
+        return (isinstance(self.recognizer, RegionRecognizer)
+                or getattr(self.layout_processor, "overlaps", "merge") == "keep")
+
+    def _dedup_contained_only(self) -> bool:
+        """On a kept layout a line recognizer's regions only lose whole
+        repeated regions: its text is built from lines (joined into
+        paragraphs), so trimming lines out of it would drop unique
+        continuations and leave ``lines`` stale.  Merge layouts are unchanged."""
+        return (not isinstance(self.recognizer, RegionRecognizer)
+                and getattr(self.layout_processor, "overlaps", "merge") == "keep")
+
     def analyze(self, image: Image.Image | str | Path) -> PageLayout:
         """Detect, recognize and post-process a page, returning the layout.
 
@@ -1078,11 +1105,9 @@ class Pipeline:
             layout = self._reread_stray_cjk(layout, stray)
 
         # After markup cleanup, so text containment compares clean text.
-        if self.region_dedup is True or (
-            self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer)
-        ):
+        if self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
-            layout = drop_duplicate_regions(layout)
+            layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
 
         layout = self.spell_checker.check(layout)
         if self.word_detector is not None and not getattr(self._local, "nested", False):
@@ -1167,10 +1192,9 @@ class Pipeline:
         layout.regions = [cleaned.get(key(r), r) if key(r) in ids else r for r in layout.regions]
         layout.regions = [r for r in layout.regions
                           if key(r) not in ids or (r.status == "ok" and (r.text or "").strip())]
-        if dedup and (self.region_dedup is True or (
-                self.region_dedup == "auto" and isinstance(self.recognizer, RegionRecognizer))):
+        if dedup and self._dedup_regions():
             from newspaper_ocr.region_repair import drop_duplicate_regions
-            layout = drop_duplicate_regions(layout)
+            layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
         return layout
 
     def _expand_big_pictures(self, layout: PageLayout, detected=(), share: float = 0.10,

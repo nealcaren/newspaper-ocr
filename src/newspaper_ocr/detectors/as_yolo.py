@@ -456,6 +456,13 @@ class AsYoloDetector(Detector):
         given here is used as is.
     """
 
+    # AS's boxes are already the units (articles, headlines, bylines, ads).
+    # LayoutProcessor's dedup drops a headline inside an article box and its
+    # merge fuses neighbouring articles: on 40 Chronicling America pages they
+    # kept 33% of American Stories' own boxes and 19% of its headlines, against
+    # 80% and 76% for the boxes as detected.
+    layout_overlaps = "keep"
+
     def __init__(
         self,
         model_dir: str | Path | None = None,

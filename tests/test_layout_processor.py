@@ -830,3 +830,81 @@ def test_gap_crop_hides_a_region_it_partly_covers():
         crop = np.asarray(r.image)
         ty0, ty1 = max(0, 350 - r.bbox.y0), max(0, 450 - r.bbox.y0)
         assert (crop[ty0:ty1] == 255).all()       # the title's rows are blank
+
+
+# ---------------------------------------------------------------------------
+# overlaps="keep" (American Stories YOLO)
+# ---------------------------------------------------------------------------
+
+def test_overlaps_must_be_merge_or_keep():
+    with pytest.raises(ValueError):
+        LayoutProcessor(overlaps="trim")
+
+
+def test_keep_keeps_a_headline_inside_an_article_box():
+    """Dedup drops a headline inside an article box; keep leaves both as detected."""
+    head = _region(100, 100, 600, 160, label="headline")
+    art = _region(100, 100, 600, 900, label="article")
+    out = LayoutProcessor(overlaps="keep").process(_layout([art, head])).regions
+    assert sorted((r.label, r.bbox.to_tuple()) for r in out) == [
+        ("article", (100, 100, 600, 900)), ("headline", (100, 100, 600, 160))]
+    merged = LayoutProcessor().process(_layout([_region(100, 100, 600, 900, label="article"),
+                                                _region(100, 100, 600, 160, label="headline")])).regions
+    assert [r.label for r in merged] == ["article"]           # the DocLayout default drops the headline
+
+
+def test_keep_does_not_merge_stacked_articles():
+    a = _region(100, 100, 500, 300, label="article")
+    b = _region(100, 310, 500, 500, label="article")
+    kept = LayoutProcessor(overlaps="keep").process(_layout([a, b])).regions
+    assert sorted(r.bbox.to_tuple() for r in kept) == [(100, 100, 500, 300), (100, 310, 500, 500)]
+    merged = LayoutProcessor().process(_layout([_region(100, 100, 500, 300, label="article"),
+                                                _region(100, 310, 500, 500, label="article")])).regions
+    assert len(merged) == 1                                   # the DocLayout default joins them
+
+
+def test_keep_still_drops_empty_text_boxes():
+    art = _with_lines(_region(100, 100, 500, 400, label="article"))
+    empty = _region(600, 100, 900, 400, label="article")
+    out = LayoutProcessor(overlaps="keep").process(_layout([art, empty], lines_detected=True)).regions
+    assert [r.bbox.to_tuple() for r in out] == [(100, 100, 500, 400)]
+
+
+def test_keep_does_not_modify_boxes():
+    regs = [_region(0, 0, 420, 1000, label="article"), _region(400, 0, 800, 1000, label="article"),
+            _region(0, 0, 420, 60, label="headline")]
+    before = sorted(r.bbox.to_tuple() for r in regs)
+    out = LayoutProcessor(overlaps="keep").process(_layout(regs)).regions
+    assert sorted(r.bbox.to_tuple() for r in out) == before
+
+
+def test_keep_drops_an_empty_box_before_filling_the_column_gap_it_covers():
+    """An empty middle-column box over an inked stretch (the gap-fill layout above): merge's late drop leaves
+    that stretch unread, keep drops the box first and fills the gap."""
+    w, h = 700, 1000
+    page = _page(w, h, [(260, 20, 440, 280)])
+    make = lambda: [_with_lines(_region(0, 0, 200, 1000, label="article")),
+                    _region(250, 0, 450, 290, label="article"),                     # empty: no lines
+                    _with_lines(_region(250, 300, 450, 1000, label="article")),
+                    _with_lines(_region(500, 0, 700, 1000, label="article"))]
+    lay = lambda: PageLayout(image=page, regions=make(), width=w, height=h, lines_detected=True)
+    kept = LayoutProcessor(overlaps="keep").process(lay()).regions
+    gaps = [r.bbox.to_tuple() for r in kept if r.source == "gap"]
+    assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
+    assert not any(r.source == "gap" for r in LayoutProcessor().process(lay()).regions)
+
+
+def test_keep_fills_a_gap_when_dropping_empty_boxes_would_leave_too_few():
+    """Two boxes with lines plus two empty ones: dropping the empties first would leave under three regions and
+    skip gap filling; they count for finding columns, then are ignored, and still dropped."""
+    w, h = 700, 1000
+    page = _page(w, h, [(260, 20, 440, 280)])
+    regs = [_with_lines(_region(0, 0, 200, 1000, label="article")),
+            _region(250, 0, 450, 290, label="article"),                       # empty, over the inked stretch
+            _with_lines(_region(250, 300, 450, 1000, label="article")),
+            _region(500, 0, 700, 1000, label="article")]                      # empty, blank
+    lay = PageLayout(image=page, regions=regs, width=w, height=h, lines_detected=True)
+    out = LayoutProcessor(overlaps="keep").process(lay).regions
+    gaps = [r.bbox.to_tuple() for r in out if r.source == "gap"]
+    assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
+    assert all(r.lines or r.source == "gap" for r in out)                     # the empties still go

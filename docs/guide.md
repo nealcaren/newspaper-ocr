@@ -275,7 +275,8 @@ it, or two boxes overlapping partway) are each read, so passages can come out
 twice. For region recognizers, `region_dedup="auto"` (default) drops a box that
 nearly matches another or whose text is contained in it, then drops each line
 of the smaller of two overlapping boxes (overlap above 20% of the smaller box)
-when at least 60% of the line's word 3-grams are in the larger box's text. Lines
+when at least 60% of the line's word 3-grams are in the larger box's text and so
+are its numbers ("$50,000" isn't a repeat of a read with "$500,000"). Lines
 under three words are kept. On 149 American Stories front pages read with
 DocLayout-YOLO + GLM-OCR, repeated 8-word passages went from 6.7% of the text to
 1.5%. A trimmed region keeps its original read in `text_primary`;
@@ -294,6 +295,29 @@ Ported from the [Dangerous Press](https://dangerouspress.org) production pipelin
 7. **Drop empty text regions** — text-labeled regions the line detector found nothing in
 
 Disable with `layout_processing=False`.
+
+**American Stories YOLO keeps its boxes.** Steps 3 and 6 were tuned on
+DocLayout-YOLO, whose boxes are blocks to be joined. AS YOLO's boxes are already
+the units (articles, headlines, bylines, ads), and the two steps undo them: a
+headline inside the top of an article box is dropped as contained, and
+neighbouring articles are merged. On 40 Chronicling America pages from
+1866–1889, matching boxes one-to-one at IoU ≥ 0.5 against American Stories' own
+published text boxes (articles, headlines, bylines), they kept 33% of AS's boxes
+and 19% of its headlines; the boxes as detected match 80% and 76%. So for AS
+YOLO (`overlaps="keep"`) steps 3 and 6 are skipped, and an empty box that step 7
+will drop counts for finding columns but doesn't cover a gap, so it can't hide
+the text under it. Boxes survive layout processing, but boxes that overlap are
+each read: `region_dedup="auto"` then removes repeated lines, and a region whose
+every line repeats a larger one is removed, headline or not (a line with a
+number the larger read lacks is kept). Because the boxes are kept,
+`region_dedup="auto"` also runs for line recognizers here (Tesseract, the
+default), which it otherwise skips, but only removes a nested region whose whole
+text (numbers included) the larger read already has: their text is built from
+lines, so trimming lines would lose a unique continuation. `region_dedup=False`
+turns it off. The detector sets the policy (`AsYoloDetector.layout_overlaps =
+"keep"`; the others `"merge"`; `UnionDetector` follows its primary), and
+`Pipeline(layout_overlaps="merge" | "keep")` overrides it. Layouts whose
+detector supplies reading order (MinerU) skip both.
 
 Stage 7 runs only when a line detector actually ran, which the detector reports
 as `PageLayout.lines_detected`. A text region with no lines is a layout false

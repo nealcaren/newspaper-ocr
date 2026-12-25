@@ -132,3 +132,187 @@ def test_residual_auto_skips_ordered_layouts(residual_ocr, ordered, expect_run):
     pipe.residual.recover = lambda layout: ran.append(1) or layout
     pipe.analyze(Image.new("RGB", (50, 50), "white"))
     assert bool(ran) == expect_run
+
+
+def test_layout_overlaps_follow_the_detector():
+    from newspaper_ocr.detectors.as_yolo import AsYoloDetector
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.detectors.union import UnionDetector
+    from newspaper_ocr.models import PageLayout
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        layout_overlaps = "keep"
+
+    assert AsYoloDetector.layout_overlaps == "keep" and Detector.layout_overlaps == "merge"
+    kw = dict(recognizer=lambda img: "", residual_ocr=False)
+    assert Pipeline(detector=Blocks(), **kw).layout_processor.overlaps == "merge"
+    assert Pipeline(detector=Units(), **kw).layout_processor.overlaps == "keep"
+    assert Pipeline(detector=Units(), hole_fill_detector=Blocks(), **kw).layout_processor.overlaps == "keep"
+    assert UnionDetector(Units(), Blocks()).layout_overlaps == "keep"
+    assert Pipeline(detector=Units(), layout_overlaps="merge", **kw).layout_processor.overlaps == "merge"
+    with pytest.raises(ValueError):
+        Pipeline(detector=Units(), layout_overlaps="trim", **kw)
+
+
+def test_layout_overlaps_is_last_so_positional_calls_keep_working():
+    import inspect
+    params = list(inspect.signature(Pipeline.__init__).parameters)
+    assert params[-1] == "layout_overlaps"
+    assert params[params.index("layout_processing") + 1] == "text_cleaning"
+
+
+def test_layout_processor_pickled_before_overlaps_keeps_merging():
+    import pickle
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    lp = LayoutProcessor()
+    del lp.__dict__["overlaps"]                     # as pickled before the attribute existed
+    q = pickle.loads(pickle.dumps(lp))
+    assert q.overlaps == "merge"
+    from PIL import Image
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    img = Image.new("RGB", (1000, 1500), "white")
+    regs = [Region(bbox=BBox(100, 100, 500, 300), image=img.crop((100, 100, 500, 300)), label="text", confidence=0.9),
+            Region(bbox=BBox(100, 310, 500, 500), image=img.crop((100, 310, 500, 500)), label="text", confidence=0.9)]
+    out = q.process(PageLayout(image=img, regions=regs, width=1000, height=1500))
+    assert len(out.regions) == 1                    # still merges stacked blocks, as before
+
+
+def test_keep_preserves_a_nested_headline_with_its_own_amount():
+    """End to end: AS-style nested boxes, both read; dedup keeps the nested read's amount."""
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    from newspaper_ocr.recognizers.base import RegionRecognizer
+
+    texts = {(100, 100, 600, 900): "The town council met last night.\nBonds amount to the sum voted.",
+             (100, 500, 600, 560): "Bonds amount to $50,000 the sum voted."}
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            regs = [Region(bbox=BBox(*b), image=image.crop(b), label=lab, confidence=0.9)
+                    for b, lab in zip(texts, ("article", "headline"))]
+            return PageLayout(image=image, regions=regs, width=image.size[0], height=image.size[1])
+
+    class Lookup(RegionRecognizer):
+        def recognize(self, region):
+            region.text = texts[region.bbox.to_tuple()]
+            return region
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    assert sorted(r.text for r in page.regions) == sorted(texts.values())
+
+
+def test_region_dedup_auto_runs_for_line_recognizers_when_boxes_are_kept():
+    """The base install's default, AS YOLO + Tesseract: nested boxes would otherwise be read twice."""
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import PageLayout
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        layout_overlaps = "keep"
+
+    class Lines(LineRecognizer):
+        def recognize(self, line):
+            return line
+
+    kw = dict(recognizer=Lines(), residual_ocr=False)
+    assert Pipeline(detector=Units(), **kw)._dedup_regions()
+    assert not Pipeline(detector=Blocks(), **kw)._dedup_regions()            # unchanged for merge layouts
+    assert not Pipeline(detector=Units(), region_dedup=False, **kw)._dedup_regions()
+    assert Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_regions()
+
+
+def test_keep_line_recognizer_reads_a_nested_headline_once():
+    """End to end with a line recognizer: the nested headline, read inside its article too, comes out once."""
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, Line, PageLayout, Region
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    words = {(100, 100, 600, 140): "THE COUNCIL MEETS", (100, 200, 600, 240): "The council meets tonight.",
+             (100, 250, 600, 290): "Bonds amount to $1.00 each."}
+
+    def lines(*keys):
+        return [Line(bbox=BBox(*k), image=None) for k in keys]
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            art = Region(bbox=BBox(100, 100, 600, 900), image=image.crop((100, 100, 600, 900)), label="article",
+                         confidence=0.9, lines=lines(*words))
+            head = Region(bbox=BBox(100, 100, 600, 150), image=image.crop((100, 100, 600, 150)), label="headline",
+                          confidence=0.9, lines=lines((100, 100, 600, 140)))
+            return PageLayout(image=image, regions=[art, head], width=image.size[0], height=image.size[1],
+                              lines_detected=True)
+
+    class Lookup(LineRecognizer):
+        def recognize(self, line):
+            line.text = words[line.bbox.to_tuple()]
+            line.confidence = 95
+            return line
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False, text_cleaning=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    text = "\n".join(r.text for r in page.regions)
+    assert text.count("THE COUNCIL MEETS") == 1 and "$1.00" in text
+
+
+def test_contained_only_dedup_is_for_kept_layouts():
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import PageLayout
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        layout_overlaps = "keep"
+
+    class Lines(LineRecognizer):
+        def recognize(self, line):
+            return line
+
+    kw = dict(recognizer=Lines(), residual_ocr=False)
+    assert Pipeline(detector=Units(), **kw)._dedup_contained_only()
+    assert not Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_contained_only()   # as before
+
+
+@pytest.mark.parametrize("outer, inner", [("Wholesale prices this week.", "SALE"),
+                                          ("Tickets $100. Coat check $1.00.", "Tickets $1.00")])
+def test_keep_does_not_dedup_a_nested_read_that_only_looks_contained(outer, inner):
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    from newspaper_ocr.recognizers.base import RegionRecognizer
+
+    texts = {(100, 100, 600, 900): outer, (100, 100, 600, 160): inner}
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            regs = [Region(bbox=BBox(*b), image=image.crop(b), label=lab, confidence=0.9)
+                    for b, lab in zip(texts, ("article", "headline"))]
+            return PageLayout(image=image, regions=regs, width=image.size[0], height=image.size[1])
+
+    class Lookup(RegionRecognizer):
+        def recognize(self, region):
+            region.text = texts[region.bbox.to_tuple()]
+            return region
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    assert sorted(r.text for r in page.regions) == sorted([outer, inner])

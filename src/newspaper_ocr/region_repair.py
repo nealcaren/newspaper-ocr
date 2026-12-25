@@ -76,6 +76,56 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
+def _chars(text: str) -> tuple[str, list[int]]:
+    """*text*'s word characters, lowercased (as :func:`_norm`), and where each
+    came from in *text*."""
+    out, pos = [], []
+    for m in re.finditer(r"\w", text or ""):
+        for ch in m.group().lower():
+            out.append(ch)
+            pos.append(m.start())
+    return "".join(out), pos
+
+
+def _number_list(text: str) -> list[str]:
+    """:func:`_numbers` in the order they occur."""
+    return [m.replace(",", "") for m in re.findall(r"(?:\.(?=\d))?\d(?:[\d,]|\.(?=\d))*", text or "")]
+
+
+def _contained(inner: str, outer: str) -> bool:
+    """*inner* occurs in *outer* ignoring case, spacing and punctuation (so
+    "news-paper" and "newspaper" match), starting and ending on word
+    boundaries ("SALE" isn't in "Wholesale"; a comma or point between digits
+    is no boundary, so "$50" isn't in "$50,000" or "$1.50"), with the same
+    numbers in the same order as the passage it matched ("Tickets $1.00"
+    isn't the "Tickets $100" of "Tickets $100. Coat check $1.00.")."""
+    ni, _ = _chars(inner)
+    no, pos = _chars(outer)
+    if not ni:
+        return False
+    word = lambda i: 0 <= i < len(outer) and (outer[i].isalnum() or outer[i] == "_")
+    digit = lambda i: 0 <= i < len(outer) and outer[i].isdigit()
+    nums = _number_list(inner)
+    k = no.find(ni)
+    while k != -1:
+        s0, s1 = pos[k], pos[k + len(ni) - 1]
+        starts = not word(s0 - 1) and not (outer[s0 - 1:s0] in (",", ".") and digit(s0 - 2) and digit(s0))
+        ends = not word(s1 + 1) and not (outer[s1 + 1:s1 + 2] in (",", ".") and digit(s1) and digit(s1 + 2))
+        if starts and ends:
+            lead = 1 if outer[s0 - 1:s0] == "." and digit(s0) else 0
+            if _number_list(outer[s0 - lead:s1 + 1]) == nums:
+                return True
+        k = no.find(ni, k + 1)
+    return False
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers in *text*, which trigrams skip: commas dropped, a decimal point
+    before or between digits kept, trailing punctuation not ("$50,000" ->
+    "50000", "$1.00" -> "1.00" (not "100"), ".50" -> ".50", "1888." -> "1888")."""
+    return set(_number_list(text))
+
+
 #: A run of at least this many words the kept read lacks counts as new text
 #: when folding a near-duplicate read; shorter runs are misreads of the same text.
 FOLD_MIN_WORDS = 4
@@ -123,7 +173,8 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
 
     For each pair of boxes overlapping by more than *min_overlap* of the
     smaller one, a line of the smaller box goes when at least *min_shared* of
-    its word 3-grams occur in the larger box's text.  Typically a column box
+    its word 3-grams occur in the larger box's text and its numbers (which
+    3-grams skip) all occur there too.  Typically a column box
     and a paragraph box inside it were both read, or two boxes overlap
     partway.  Lines under three words are kept, and so is a line whose
     3-grams only partly match: single words would make any line look
@@ -135,6 +186,7 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
     (issue #35).  Mutates and returns *regions*.
     """
     grams = [_trigrams(r.text or "") for r in regions]
+    nums = [_numbers(r.text) for r in regions]
     trimmed = set()
     for i, small in enumerate(regions):
         a = _area(small.bbox)
@@ -149,8 +201,9 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
         lines = small.text.split("\n")
         keep = []
         for line in lines:
-            g = _trigrams(line)
-            if g and any(len(g & grams[j]) >= min_shared * len(g) for j in larger):
+            g, n = _trigrams(line), _numbers(line)
+            # The words match, but a number the larger read lacks is new text.
+            if g and any(len(g & grams[j]) >= min_shared * len(g) and n <= nums[j] for j in larger):
                 continue
             keep.append(line)
         if len(keep) < len(lines):
@@ -160,21 +213,29 @@ def drop_repeated_lines(regions: list[Region], min_overlap: float = 0.2,
     return [r for i, r in enumerate(regions) if r.text or i not in trimmed]
 
 
-def drop_duplicate_regions(layout: PageLayout) -> PageLayout:
+def drop_duplicate_regions(layout: PageLayout, contained_only: bool = False) -> PageLayout:
     """Remove text another region already has.
 
     First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
     goes when its box nearly matches another's (IoU >= 0.6; any passage unique to
     it are folded into the kept read) or when it sits inside another region
-    and its text is a substring of that region's.  MinerU2.5 occasionally emits
+    and that region's text has its text as a run of whole words, numbers
+    included (:func:`_contained`).  MinerU2.5 occasionally emits
     a page's layout as overlapping boxes over the same text — which pages tip
     into it depends on the GPU — and every overlapping box is then read; this
     is what keeps those pages from coming out with paragraphs printed twice.
     Then :func:`drop_repeated_lines` catches what those rules miss: partial
     overlaps, and reads that differ by a character.
+    With *contained_only*, only whole regions go: one inside another whose
+    text (numbers included) it repeats.  Nothing is trimmed or folded, so a
+    line recognizer's regions keep text and lines in step, and a repeated line
+    joined to a unique continuation stays.  The pipeline uses this for line
+    recognizers on layouts that kept their boxes (AS YOLO + Tesseract).
     Returns a new layout; *layout* is untouched.
     """
     regions = [dataclasses.replace(r) for r in layout.regions]
+    if contained_only:
+        return dataclasses.replace(layout, regions=RegionRepair(iou_dup=1.01)._dedup(regions))
     kept = drop_repeated_lines(RegionRepair()._dedup(regions))
     return dataclasses.replace(layout, regions=kept)
 
@@ -264,8 +325,7 @@ class RegionRepair:
                     ci, cj = _cover(bi, bj), _cover(bj, bi)
                     if ci >= self.cover_in or cj >= self.cover_in:
                         inner, outer = (i, j) if ci >= cj else (j, i)
-                        ti, to = _norm(regions[inner].text), _norm(regions[outer].text)
-                        if ti and ti in to:               # strict substring -> lossless
+                        if _contained(regions[inner].text, regions[outer].text):
                             drop[inner] = True
                             self.actions.append(("contained", inner))
                             if inner == i:

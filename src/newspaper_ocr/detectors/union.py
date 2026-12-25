@@ -91,6 +91,7 @@ class UnionDetector(Detector):
     ):
         self.primary = primary
         self.secondary = secondary
+        self.layout_overlaps = getattr(primary, "layout_overlaps", "merge")   # the primary's boxes set the policy
         self.overlap_max = overlap_max
         self.ink_min = ink_min
         self.ink_thresh = ink_thresh

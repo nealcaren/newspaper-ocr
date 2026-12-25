@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
@@ -231,6 +233,18 @@ def test_drop_duplicate_regions_removes_a_contained_reread():
     assert out.ordered and len(layout.regions) == 2  # input untouched
 
 
+@pytest.mark.parametrize("outer, inner", [
+    ("Bonds amount to $500,000. More details below.", "Bonds amount to $50,000."),
+    ("Subscription price $100 a year, in advance.", "Subscription price $1.00 a year"),
+    ("The bill includes $150,000 for the new road.", "$50,000 for the new road."),
+])
+def test_drop_duplicate_regions_keeps_a_contained_read_with_a_different_amount(outer, inner):
+    from newspaper_ocr.region_repair import drop_duplicate_regions
+
+    layout = _layout([_r(0, 0, 400, 600, outer), _r(10, 10, 390, 200, inner)])
+    assert _texts(drop_duplicate_regions(layout)) == [outer, inner]
+
+
 def test_drop_duplicate_regions_keeps_distinct_overlapping_text():
     from newspaper_ocr.region_repair import drop_duplicate_regions
 
@@ -270,6 +284,63 @@ def test_fully_repeated_box_is_removed():
     out = drop_repeated_lines([_r(0, 0, 400, 900, COLUMN),
                                _r(0, 0, 400, 300, COLUMN.split("\n")[0])])
     assert [r.text for r in out] == [COLUMN]
+
+
+def test_numbers_keep_decimal_points_and_drop_commas():
+    from newspaper_ocr.region_repair import _numbers
+
+    assert _numbers("$50,000 and $1.00, 1888.") == {"50000", "1.00", "1888"}
+    assert _numbers("$1.00") != _numbers("$100")
+    assert _numbers("worth .50 a pound") == {".50"} != _numbers("worth 50 a pound")
+
+
+@pytest.mark.parametrize("outer, inner, dup", [
+    ("Wholesale prices this week.", "SALE", False),
+    ("Tickets $100. Coat check $1.00.", "Tickets $1.00", False),
+    ("Cole wins today.", "École", False),
+    ("THE COUNCIL MEETS\nThe council meets tonight.", "The Council Meets", True),
+    ("Price, $1.00 a year.", "price $1.00", True),
+    ("The news-paper is out.", "newspaper", True),
+    ("The news-\npaper is out.", "the newspaper", True),
+    ("The news paper is out.", "newspaper is", True),
+    ("Bonds of $50,000 voted.", "bonds of $50000", True),
+    ("Bonds $50,000 voted.", "Bonds $50", False),
+    ("Sold at $1.50 each.", "$50 each", False),
+    ("Sold at $.50 each.", "$.50 each", True),
+    ("Tickets $100 and $1.00 at the door.", "Tickets $1.00 and $100", False),
+    ("WHOLE_SALE today.", "SALE", False),
+])
+def test_contained_means_whole_words_in_one_run(outer, inner, dup):
+    from newspaper_ocr.region_repair import _contained
+
+    assert _contained(inner, outer) is dup
+
+
+def test_contained_only_drops_a_whole_repeat_and_nothing_else():
+    from newspaper_ocr.region_repair import drop_duplicate_regions
+
+    article = "THE COUNCIL MEETS\nThe council meets tonight at the hall."
+    head = _r(10, 10, 390, 60, "THE COUNCIL MEETS")
+    partial = _r(10, 300, 390, 400, "The council meets tonight at the hall until Monday.")   # repeat + continuation
+    near = _r(0, 0, 400, 590, "THE COUNCIL MEETS\nThe council meets tonight at the hall. $1.00")  # IoU >= 0.6
+    out = drop_duplicate_regions(_layout([_r(0, 0, 400, 600, article), head, partial, near]), contained_only=True)
+    texts = _texts(out)
+    assert "THE COUNCIL MEETS" not in texts                                   # whole repeat: gone
+    assert "The council meets tonight at the hall until Monday." in texts     # continuation kept
+    assert any("$1.00" in t for t in texts) and article in texts            # no near-duplicate fold
+
+
+def test_repeated_line_with_a_new_number_is_kept():
+    """Trigrams skip digits: a nested box's line matching the larger read in words but carrying an amount the
+    larger read lacks is new text, not a repeat."""
+    from newspaper_ocr.region_repair import drop_repeated_lines
+
+    big = _r(0, 0, 400, 900, "The town council met last night.\nBonds amount to the sum voted.")
+    small = _r(0, 500, 400, 600, "Bonds amount to $50,000 the sum voted.")
+    out = drop_repeated_lines([big, small])
+    assert [r.text for r in out] == [big.text, "Bonds amount to $50,000 the sum voted."]
+    same = _r(0, 500, 400, 600, "Bonds amount to the sum voted.")
+    assert [r.text for r in drop_repeated_lines([_r(0, 0, 400, 900, big.text), same])] == [big.text]
 
 
 def test_short_lines_and_separate_boxes_are_kept():
