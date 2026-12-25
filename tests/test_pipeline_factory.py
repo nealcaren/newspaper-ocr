@@ -288,3 +288,31 @@ def test_contained_only_dedup_is_for_kept_layouts():
     kw = dict(recognizer=Lines(), residual_ocr=False)
     assert Pipeline(detector=Units(), **kw)._dedup_contained_only()
     assert not Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_contained_only()   # as before
+
+
+@pytest.mark.parametrize("outer, inner", [("Wholesale prices this week.", "SALE"),
+                                          ("Tickets $100. Coat check $1.00.", "Tickets $1.00")])
+def test_keep_does_not_dedup_a_nested_read_that_only_looks_contained(outer, inner):
+    from PIL import Image
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    from newspaper_ocr.recognizers.base import RegionRecognizer
+
+    texts = {(100, 100, 600, 900): outer, (100, 100, 600, 160): inner}
+
+    class Units(Detector):
+        layout_overlaps = "keep"
+
+        def detect(self, image):
+            regs = [Region(bbox=BBox(*b), image=image.crop(b), label=lab, confidence=0.9)
+                    for b, lab in zip(texts, ("article", "headline"))]
+            return PageLayout(image=image, regions=regs, width=image.size[0], height=image.size[1])
+
+    class Lookup(RegionRecognizer):
+        def recognize(self, region):
+            region.text = texts[region.bbox.to_tuple()]
+            return region
+
+    page = Pipeline(detector=Units(), recognizer=Lookup(), residual_ocr=False).analyze(
+        Image.new("RGB", (1000, 1500), "white"))
+    assert sorted(r.text for r in page.regions) == sorted([outer, inner])

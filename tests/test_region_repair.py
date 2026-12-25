@@ -297,8 +297,13 @@ def test_numbers_keep_decimal_points_and_drop_commas():
 @pytest.mark.parametrize("outer, inner, dup", [
     ("Wholesale prices this week.", "SALE", False),
     ("Tickets $100. Coat check $1.00.", "Tickets $1.00", False),
+    ("Cole wins today.", "École", False),
     ("THE COUNCIL MEETS\nThe council meets tonight.", "The Council Meets", True),
     ("Price, $1.00 a year.", "price $1.00", True),
+    ("The news-paper is out.", "newspaper", True),
+    ("The news-\npaper is out.", "the newspaper", True),
+    ("The news paper is out.", "newspaper is", True),
+    ("Bonds of $50,000 voted.", "bonds of $50000", True),
 ])
 def test_contained_means_whole_words_in_one_run(outer, inner, dup):
     from newspaper_ocr.region_repair import _contained

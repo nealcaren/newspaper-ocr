@@ -76,17 +76,37 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
-def _words(text: str) -> str:
-    """Words and numbers of *text*, space-separated, with a space each side."""
-    return " " + " ".join(re.findall(r"[a-z]+|\.?\d+(?:\.\d+)*", (text or "").lower())) + " "
+def _chars(text: str) -> tuple[str, list[int]]:
+    """*text*'s word characters, lowercased (as :func:`_norm`), and where each
+    came from in *text*."""
+    out, pos = [], []
+    for m in re.finditer(r"\w", text or ""):
+        for ch in m.group().lower():
+            out.append(ch)
+            pos.append(m.start())
+    return "".join(out), pos
 
 
 def _contained(inner: str, outer: str) -> bool:
-    """*inner*'s words and numbers occur in *outer* as one run, whole words
-    only: "SALE" isn't in "Wholesale", and "Tickets $1.00" isn't in "Tickets
-    $100. Coat check $1.00." (the numbers must all occur there too)."""
-    wi = _words(inner)
-    return wi.strip() != "" and wi in _words(outer) and _numbers(inner) <= _numbers(outer)
+    """*inner* occurs in *outer* ignoring case, spacing and punctuation (so
+    "news-paper" and "newspaper" match), starting and ending on word
+    boundaries ("SALE" isn't in "Wholesale"), with its numbers in the passage
+    it matched ("Tickets $1.00" isn't the "Tickets $100" of "Tickets $100.
+    Coat check $1.00.")."""
+    ni, _ = _chars(inner)
+    no, pos = _chars(outer)
+    if not ni:
+        return False
+    nums = _numbers(inner)
+    k = no.find(ni)
+    while k != -1:
+        s0, s1 = pos[k], pos[k + len(ni) - 1]
+        if (s0 == 0 or not outer[s0 - 1].isalnum()) and \
+                (s1 + 1 >= len(outer) or not outer[s1 + 1].isalnum()) and \
+                nums <= _numbers(outer[s0:s1 + 1]):
+            return True
+        k = no.find(ni, k + 1)
+    return False
 
 
 def _numbers(text: str) -> set[str]:
@@ -189,7 +209,8 @@ def drop_duplicate_regions(layout: PageLayout, contained_only: bool = False) -> 
     First :class:`RegionRepair`'s lossless dedup pass (no re-OCR): a region
     goes when its box nearly matches another's (IoU >= 0.6; any passage unique to
     it are folded into the kept read) or when it sits inside another region
-    and its text is a substring of that region's.  MinerU2.5 occasionally emits
+    and that region's text has its text as a run of whole words, numbers
+    included (:func:`_contained`).  MinerU2.5 occasionally emits
     a page's layout as overlapping boxes over the same text — which pages tip
     into it depends on the GPU — and every overlapping box is then read; this
     is what keeps those pages from coming out with paragraphs printed twice.
