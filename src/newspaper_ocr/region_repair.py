@@ -123,7 +123,7 @@ def _numbers(text: str) -> set[str]:
     """Numbers in *text*, which trigrams skip: commas dropped, a decimal point
     before or between digits kept, trailing punctuation not ("$50,000" ->
     "50000", "$1.00" -> "1.00" (not "100"), ".50" -> ".50", "1888." -> "1888")."""
-    return {m.replace(",", "") for m in re.findall(r"(?:\.(?=\d))?\d(?:[\d,]|\.(?=\d))*", text or "")}
+    return set(_number_list(text))
 
 
 #: A run of at least this many words the kept read lacks counts as new text
