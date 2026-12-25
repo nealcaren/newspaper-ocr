@@ -294,6 +294,18 @@ def test_numbers_keep_decimal_points_and_drop_commas():
     assert _numbers("worth .50 a pound") == {".50"} != _numbers("worth 50 a pound")
 
 
+@pytest.mark.parametrize("outer, inner, dup", [
+    ("Wholesale prices this week.", "SALE", False),
+    ("Tickets $100. Coat check $1.00.", "Tickets $1.00", False),
+    ("THE COUNCIL MEETS\nThe council meets tonight.", "The Council Meets", True),
+    ("Price, $1.00 a year.", "price $1.00", True),
+])
+def test_contained_means_whole_words_in_one_run(outer, inner, dup):
+    from newspaper_ocr.region_repair import _contained
+
+    assert _contained(inner, outer) is dup
+
+
 def test_contained_only_drops_a_whole_repeat_and_nothing_else():
     from newspaper_ocr.region_repair import drop_duplicate_regions
 

@@ -76,6 +76,19 @@ def _trigrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
 
 
+def _words(text: str) -> str:
+    """Words and numbers of *text*, space-separated, with a space each side."""
+    return " " + " ".join(re.findall(r"[a-z]+|\.?\d+(?:\.\d+)*", (text or "").lower())) + " "
+
+
+def _contained(inner: str, outer: str) -> bool:
+    """*inner*'s words and numbers occur in *outer* as one run, whole words
+    only: "SALE" isn't in "Wholesale", and "Tickets $1.00" isn't in "Tickets
+    $100. Coat check $1.00." (the numbers must all occur there too)."""
+    wi = _words(inner)
+    return wi.strip() != "" and wi in _words(outer) and _numbers(inner) <= _numbers(outer)
+
+
 def _numbers(text: str) -> set[str]:
     """Numbers in *text*, which trigrams skip: commas dropped, a decimal point
     before or between digits kept, trailing punctuation not ("$50,000" ->
@@ -281,9 +294,7 @@ class RegionRepair:
                     ci, cj = _cover(bi, bj), _cover(bj, bi)
                     if ci >= self.cover_in or cj >= self.cover_in:
                         inner, outer = (i, j) if ci >= cj else (j, i)
-                        ti, to = _norm(regions[inner].text), _norm(regions[outer].text)
-                        # strict substring -> lossless; "50000" inside "500000" isn't the same amount
-                        if ti and ti in to and _numbers(regions[inner].text) <= _numbers(regions[outer].text):
+                        if _contained(regions[inner].text, regions[outer].text):
                             drop[inner] = True
                             self.actions.append(("contained", inner))
                             if inner == i:

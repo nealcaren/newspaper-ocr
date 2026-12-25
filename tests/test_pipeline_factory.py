@@ -267,3 +267,24 @@ def test_keep_line_recognizer_reads_a_nested_headline_once():
         Image.new("RGB", (1000, 1500), "white"))
     text = "\n".join(r.text for r in page.regions)
     assert text.count("THE COUNCIL MEETS") == 1 and "$1.00" in text
+
+
+def test_contained_only_dedup_is_for_kept_layouts():
+    from newspaper_ocr.detectors.base import Detector
+    from newspaper_ocr.models import PageLayout
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    class Blocks(Detector):
+        def detect(self, image):
+            return PageLayout(image=image, width=image.size[0], height=image.size[1])
+
+    class Units(Blocks):
+        layout_overlaps = "keep"
+
+    class Lines(LineRecognizer):
+        def recognize(self, line):
+            return line
+
+    kw = dict(recognizer=Lines(), residual_ocr=False)
+    assert Pipeline(detector=Units(), **kw)._dedup_contained_only()
+    assert not Pipeline(detector=Blocks(), region_dedup=True, **kw)._dedup_contained_only()   # as before

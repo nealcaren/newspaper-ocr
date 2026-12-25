@@ -933,10 +933,12 @@ class Pipeline:
                 or getattr(self.layout_processor, "overlaps", "merge") == "keep")
 
     def _dedup_contained_only(self) -> bool:
-        """A line recognizer's regions only lose whole repeated regions: its
-        text is built from lines (joined into paragraphs), so trimming lines
-        out of it would drop unique continuations and leave ``lines`` stale."""
-        return not isinstance(self.recognizer, RegionRecognizer)
+        """On a kept layout a line recognizer's regions only lose whole
+        repeated regions: its text is built from lines (joined into
+        paragraphs), so trimming lines out of it would drop unique
+        continuations and leave ``lines`` stale.  Merge layouts are unchanged."""
+        return (not isinstance(self.recognizer, RegionRecognizer)
+                and getattr(self.layout_processor, "overlaps", "merge") == "keep")
 
     def analyze(self, image: Image.Image | str | Path) -> PageLayout:
         """Detect, recognize and post-process a page, returning the layout.
