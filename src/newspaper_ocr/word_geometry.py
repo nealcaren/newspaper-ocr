@@ -318,10 +318,12 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
             took = next((b for b in sub if b.box == box), None)
             line = took.line if took else min(sub, key=lambda b: abs((b.y0 + b.y1) / 2 - (box[1] + box[3]) / 2)).line
             p2 = (sub[sec[k]].box, sub[sec[k]].line) if k in sec else None
-            P[t0 + 1 + k] = dict(box=list(box), line=line, src="gap", part2=p2, read=took.text if took else "")
+            P[t0 + 1 + k] = dict(box=list(box), line=line, src="gap", part2=p2, read=took.text if took else "",
+                                 read2=sub[sec[k]].text if k in sec else "")
     _place_leftovers(tokens, P, seq, rbox, cw)
-    # A word that took two boxes: one word on one line (both boxes), or a hyphenated pair
-    # only where the detector saw the hyphen and the word has 4+ letters.
+    # A word that took two boxes: one word on one line (both boxes), or a hyphenated pair where the word has
+    # 4+ letters and the detector saw the hyphen or its reads of the two parts spell the word ('cer' 'tain':
+    # the detector often misses a line-end hyphen).
     for t, p in zip(tokens, P):
         if p["part2"]:
             b2, l2 = p["part2"]
@@ -329,9 +331,64 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
                 b = p["box"]
                 p["box"] = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]
                 p["part2"] = None
-            elif not (p["read"].rstrip().endswith("-") and len(re.sub(r"[^A-Za-z]", "", t)) >= 4):
+            elif len(re.sub(r"[^A-Za-z]", "", t)) < 4 or not (
+                    p["read"].rstrip().endswith("-") or _spells(t, p["read"], p.get("read2", ""))):
                 p["part2"] = None
+    _absorb_fragments(tokens, P, seq, cw)
     return P
+
+
+def _spells(t: str, r1: str, r2: str) -> bool:
+    """The detector's reads of two parts, joined, are (nearly) the word: 'cer' + 'tain' for 'certain'."""
+    a, b, w = norm(r1), norm(r2), norm(t)
+    # ...and the first part alone is not already the word ('ARCHITECTS,' + the next line's 'A')
+    return bool(a and b) and _unlike(w, a + b) <= 0.25 and _unlike(w, a) > 0.15
+
+
+def _absorb_fragments(tokens, P, seq, cw):
+    """Widen a gap word's box that is too short for it over the unclaimed detected boxes next to it on its line.
+
+    The detector often breaks one printed word into fragments ('author' 'ized', or specks around a smudged
+    word); the alignment takes one and leaves the rest unclaimed.  A gap word whose box is under 70% of its
+    expected width (its length at the page's width per character) takes the free boxes beside it, in reading
+    order and on the same line, while it is under 85% and the result stays within 115%.  It extends right only
+    from the right end of its box (left from the left end), only over boxes within two characters of it, and not
+    toward a neighbouring word that has no box of its own (that space is the neighbour's).
+    """
+    placed = [p["box"] for p in P if p["src"] in ("anchor", "gap")] + [p["part2"][0] for p in P if p["part2"]]
+    # a detected box is claimed when its centre is inside a placed box (two merged into one word's box included)
+    used = {tuple(b.box) for b in seq
+            if any(q[0] <= (b.x0 + b.x1) / 2 <= q[2] and q[1] <= (b.y0 + b.y1) / 2 <= q[3] for q in placed)}
+    for k, (t, p) in enumerate(zip(tokens, P)):
+        if p["src"] != "gap" or p["part2"]:
+            continue
+        want = len(norm(t)) * cw
+        box = list(p["box"])
+        if want <= 0 or box[2] - box[0] >= 0.7 * want:
+            continue
+        line = p["line"]
+        # the detected boxes this box starts and ends on (it may be one box, two merged, or a share of one)
+        ends = {1: next((i for i, b in enumerate(seq) if b.line == line and abs(b.x1 - box[2]) <= 1), None),
+                -1: next((i for i, b in enumerate(seq) if b.line == line and abs(b.x0 - box[0]) <= 1), None)}
+        for step, nb_tok in ((1, k + 1), (-1, k - 1)):
+            if ends[step] is None:
+                continue                                      # a middle share of a box: nothing beside it
+            q = P[nb_tok] if 0 <= nb_tok < len(P) else None
+            if q is not None and q["src"] not in ("anchor", "gap") and q["line"] == line:
+                continue                                      # that side's space belongs to an unboxed neighbour
+            i = ends[step] + step
+            while 0 <= i < len(seq) and box[2] - box[0] < 0.85 * want:
+                b = seq[i]
+                if b.line != line or tuple(b.box) in used:
+                    break
+                gap_px = b.x0 - box[2] if step == 1 else box[0] - b.x1
+                new = [min(box[0], b.x0), min(box[1], b.y0), max(box[2], b.x1), max(box[3], b.y1)]
+                if gap_px > 2 * cw or new[2] - new[0] > 1.15 * want:
+                    break
+                box = new
+                used.add(tuple(b.box))
+                i += step
+        p["box"] = box
 
 
 def _place_leftovers(tokens, P, seq, rbox, cw):

@@ -62,9 +62,13 @@ def test_a_word_split_over_two_lines_is_hyphenated_only_where_the_hyphen_was_see
     lines = region_words(" ".join(toks), (0, 0, 120, 60), hyph, 8.0)
     words = [w for ln in lines for w in ln.words]
     assert [(w.text, w.hyphen, w.full) for w in words if w.hyphen] == [("Caro", 1, "Carolina"), ("lina", 2, "Carolina")]
-    # no hyphen seen: one word, one box
+    # no hyphen seen but the two reads spell the word (the detector often misses a line-end hyphen): a pair
     flat = _seq([(0, 40, "see"), (50, 100, "Caro")], [(0, 40, "lina"), (50, 90, "now")])
     words = [w for ln in region_words(" ".join(toks), (0, 0, 120, 60), flat, 8.0) for w in ln.words]
+    assert [(w.text, w.hyphen) for w in words if w.hyphen] == [("Caro", 1), ("lina", 2)]
+    # no hyphen and reads that don't spell it: one word, one box
+    noise = _seq([(0, 40, "see"), (50, 100, "Caro")], [(0, 40, "xq"), (50, 90, "now")])
+    words = [w for ln in region_words(" ".join(toks), (0, 0, 120, 60), noise, 8.0) for w in ln.words]
     assert not any(w.hyphen for w in words)
 
 
@@ -299,3 +303,57 @@ def test_census_and_word_geometry_renumber_region_ids():
     b = Region(bbox=BBox(0, 30, 100, 50), image=None, label="text", text="two", id="r0")
     layout = pipe._word_geometry(_layout([a, b]))
     assert [x.id for x in layout.regions] == ["r0", "r1"]
+
+
+def test_a_short_gap_box_takes_the_free_fragments_beside_it():
+    # 'authorized' (10 chars at 8 px) printed as four detected fragments; alignment takes at most two
+    seq = _seq([(0, 30, "was"), (40, 56, "au"), (58, 74, "th"), (76, 92, "ori"), (94, 120, "zed"), (130, 160, "the")])
+    P = place_region("was authorized the".split(), seq, (0, 0, 170, 20), 8.0)
+    assert P[1]["src"] == "gap" and P[1]["box"][0] == 40 and P[1]["box"][2] == 120
+    assert P[2]["src"] == "anchor" and P[2]["box"][0] == 130
+
+
+def _gap(box, line=0, src="gap"):
+    return dict(box=list(box), line=line, src=src, part2=None, read="", read2="")
+
+
+def test_absorbing_stops_at_a_claimed_box_a_wide_gap_the_width_cap_and_an_unboxed_neighbour():
+    toks = ["go", "Washington", "now"]                       # 10 chars at 8 px: wants 80
+    seq = _seq([(0, 30, "go"), (40, 60, "Wa"), (62, 80, "sh"), (120, 150, "now")])
+    # free fragment beside it: taken
+    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap(seq[3].box, src="anchor")]
+    wg._absorb_fragments(toks, P, seq, 8.0)
+    assert P[1]["box"][2] == 80
+    # the fragment is claimed by another word: not taken
+    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap(seq[2].box)]
+    wg._absorb_fragments(["go", "Washington", "sh"], P, seq, 8.0)
+    assert P[1]["box"][2] == 60
+    # more than two characters away: another word's
+    far = _seq([(0, 30, "go"), (40, 60, "Wa"), (90, 110, "zz"), (120, 150, "now")])
+    P = [_gap(far[0].box, src="anchor"), _gap(far[1].box), _gap(far[3].box, src="anchor")]
+    wg._absorb_fragments(toks, P, far, 8.0)
+    assert P[1]["box"][2] == 60
+    # never wider than 115% of the word
+    wide = _seq([(0, 30, "go"), (40, 60, "Wa"), (61, 200, "shingtonxxxxxxxxxx"), (210, 240, "now")])
+    P = [_gap(wide[0].box, src="anchor"), _gap(wide[1].box), _gap(wide[3].box, src="anchor")]
+    wg._absorb_fragments(toks, P, wide, 8.0)
+    assert P[1]["box"][2] == 60
+    # the next word has no box of its own (laid between neighbours): its space is left to it
+    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap([62, 0, 80, 20], src="interp")]
+    wg._absorb_fragments(toks, P, seq, 8.0)
+    assert P[1]["box"][2] == 60
+
+
+def test_fragments_merged_into_another_words_box_are_not_taken():
+    # 'Wash' merged 'zz' and 'yy' into one box (40-90); the next word must not widen over them
+    toks = ["Wash", "ington"]
+    seq = _seq([(40, 60, "zz"), (62, 90, "yy"), (92, 100, "in")])
+    P = [_gap([40, 0, 90, 20]), _gap(seq[2].box)]
+    wg._absorb_fragments(toks, P, seq, 8.0)
+    assert P[1]["box"][0] == 92
+
+
+def test_a_whole_word_on_one_line_is_not_paired_with_the_next_lines_first_box():
+    assert wg._spells("certain", "cer", "tain")
+    assert not wg._spells("ARCHITECTS,", "ARCHITECTS,", "A")
+    assert not wg._spells("certain", "cer", "xyz")
