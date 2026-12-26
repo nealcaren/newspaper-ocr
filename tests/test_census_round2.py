@@ -37,8 +37,10 @@ class _ByColumn:
 
 
 def _census(reads, det, text=" ".join(WORDS), clean=None):
+    # step 1 (column splits) alone: step 3 would read the skipped right column on its own, which it should
     r = Region(bbox=BBox(0, 0, 520, 200), image=None, label="plain_text", text=text)
-    return wg.census_repair(_layout([r]), det, _ByColumn(reads), Image.new("RGB", (600, 300), "white"), clean=clean)
+    return wg.census_repair(_layout([r]), det, _ByColumn(reads), Image.new("RGB", (600, 300), "white"), clean=clean,
+                            inside=False)
 
 
 def test_preservation_is_judged_after_cleanup():

@@ -969,6 +969,21 @@ region read short of the words detected in it (two columns in one box) is split
 at its gutters and re-read; and detected words outside every region (display
 type in ads) are read as new regions.
 
+Inside a region, a read can also leave text out: a side panel of an ad, a price
+column, the tail of a list. The region's words are placed on the detected words
+inside it, and a block of 8 or more detected words that none of them claimed is
+cropped and read when it looks like text and isn't already read. "Looks like text"
+means at least 6 dictionary words, making up 60% or more of its words with
+letters; numbers don't count, so a price list qualifies. Words inside a region
+nested in or overlapping this one belong to that region, and its text counts as
+already read. The read becomes a new region just after the region if it isn't
+text those regions have, 90% of its words are ones the detector saw in the block
+(each counted once), it covers at least half the block, and it doesn't repeat
+itself. This step needs wordfreq. In 5,139
+Chronicling America pages from as-reocr, LoC's ALTO showed 0.27% of its words in
+blocks like this that GLM-OCR had skipped (ads 46%, articles 36%, tables 7%);
+`census_repair(..., inside=False)` turns the step off.
+
 On 21 DigitalNC pages (1855-1949, 21 titles), against DigitalNC's ABBYY ALTO:
 
 | | |

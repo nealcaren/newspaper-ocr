@@ -90,7 +90,8 @@ def test_census_split_with_invented_words_is_rejected():
     det = _columns(WORDS, OTHER)
     reader = _ByColumn({0: " ".join(WORDS[:18] + ["free", "cash", "is", "on", "tv"]), 520: " ".join(OTHER)})
     r = Region(bbox=BBox(0, 0, 520, 200), image=None, label="plain_text", text=" ".join(WORDS))
-    layout, stats = wg.census_repair(_layout([r]), det, reader, Image.new("RGB", (600, 300), "white"))
+    layout, stats = wg.census_repair(_layout([r]), det, reader, Image.new("RGB", (600, 300), "white"),
+                                     inside=False)          # the split alone (step 3 recovers the right column)
     assert [x.text for x in layout.regions] == [" ".join(WORDS)] and not stats
 
 

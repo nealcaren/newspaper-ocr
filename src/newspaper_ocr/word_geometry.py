@@ -1030,7 +1030,8 @@ def _wordy(tokens: list[str]) -> bool:
 
 def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image: Image.Image,
                   short: float = 0.7, min_detected: int = 40, clean=None,
-                  record: list | None = None) -> tuple[PageLayout, dict]:
+                  record: list | None = None, inside: bool = True,
+                  inside_min_words: int = 8) -> tuple[PageLayout, dict]:
     """Recover text the layout lost, using the detected words as a census.
 
     1. A text region whose read has under *short* of the detected words inside
@@ -1044,6 +1045,18 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
        kept when the detector's own read and the recognizer's agree, are mostly
        dictionary words, and aren't already in a region next to the block
        (display type in ads, strips the layout missed).  Needs wordfreq.
+    3. With *inside*: text a region's read skipped (a side panel of an ad, a
+       price column, the tail of a list).  The region's words are placed on
+       the detected words inside it, and the detected words none of them
+       claimed (or covers by interpolation) are grouped into blocks.  A block
+       of *inside_min_words*+ words that reads as text (60%+ of its lettered
+       words in the dictionary, at least 6) and isn't in the text of the region
+       or a region overlapping it is cropped and read.  Words inside an
+       overlapping region (a nested headline) are that region's.  The read
+       becomes a new region just after the region when it isn't text those
+       regions have either, 90% of its tokens are words the detector saw in the
+       block (each counted once), it covers half the block, and nothing in it
+       repeats.
 
     *clean* (text -> text, "" to drop) is applied to every read before it is
     judged: the caller's markup, refusal and script cleanup.  Each accepted
@@ -1111,9 +1124,102 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
             stats["words added"] += len(t.split())
             out.append(Region(bbox=got_r.bbox, image=got_r.image, label="text", text=t, source="census",
                               id=census_id()))
+    if inside and has_wordfreq():                               # its "reads as text" test needs the dictionary
+        out = _census_inside(out, detected, read, stats, inside_min_words)
     layout.regions = out
     return layout, dict(stats)
 
+
+def _dictionary_share(tokens: list[str]) -> tuple[int, float]:
+    """How many of *tokens* are dictionary words (zipf >= 2.5), and their share of the tokens with 2+ letters
+    (numbers and single letters don't count either way: a price list is words and figures)."""
+    words = [re.sub(r"[^A-Za-z]", "", t).lower() for t in tokens]
+    words = [w for w in words if len(w) >= 2]
+    n = sum(_zipf(w) >= 2.5 for w in words)
+    return n, (n / len(words) if words else 0.0)
+
+
+def _census_inside(regions: list[Region], detected: list[DetWord], read, stats, min_words: int,
+                   support: float = 0.9, cover: float = 0.5) -> list[Region]:
+    """Step 3 of :func:`census_repair`: blocks of detected words inside a region that its read left out."""
+    cw = char_width(detected)
+    texts = [(x, (x.bbox.x0, x.bbox.y0, x.bbox.x1, x.bbox.y1)) for x in regions
+             if (x.text or "").strip() and x.label not in PICTURE_LABELS]
+    out = []
+    for r in regions:
+        out.append(r)
+        text = (r.text or "").strip()
+        if not text or r.label in PICTURE_LABELS or r.source == "census":
+            continue
+        rb = (r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1)
+        # regions overlapping this one (a headline nested in an article, a neighbour's edge): their words
+        # aren't this region's to miss, and their text counts as already read
+        others = [(x, xb) for x, xb in texts if x is not r
+                  and min(rb[2], xb[2]) > max(rb[0], xb[0]) and min(rb[3], xb[3]) > max(rb[1], xb[1])]
+        inside = [b for b in detected if _inside(b, rb) and not any(_inside(b, xb) for _, xb in others)]
+        if len(inside) < min_words:
+            continue
+        seq = [DetWord(b.x0, b.y0, b.x1, b.y1, b.score, b.text, li)
+               for li, ln in enumerate(lines_of(inside)) for b in ln]
+        P = place_region(text.split(), seq, rb, cw)
+        claimed = {i for p in P for i in p.get("det", ())}
+        laid = [p["box"] for p in P if p["src"] in ("interp", "block")]
+        free = [b for i, b in enumerate(seq) if i not in claimed
+                and len(re.sub(r"[^A-Za-z0-9]", "", b.text)) >= 2
+                and not any(q[0] <= (b.x0 + b.x1) / 2 <= q[2] and q[1] <= (b.y0 + b.y1) / 2 <= q[3] for q in laid)]
+        if len(free) < min_words:
+            continue
+        have = {token_key(t) for x in [r] + [x for x, _ in others] for t in (x.text or "").split()} - {""}
+        for g in _blocks(free):
+            ts = [b.text for b in g]
+            if len(g) < min_words:
+                continue
+            n_dict, share = _dictionary_share(ts)
+            if n_dict < 6 or share < 0.6:
+                continue
+            keys = [token_key(t) for t in ts if token_key(t)]
+            if keys and sum(detected_like(k, have) for k in keys) >= 0.5 * len(keys):
+                stats["inside blocks already read"] += 1         # in the text: placement missed it, not the read
+                continue
+            h = statistics.median([b.y1 - b.y0 for b in g])
+            gb = (max(rb[0], min(b.x0 for b in g) - h / 2), max(rb[1], min(b.y0 for b in g) - h / 3),
+                  min(rb[2], max(b.x1 for b in g) + h / 2), min(rb[3], max(b.y1 for b in g) + h / 3))
+            t, got_r = read(gb)
+            stats["inside blocks read"] += 1
+            nt = _tokens(t)
+            if not (t and nt and got_r.status == "ok" and _dictionary_share(t.split())[1] >= 0.5
+                    and len(t) <= 3 * sum(len(x) for x in ts) + 20):
+                stats["inside reads refused"] += 1
+                continue
+            # not text this region (or one overlapping it) already has, compared as loosely as the block was
+            if sum(detected_like(w, have) for w in nt) >= 0.5 * len(nt):
+                stats["inside reads already read"] += 1
+                continue
+            # replacement_ok's test for added text, counting each detected word once: 90% of the read's tokens
+            # are words the detector saw in the block, the read covers half the block, and nothing repeats
+            from collections import Counter
+            pool = Counter(token_key(x) for x in ts if token_key(x))
+            rest, matched = [], 0
+            for w in nt:                                      # exact matches first, so a near one can't take theirs
+                if pool[w] > 0:
+                    pool[w] -= 1
+                    matched += 1
+                else:
+                    rest.append(w)
+            for w in rest:                                    # then one edit away, for 5+ characters
+                k = next((k for k, c in pool.items() if c > 0 and len(w) >= 5 and abs(len(k) - len(w)) <= 1
+                          and _one_edit(w, k)), None)
+                if k is not None:
+                    pool[k] -= 1
+                    matched += 1
+            if matched < support * len(nt) or matched < cover * len(keys) or _repeated_share(nt, 3) > 0.1:
+                stats["inside reads refused"] += 1
+                continue
+            stats["inside blocks added"] += 1
+            stats["words added"] += len(t.split())
+            out.append(Region(bbox=got_r.bbox, image=got_r.image, label=r.label, text=t, source="census",
+                              id=census_id()))
+    return out
 
 _EDGE = " \t.,;:!?\"'()[]{}<>«»“”‘’—–-*_/\\|"
 
