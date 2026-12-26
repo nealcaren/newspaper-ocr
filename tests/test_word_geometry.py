@@ -403,7 +403,8 @@ def test_split_word_cuts_after_the_reads_letters():
     assert wg._split_word("certain,", 30, 40, "cert...")[:2] == ("cert", "ain,")
     assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")
     assert wg._split_word("well-known", 30, 40, "we") == ("we", "ll-known", "well-known")
-    assert wg._split_word("Caro-lina", 30, 40, "") == ("Caro", "lina", "Carolina")
+    assert wg._split_word("Caro-lina", 30, 40, "") == ("Caro", "lina", "Caro-lina")
+    assert wg._split_word("U.S.-based", 30, 40, "U.S.-") == ("U.S.", "based", "U.S.-based")
     assert wg._split_word("caféine", 30, 40, "café-")[:2] == ("café", "ine")
 
 
@@ -434,12 +435,13 @@ def test_words_after_a_line_break_pair_follow_its_second_part():
     assert P[2]["line"] == 1 and 32 <= P[2]["box"][0] < P[2]["box"][2] <= 100
 
 
+def test_the_whole_word_keeps_the_transcribed_hyphen():
+    # period spellings stay as printed: 'to-day', 'co-operate' (and 'cer-tain' if that is the transcription)
+    assert wg._split_word("to-day", 30, 40, "to-") == ("to", "day", "to-day")
+    assert wg._split_word("co-operate", 30, 40, "co-") == ("co", "operate", "co-operate")
+
+
 @needs_wordfreq
-def test_a_break_hyphen_left_in_one_token_is_dropped_from_the_whole_word():
-    assert wg._split_word("cer-tain", 30, 40, "cer-") == ("cer", "tain", "certain")
-    assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")
-
-
 def test_a_widened_box_never_covers_a_word_two_lines_away():
     boxes = [(0, 0, 14, 30, "Was"), (16, 10, 30, 20, "hington"), (32, 10, 60, 20, ""),
              (80, 21, 105, 29, "and"), (32, 26, 60, 46, "now")]
@@ -456,6 +458,5 @@ def test_a_hyphen_on_the_same_line_does_not_block_the_next_words_split():
     assert [(w.text, w.hyphen) for w in words if w.hyphen] == [("spon", 1), ("sored", 2)]
 
 
-@needs_wordfreq
-def test_split_word_keeps_digits_when_judging_a_break_hyphen():
-    assert wg._split_word("COVID-19", 30, 40, "COVID-")[2] == "COVID-19"
+def test_split_word_keeps_digits():
+    assert wg._split_word("COVID-19", 30, 40, "COVID-") == ("COVID", "19", "COVID-19")

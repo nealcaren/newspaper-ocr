@@ -541,30 +541,28 @@ def _place_leftovers(tokens, P, seq, rbox, cw):
 
 
 def _split_word(t: str, w1: float, w2: float, first_read: str = "") -> tuple[str, str, str]:
-    """The two printed parts of a word broken over a line end and the whole word.
+    """The two printed parts of a word broken over a line end, and the whole word: the token as transcribed
+    (period spellings such as 'to-day' and 'co-operate' keep their hyphen).
 
     Cut after as many letters/digits of *t* as the detector read in the first part ('"certain' read 'cer' ->
-    '"cer' 'tain'; 'certain,' read 'cert...' -> 'cert' 'ain,'), keeping the word's own hyphen in the whole
-    ('well-known' read 'well-' -> 'well' 'known', whole 'well-known'; but 'cer-tain' read 'cer-' -> whole
-    'certain', the joined form being a dictionary word); else at a hyphen in the word (the whole
-    without it); else by the boxes' widths.  Both parts keep at least one letter or digit.
+    '"cer' 'tain'; 'certain,' read 'cert...' -> 'cert' 'ain,'), punctuation before a hyphen staying with the
+    first part ('U.S.-based' -> 'U.S.' 'based') and the hyphen at the cut not repeated in the second; else at a
+    hyphen in the word; else by the boxes' widths.  Both parts keep at least one letter or digit.
     """
     al = [i for i, c in enumerate(t) if c.isalnum()]
     n = sum(c.isalnum() for c in first_read)
     if 1 <= n < len(al):
         cut = al[n - 1] + 1
         p1, p2 = t[:cut], t[cut:]
-        whole = t
+        while p2 and not p2[0].isalnum() and p2[0] != "-":
+            p1, p2 = p1 + p2[0], p2[1:]                       # 'U.S.-based': the period stays with 'U.S.'
         if p2.startswith("-") and any(c.isalnum() for c in p2):
             p2 = p2[1:]                                       # the hyphen printed at the break
-            joined = re.sub(r"[^\w]", "", p1 + p2).lower()
-            if has_wordfreq() and _zipf(joined) >= 3.0:       # a break hyphen ('cer-tain'), not 'well-known'
-                whole = p1 + p2
-        return p1, p2, whole
+        return p1, p2, t
     if "-" in t[1:-1]:
         cut = t.index("-", 1)
         if any(c.isalnum() for c in t[:cut]) and any(c.isalnum() for c in t[cut + 1:]):
-            return t[:cut], t[cut + 1:], t[:cut] + t[cut + 1:]
+            return t[:cut], t[cut + 1:], t
     if len(al) < 2:
         return t, "", t
     n = min(len(al) - 1, max(1, round(len(al) * w1 / (w1 + w2))))

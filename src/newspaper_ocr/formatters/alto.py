@@ -175,20 +175,19 @@ def _bare(t: str) -> str:
 
 
 def _pair_cut(tok: str, w) -> tuple[str, str, str]:
-    """A token's two printed parts for a hyphenated pair whose first line word is *w*: cut after as many
-    letters/digits as *w* has ('“well-known”' over 'well' 'known' -> '“well' 'known”'), the hyphen printed at
-    the break dropped; the whole is the pair's own (a break hyphen already dropped: 'cer-tain' -> 'certain')
-    when it is the token's word, else the token."""
+    """A token's two printed parts for a hyphenated pair whose first line word is *w*, and the whole (the token,
+    as transcribed): cut after as many letters/digits as *w* has ('“well-known”' over 'well' 'known' -> '“well'
+    'known”'), punctuation before a hyphen staying with the first part ('U.S.-based' -> 'U.S.' 'based'), the
+    hyphen printed at the break dropped (ALTO writes it as HYP)."""
     al = [i for i, c in enumerate(tok) if c.isalnum()]
     n = sum(c.isalnum() for c in w.text)
     cut = al[min(max(n, 1), len(al) - 1) - 1] + 1 if len(al) > 1 else max(1, len(tok) - 1)
     first, rest = tok[:cut], tok[cut:]
+    while rest and not rest[0].isalnum() and rest[0] != "-":
+        first, rest = first + rest[0], rest[1:]
     if rest.startswith("-") and any(c.isalnum() for c in rest):
         rest = rest[1:]
-    whole = tok
-    if w.full and _bare(w.full) == _bare(first + rest) and _bare(w.full) != _bare(tok):
-        whole = w.full
-    return first, rest, whole
+    return first, rest, tok
 
 
 def region_lines(region, cw: float) -> list[Line]:
@@ -242,6 +241,7 @@ def region_lines(region, cw: float) -> list[Line]:
             w, li = parts[b]
             nxt = free[1] if len(free) > 1 else None
             if (nxt == b + 1 and parts[nxt][1] != li
+                    and any(c.isalnum() for c in w.text) and any(c.isalnum() for c in parts[nxt][0].text)
                     and _bare(w.text + parts[nxt][0].text).replace("-", "") == _bare(toks[t]).replace("-", "")):
                 w2, l2 = parts[nxt]                     # hyphens aside: 'well' 'known' for 'well-known'
                 first, rest, whole = _pair_cut(toks[t], w)

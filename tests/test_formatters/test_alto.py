@@ -228,5 +228,14 @@ def test_pair_cuts_follow_the_letters_not_the_punctuation():
     assert [t for t, _, _ in _pair_region("state-of-the-art", "stateof", "the-art")] == ["state-of", "the-art"]
 
 
-def test_pair_keeps_a_dropped_break_hyphen_in_its_whole():
-    assert _pair_region("cer-tain", "cer", "tain", full="certain") == [("cer", 1, "certain"), ("tain", 2, "certain")]
+def test_pair_whole_is_the_token_as_transcribed():
+    assert _pair_region("to-day", "to", "day", full="today") == [("to", 1, "to-day"), ("day", 2, "to-day")]
+
+
+def test_pair_keeps_an_abbreviations_period_on_the_first_line():
+    assert _pair_region("U.S.-based", "U.S.", "based")[:2] == [("U.S.", 1, "U.S.-based"), ("based", 2, "U.S.-based")]
+
+
+def test_no_pair_from_a_part_without_letters():
+    out = _pair_region("“well-known”", "“", "wellknown”")
+    assert not any(t == "“w" for t, _, _ in out)
