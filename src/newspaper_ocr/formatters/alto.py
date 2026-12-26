@@ -224,11 +224,13 @@ def region_lines(region, cw: float) -> list[Line]:
             b = free[0]
             w, li = parts[b]
             nxt = free[1] if len(free) > 1 else None
-            if (nxt == b + 1 and parts[nxt][1] != li and _bare(w.text + parts[nxt][0].text) == _bare(toks[t])):
-                w2, l2 = parts[nxt]
+            if (nxt == b + 1 and parts[nxt][1] != li
+                    and _bare(w.text + parts[nxt][0].text).replace("-", "") == _bare(toks[t]).replace("-", "")):
+                w2, l2 = parts[nxt]                     # hyphens aside: 'well' 'known' for 'well-known'
                 cut = min(len(toks[t]) - 1, max(1, len(w.text.rstrip("-"))))
+                rest = toks[t][cut + 1:] if toks[t][cut] == "-" and cut + 1 < len(toks[t]) else toks[t][cut:]
                 got[t] = [(replace(w, text=toks[t][:cut], hyphen=1, full=toks[t]), li),
-                          (replace(w2, text=toks[t][cut:], hyphen=2, full=toks[t]), l2)]
+                          (replace(w2, text=rest, hyphen=2, full=toks[t]), l2)]
                 owner[b] = owner[nxt] = t
                 free = free[2:]
                 t += 1

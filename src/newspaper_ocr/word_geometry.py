@@ -336,9 +336,9 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
                                  det=[b0 + 1 + j for j in own.get(k, [])])
     # A word that took two boxes: one word on one line (both boxes), or a hyphenated pair where the word has
     # 4+ letters and the detector saw the hyphen, or its reads of the two parts spell the word ('cer' 'tain':
-    # the detector often misses a line-end hyphen) and the text doesn't put the line break after this word
-    # ('Caro-' 'lina': region_words joins those two tokens instead).
-    for t, p in zip(tokens, P):
+    # the detector often misses a line-end hyphen) and the text doesn't put a line break next to this word
+    # ('Caro-' 'lina': region_words joins those two tokens instead, so neither is split on its own).
+    for k, (t, p) in enumerate(zip(tokens, P)):
         if p is not None and p["part2"]:
             b2, l2 = p["part2"]
             if l2 == p["line"]:
@@ -347,7 +347,8 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
                 p["part2"] = None
             elif len(re.sub(r"[^A-Za-z]", "", t)) < 4 or not (
                     p["read"].rstrip().endswith("-")
-                    or (not t.endswith("-") and _spells(t, p["read"], p.get("read2", "")))):
+                    or (not t.endswith("-") and not (k and tokens[k - 1].endswith("-"))
+                        and _spells(t, p["read"], p.get("read2", "")))):
                 p["part2"] = None
                 p["det"] = p["det"][:1]
     _place_leftovers(tokens, P, seq, rbox, cw)
@@ -373,7 +374,8 @@ def _absorb_fragments(tokens, P, seq, cw):
     its expected width (its length at the page's width per character) takes the free detected boxes beside it,
     in reading order on its printed line, while it is under 85% and the result stays within 115%.  The nearest
     fragment is taken first, on either side and across all such words, so a fragment goes to the word it is
-    closest to.  A fragment is taken only if it is within one character of the box, it is no other word's
+    closest to.  A fragment is taken only if it lies wholly beyond the edge it extends (the box grows on that
+    side only) within one character of it, it is no other word's
     (shares of a box divided between words included), the word is at that end of a shared box, the neighbour
     on that side has a box of its own (an unboxed neighbour's space is left to it), and the wider box covers
     no more of any other word's box than before.  Boxes grow sideways only (the word's own top and bottom).
@@ -391,7 +393,11 @@ def _absorb_fragments(tokens, P, seq, cw):
         for i in p.get("det", ()):
             used.add(i)
             owners[i].append(k)
-    others = [(k, p["box"]) for k, p in enumerate(P)] + [(k, p["part2"][0]) for k, p in enumerate(P) if p["part2"]]
+    near: dict = defaultdict(list)                          # line -> [(word, part-2 box or None: its live box)]
+    for k, p in enumerate(P):
+        near[p["line"]].append((k, None))
+        if p["part2"]:
+            near[p["part2"][1]].append((k, p["part2"][0]))
     heap: list = []
 
     def push(k: int, step: int):
@@ -406,9 +412,21 @@ def _absorb_fragments(tokens, P, seq, cw):
         if not 0 <= i < len(seq) or i in used or seq[i].line != seq[edge].line:
             return
         b, box = seq[i], p["box"]
+        if (step == 1 and b.x0 < box[2] - 1) or (step == -1 and b.x1 > box[0] + 1):
+            return                                            # not wholly beyond this edge
         gap = b.x0 - box[2] if step == 1 else box[0] - b.x1
         if gap <= cw:
             heapq.heappush(heap, (max(gap, 0.0), k, step, i))
+
+    def covers_another(k: int, x0: float, x1: float, y0: float, y1: float) -> bool:
+        line = P[k]["line"]
+        lines = (line - 1, line, line + 1) if isinstance(line, int) else (line,)
+        for ln in lines:
+            for j, b2 in near.get(ln, ()):
+                o = b2 if b2 is not None else P[j]["box"]
+                if (j != k or b2 is not None) and min(x1, o[2]) > max(x0, o[0]) and min(y1, o[3]) > max(y0, o[1]):
+                    return True
+        return False
 
     for k in short:
         push(k, 1)
@@ -419,18 +437,16 @@ def _absorb_fragments(tokens, P, seq, cw):
         box = p["box"]
         if i in used or box[2] - box[0] >= 0.85 * short[k]:
             continue
-        new = [min(box[0], b.x0), box[1], max(box[2], b.x1), box[3]]
+        new = [box[0], box[1], max(box[2], b.x1), box[3]] if step == 1 else [min(box[0], b.x0), box[1], box[2], box[3]]
         if new[2] - new[0] > 1.15 * short[k]:
             continue
         sx0, sx1 = (box[2], new[2]) if step == 1 else (new[0], box[0])     # the strip the box grows by
-        if any(j != k and min(sx1, o[2]) > max(sx0, o[0]) and min(new[3], o[3]) > max(new[1], o[1])
-               for j, o in others):
+        if covers_another(k, sx0, sx1, new[1], new[3]):
             continue
         p["box"] = new
         p["det"] = sorted(p["det"] + [i])
         used.add(i)
         owners[i].append(k)
-        others.append((k, new))
         push(k, step)
 
 
@@ -459,12 +475,14 @@ def _place_leftovers(tokens, P, seq, rbox, cw):
             ws = [max(1, len(tokens[k])) for k in ks]
             if (x1 - x0) < 0.5 * cw * sum(ws):        # no room: each takes the span's whole box
                 for k in ks:
-                    P[k] = dict(box=[x0, y0, max(x1, x0 + 1), y1], line=ids[j], src=src, part2=None, read="")
+                    P[k] = dict(box=[x0, y0, max(x1, x0 + 1), y1], line=ids[j], src=src, part2=None, read="",
+                               read2="", det=[])
                 continue
             scale = (x1 - x0) / (sum(ws) + 0.5 * (len(ks) + 1))
             x = x0 + 0.5 * scale
             for k, w in zip(ks, ws):
-                P[k] = dict(box=[x, y0, x + w * scale, y1], line=ids[j], src=src, part2=None, read="")
+                P[k] = dict(box=[x, y0, x + w * scale, y1], line=ids[j], src=src, part2=None, read="", read2="",
+                           det=[])
                 x += (w + 0.5) * scale
 
     i = 0
@@ -512,20 +530,25 @@ def _split_word(t: str, w1: float, w2: float, first_read: str = "") -> tuple[str
 
     Cut after as many letters/digits of *t* as the detector read in the first part ('"certain' read 'cer' ->
     '"cer' 'tain'; 'certain,' read 'cert...' -> 'cert' 'ain,'), keeping the word's own hyphen in the whole
-    ('well-known' read 'well-' -> 'well' 'known', whole 'well-known'); else at a hyphen in the word (the whole
+    ('well-known' read 'well-' -> 'well' 'known', whole 'well-known'; but 'cer-tain' read 'cer-' -> whole
+    'certain', the joined form being a dictionary word); else at a hyphen in the word (the whole
     without it); else by the boxes' widths.  Both parts keep at least one letter or digit.
     """
-    al = [i for i, c in enumerate(t) if norm(c)]
-    n = len(norm(first_read))
+    al = [i for i, c in enumerate(t) if c.isalnum()]
+    n = sum(c.isalnum() for c in first_read)
     if 1 <= n < len(al):
         cut = al[n - 1] + 1
         p1, p2 = t[:cut], t[cut:]
-        if p2.startswith("-") and norm(p2):
+        whole = t
+        if p2.startswith("-") and any(c.isalnum() for c in p2):
             p2 = p2[1:]                                       # the hyphen printed at the break
-        return p1, p2, t
+            joined = re.sub(r"[^A-Za-z]", "", p1 + p2).lower()
+            if has_wordfreq() and _zipf(joined) >= 3.0:       # a break hyphen ('cer-tain'), not 'well-known'
+                whole = p1 + p2
+        return p1, p2, whole
     if "-" in t[1:-1]:
         cut = t.index("-", 1)
-        if norm(t[:cut]) and norm(t[cut + 1:]):
+        if any(c.isalnum() for c in t[:cut]) and any(c.isalnum() for c in t[cut + 1:]):
             return t[:cut], t[cut + 1:], t[:cut] + t[cut + 1:]
     if len(al) < 2:
         return t, "", t

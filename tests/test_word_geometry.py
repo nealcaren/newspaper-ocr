@@ -373,12 +373,28 @@ def test_a_widened_box_never_covers_another_words_box():
 
 
 def test_a_contested_fragment_goes_to_the_nearer_word():
-    # 'Ca' is 14 px from Washington's box and 1 px from Carolina's
-    seq = _seq([(0, 20, "Wa"), (22, 34, "x"), (48, 58, "Ca"), (59, 90, "rolina")])
-    P = [_gap(seq, 0), _gap(seq, 3)]
-    P[0]["src"] = P[1]["src"] = "gap"
+    # the free 'Ca' is 6 px from Washington's box and 1 px from Carolina's: Carolina takes it
+    seq = _seq([(0, 20, "Wa"), (22, 34, "x"), (40, 47, "Ca"), (48, 80, "rolina")])
+    P = [_gap(seq, 0, 1), _gap(seq, 3)]
     wg._absorb_fragments(["Washington", "Carolina"], P, seq, 8.0)
-    assert P[1]["box"][0] == 48 and P[0]["box"][2] == 34
+    assert P[1]["box"][0] == 40 and P[0]["box"][2] == 34
+
+
+def test_a_fragment_reaching_back_past_the_edge_is_not_taken():
+    # a speck spanning under the whole word and into the next: never grows the box both ways (Codex B1/B2)
+    seq = [DetWord(0, 7, 42, 13, 0.9, "", 0), DetWord(10, 0, 20, 20, 0.9, "Was", 0),
+           DetWord(22, 0, 30, 20, 0.9, "hington", 0), DetWord(32, 0, 55, 20, 0.9, "now", 0)]
+    words = [w for ln in region_words("Washington now", (0, 0, 100, 30), wg.dedup(seq), 8.0) for w in ln.words]
+    wash, now = words[0].bbox, words[-1].bbox
+    assert wash.x1 <= now.x0
+
+
+@needs_wordfreq
+def test_an_explicit_text_hyphen_beats_an_inferred_split_of_the_next_token():
+    seq = _seq([(0, 40, "Caro-")], [(0, 18, "li")], [(0, 18, "na")])
+    lines = region_words("Caro- lina", (0, 0, 100, 90), seq, 8.0)
+    pairs = [(w.text, w.hyphen, w.full) for ln in lines for w in ln.words if w.hyphen]
+    assert ("li", 1, "lina") not in pairs and ("Caro", 1, "Carolina") in pairs
 
 
 def test_split_word_cuts_after_the_reads_letters():
@@ -388,6 +404,7 @@ def test_split_word_cuts_after_the_reads_letters():
     assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")
     assert wg._split_word("well-known", 30, 40, "we") == ("we", "ll-known", "well-known")
     assert wg._split_word("Caro-lina", 30, 40, "") == ("Caro", "lina", "Carolina")
+    assert wg._split_word("caféine", 30, 40, "café-")[:2] == ("café", "ine")
 
 
 def test_a_whole_word_on_one_line_is_not_paired_with_the_next_lines_first_box():
@@ -415,3 +432,9 @@ def test_words_after_a_line_break_pair_follow_its_second_part():
     P = [_gap(seq, 0, src="anchor"), pair, None, _gap(seq, 3, src="anchor")]
     wg._place_leftovers("see certain xyzzy now".split(), P, seq, (0, 0, 140, 60), 8.0)
     assert P[2]["line"] == 1 and 32 <= P[2]["box"][0] < P[2]["box"][2] <= 100
+
+
+@needs_wordfreq
+def test_a_break_hyphen_left_in_one_token_is_dropped_from_the_whole_word():
+    assert wg._split_word("cer-tain", 30, 40, "cer-") == ("cer", "tain", "certain")
+    assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")

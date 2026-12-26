@@ -197,3 +197,18 @@ def test_fill_scales_x_and_y_separately():
     m = re.search(r'<(?:\w+:)?String [^>]*HEIGHT="(\d+)" WIDTH="(\d+)" HPOS="(\d+)" VPOS="(\d+)"', merged)
     h, w, x, y = map(int, m.groups())
     assert (x, y, w, h) == (400, 80, 50, 40)                 # x by 600/2400, y by 800/1600
+
+
+def test_a_compound_broken_over_lines_keeps_its_pair_in_region_lines():
+    # 'well-known' printed 'well' / 'known' over a line end (reads without the hyphen): one HypPart pair
+    from newspaper_ocr.formatters.alto import region_lines
+    line1 = Line(BBox(0, 10, 300, 30), None, "", words=[Word(BBox(0, 10, 60, 30), "a", 1.0, "anchor"),
+                                                         Word(BBox(70, 10, 120, 30), "well", 0.8, "gap", hyphen=1,
+                                                              full="well-known")])
+    line2 = Line(BBox(0, 40, 300, 60), None, "", words=[Word(BBox(0, 40, 50, 60), "known", 0.8, "gap", hyphen=2,
+                                                             full="well-known"),
+                                                        Word(BBox(60, 40, 120, 60), "man", 1.0, "anchor")])
+    r = Region(bbox=BBox(0, 0, 300, 70), image=None, label="plain_text", text="a well-known man", lines=[line1, line2])
+    words = [w for ln in region_lines(r, 8.0) for w in ln.words]
+    assert [(w.text, w.hyphen, w.full) for w in words if w.hyphen] == [("well", 1, "well-known"), ("known", 2, "well-known")]
+    assert all(w.source != "block" for w in words)
