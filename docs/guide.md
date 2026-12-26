@@ -909,6 +909,27 @@ xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(l
 On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
 It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
 
+**Fine-tuned docTR models.** docTR's pretrained `db_resnet50` (detection) and
+`crnn_vgg16_bn` (recognition) are the defaults. Either can be replaced by a
+model in docTR's Hub format: a directory with `config.json` (`arch`, `task`
+and, for recognition, `vocab` and `input_shape`) and `pytorch_model.bin`, as
+docTR's `push_to_hf_hub` writes it, or a Hugging Face repo holding one,
+written `hf:user/repo` (or `hf:user/repo@revision` to pin a version):
+
+```python
+from newspaper_ocr.word_geometry import DoctrWords
+
+words = DoctrWords(det_arch="./models/newsprint-det", reco_arch="hf:someone/newsprint-reco")
+pipe = Pipeline(detector="doclayout_yolo", recognizer="glm-ocr", word_geometry=words)
+```
+
+On the CLI: `--word-geometry doctr --word-det-model ./models/newsprint-det
+--word-reco-model hf:someone/newsprint-reco`. A local directory that doesn't
+exist, a model for the wrong task, or weights whose shapes don't fit the config
+(a vocab of another length) raise an error. A recognizer trained with a
+non-default decoding length (PARSeq, ViTSTR, MASTER, SAR) needs `max_length` in its
+`config.json`.
+
 **How words are placed.** docTR detects every word on the page and reads it
 (roughly). A word of ours that reads the same as a detected word takes its box;
 the words between two such anchors are aligned to the detected words between

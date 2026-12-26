@@ -40,6 +40,7 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -91,11 +92,16 @@ class DoctrWords:
     """docTR word detection + reading over a page, on overlapping tiles.
 
     ``device`` is ``"auto"`` (CUDA when available), ``"cuda"`` or ``"cpu"``.
-    The model loads on first use.
+    ``det_arch`` and ``reco_arch`` are each a docTR architecture name (its
+    pretrained weights), a local directory holding a model in docTR's Hub
+    format (``config.json`` with ``arch``, ``task`` and, for recognition,
+    ``vocab`` and ``input_shape``, beside ``pytorch_model.bin``), a Hugging Face
+    repo in that format (``"hf:user/repo"``, optionally ``@revision``), or a
+    docTR model object.  The model loads on first use.
     """
 
-    def __init__(self, device: str = "auto", det_arch: str = "db_resnet50",
-                 reco_arch: str = "crnn_vgg16_bn", batch_size: int = 16):
+    def __init__(self, device: str = "auto", det_arch="db_resnet50",
+                 reco_arch="crnn_vgg16_bn", batch_size: int = 16):
         self.device, self.det_arch, self.reco_arch = device, det_arch, reco_arch
         self.batch_size = batch_size
         self._model = None
@@ -107,7 +113,8 @@ class DoctrWords:
                 from doctr.models import ocr_predictor
             except ImportError as e:  # pragma: no cover - depends on the extra
                 raise ImportError('word geometry needs docTR: pip install "newspaper-ocr[words]"') from e
-            model = ocr_predictor(self.det_arch, self.reco_arch, pretrained=True,
+            model = ocr_predictor(load_doctr_model(self.det_arch, "detection"),
+                                  load_doctr_model(self.reco_arch, "recognition"), pretrained=True,
                                   assume_straight_pages=True, det_bs=self.batch_size, reco_bs=512)
             if self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available()):
                 model = model.cuda()
@@ -140,6 +147,48 @@ class DoctrWords:
                             words.append(DetWord(ox + a * TILE, oy + b * TILE, ox + c * TILE,
                                                  oy + d * TILE, float(w.confidence), w.value))
         return dedup(words)
+
+
+def load_doctr_model(spec, task: str):
+    """A docTR model for *task* (``"detection"`` or ``"recognition"``) from *spec*
+    (see :class:`DoctrWords`).  An architecture name or a model object is
+    returned as is, for ``ocr_predictor`` to build or use; ``"hf:user/repo"``
+    (optionally ``@revision``) is downloaded from Hugging Face; anything else is
+    a local directory, which must exist."""
+    if not isinstance(spec, (str, Path)):
+        return spec
+    if isinstance(spec, str) and spec.startswith("hf:"):
+        repo, at, rev = spec[3:].partition("@")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or (at and not rev):
+            raise ValueError(f"a Hugging Face docTR model is hf:user/repo or hf:user/repo@revision; got {spec}")
+        from huggingface_hub import snapshot_download
+        path = Path(snapshot_download(repo, revision=rev or None,
+                                      allow_patterns=["config.json", "pytorch_model.bin"]))
+    elif isinstance(spec, str) and not re.search(r"[/\\:~.]", spec) and not (Path(spec) / "config.json").is_file():
+        return spec                                           # an architecture name
+    else:
+        path = Path(spec).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(f"no docTR model at {spec} (a Hugging Face repo is hf:user/repo)")
+    if not (path / "config.json").is_file() or not (path / "pytorch_model.bin").is_file():
+        raise ValueError(f"a docTR model is a directory with config.json and pytorch_model.bin; got {spec}")
+    import json
+    cfg = json.loads((path / "config.json").read_text())
+    if cfg.get("task") != task:
+        raise ValueError(f"{spec} is a docTR {cfg.get('task')} model, not {task}")
+    from doctr import models
+    arch = cfg["arch"]
+    if task == "detection":
+        model = models.detection.__dict__[arch](pretrained=False, pretrained_backbone=False)
+    else:
+        # the decoding length of the attention recognizers (CRNN and VIPTR have none)
+        extra = {"max_length": cfg["max_length"]} if "max_length" in cfg and arch.startswith(
+            ("parseq", "vitstr", "master", "sar")) else {}
+        model = models.recognition.__dict__[arch](pretrained=False, pretrained_backbone=False,
+                                                  input_shape=cfg["input_shape"], vocab=cfg["vocab"], **extra)
+    model.cfg = {**model.cfg, **{k: v for k, v in cfg.items() if k not in ("arch", "task")}}
+    model.from_pretrained(str(path / "pytorch_model.bin"))  # strict: weights of another shape raise
+    return model
 
 
 def dedup(words: list[DetWord], share: float = 0.6) -> list[DetWord]:

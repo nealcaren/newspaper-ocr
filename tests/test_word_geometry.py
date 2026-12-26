@@ -462,3 +462,130 @@ def test_a_hyphen_on_the_same_line_does_not_block_the_next_words_split():
 
 def test_split_word_keeps_digits():
     assert wg._split_word("COVID-19", 30, 40, "COVID-") == ("COVID", "19", "COVID-19")
+
+
+# --- custom docTR models ------------------------------------------------------
+
+def _fake_doctr(monkeypatch):
+    """A stand-in for docTR's model zoo: records how each model was built and loaded."""
+    import json
+    import sys
+    import types
+
+    class Fake:
+        def __init__(self, **kw):
+            self.kw, self.loaded = kw, None
+            self.cfg = dict(mean=[0.7] * 3, std=[0.3] * 3, input_shape=[3, 1024, 1024])    # the arch defaults
+
+        def from_pretrained(self, path):
+            self.loaded = path
+
+    det = types.SimpleNamespace(db_resnet50=lambda **kw: Fake(**kw))
+    reco = types.SimpleNamespace(crnn_vgg16_bn=lambda **kw: Fake(**kw), parseq=lambda **kw: Fake(**kw))
+    built = {}
+
+    def ocr_predictor(d, r, **kw):
+        built.update(det=d, reco=r, kw=kw)
+        return "predictor"
+
+    models = types.ModuleType("doctr.models")
+    models.detection, models.recognition, models.ocr_predictor = det, reco, ocr_predictor
+    doctr = types.ModuleType("doctr")
+    doctr.models = models
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    monkeypatch.setitem(sys.modules, "doctr", doctr)
+    monkeypatch.setitem(sys.modules, "doctr.models", models)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+    def save(d, **cfg):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(json.dumps(cfg))
+        (d / "pytorch_model.bin").write_bytes(b"")
+        return d
+    return built, save
+
+
+def test_doctr_names_and_model_objects_pass_through():
+    obj = object()
+    assert wg.load_doctr_model("db_resnet50", "detection") == "db_resnet50"
+    assert wg.load_doctr_model(obj, "recognition") is obj
+
+
+def test_doctr_model_from_a_local_directory(monkeypatch, tmp_path):
+    _, save = _fake_doctr(monkeypatch)
+    d = save(tmp_path / "det", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
+    m = wg.load_doctr_model(str(d), "detection")
+    assert m.kw == dict(pretrained=False, pretrained_backbone=False)
+    assert m.loaded == str(d / "pytorch_model.bin")
+    assert m.cfg == dict(mean=[0.5] * 3, std=[0.2] * 3, input_shape=[3, 1024, 1024])   # saved over defaults
+    r = save(tmp_path / "reco", arch="crnn_vgg16_bn", task="recognition", vocab="abc½£", input_shape=[3, 32, 128])
+    m = wg.load_doctr_model(r, "recognition")                  # a Path works too
+    assert m.kw["vocab"] == "abc½£" and m.kw["input_shape"] == [3, 32, 128]
+
+
+def test_doctr_model_for_the_wrong_task_or_incomplete_is_refused(monkeypatch, tmp_path):
+    _, save = _fake_doctr(monkeypatch)
+    d = save(tmp_path / "reco", arch="crnn_vgg16_bn", task="recognition", vocab="abc", input_shape=[3, 32, 128])
+    with pytest.raises(ValueError, match="recognition model, not detection"):
+        wg.load_doctr_model(str(d), "detection")
+    (d / "pytorch_model.bin").unlink()
+    with pytest.raises(ValueError, match="config.json and pytorch_model.bin"):
+        wg.load_doctr_model(str(d), "recognition")
+    for missing in ("./nowhere/det", "/no/such/dir", "models/newsprint-det", "C:\\models\\det", "C:/det", "~/no"):
+        with pytest.raises(FileNotFoundError):                # a missing local model never goes to the Hub
+            wg.load_doctr_model(missing, "detection")
+
+
+def test_doctr_model_from_the_hub(monkeypatch, tmp_path):
+    import huggingface_hub
+    _, save = _fake_doctr(monkeypatch)
+    snap = save(tmp_path / "snap", arch="parseq", task="recognition", vocab="xyz", input_shape=[3, 32, 128],
+                max_length=64)
+    asked = []
+
+    def download(repo, revision=None, allow_patterns=None):
+        asked.append((repo, revision, tuple(allow_patterns)))
+        return str(snap)                                      # one snapshot: config and weights together
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    m = wg.load_doctr_model("hf:someone/newsprint-reco@abc123", "recognition")
+    assert m.kw["vocab"] == "xyz" and m.kw["max_length"] == 64 and m.loaded == str(snap / "pytorch_model.bin")
+    assert asked == [("someone/newsprint-reco", "abc123", ("config.json", "pytorch_model.bin"))]
+    wg.load_doctr_model("hf:someone/newsprint-reco", "recognition")
+    assert asked[-1][1] is None
+    for bad in ("hf:someone/newsprint-reco@", "hf:", "hf:newsprint-reco", "hf:a/b/c", "hf:/repo"):
+        with pytest.raises(ValueError, match="hf:user/repo"):
+            wg.load_doctr_model(bad, "recognition")
+
+
+def test_max_length_only_for_attention_recognizers(monkeypatch, tmp_path):
+    _, save = _fake_doctr(monkeypatch)
+    d = save(tmp_path / "crnn", arch="crnn_vgg16_bn", task="recognition", vocab="ab", input_shape=[3, 32, 128],
+             max_length=64)
+    assert "max_length" not in wg.load_doctr_model(str(d), "recognition").kw     # CRNN rejects the keyword
+
+
+def test_an_existing_bare_directory_is_a_model_not_an_architecture(monkeypatch, tmp_path):
+    _, save = _fake_doctr(monkeypatch)
+    save(tmp_path / "newsprintdet", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
+    monkeypatch.chdir(tmp_path)
+    assert wg.load_doctr_model("newsprintdet", "detection").loaded.endswith("pytorch_model.bin")
+
+
+def test_doctr_words_builds_the_predictor_from_custom_models(monkeypatch, tmp_path):
+    built, save = _fake_doctr(monkeypatch)
+    d = save(tmp_path / "det", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
+    assert wg.DoctrWords(device="cpu", det_arch=str(d))._load() == "predictor"
+    assert built["det"].loaded == str(d / "pytorch_model.bin")
+    assert built["reco"] == "crnn_vgg16_bn"                   # the default, by name
+
+
+def test_cli_word_model_options():
+    import click
+    from newspaper_ocr.cli import _word_geometry
+    assert _word_geometry("none", None, None) is None
+    assert _word_geometry("doctr", None, None) == "doctr"
+    w = _word_geometry("doctr", None, "hf:someone/newsprint-reco")
+    assert isinstance(w, wg.DoctrWords) and w.det_arch == "db_resnet50" and w.reco_arch == "hf:someone/newsprint-reco"
+    with pytest.raises(click.UsageError):
+        _word_geometry("none", "some/det", None)
