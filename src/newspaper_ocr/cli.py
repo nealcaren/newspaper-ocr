@@ -5,6 +5,19 @@ from pathlib import Path
 import click
 
 
+def _word_geometry(name, det_model, reco_model):
+    """The Pipeline's word_geometry for the CLI options."""
+    if name == "none":
+        if det_model or reco_model:
+            raise click.UsageError("--word-det-model and --word-reco-model need --word-geometry doctr")
+        return None
+    if not (det_model or reco_model):
+        return name
+    from newspaper_ocr.word_geometry import DoctrWords
+    kw = {k: v for k, v in (("det_arch", det_model), ("reco_arch", reco_model)) if v}
+    return DoctrWords(**kw)
+
+
 @click.command()
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
 @click.option("--backend", "-b", default="tesseract",
@@ -54,6 +67,14 @@ import click
               help="Word boxes for region recognizers: doctr detects every word on the "
                    "page and lays the recognizer's words on them, and recovers text the "
                    "layout lost (needs the [words] extra). Use with -o alto")
+@click.option("--word-det-model", default=None,
+              help="With --word-geometry doctr: docTR detection model, as an architecture "
+                   "name, or a model in docTR's Hub format: a local directory or "
+                   "hf:user/repo[@revision] "
+                   "(default: db_resnet50)")
+@click.option("--word-reco-model", default=None,
+              help="With --word-geometry doctr: docTR recognition model, as for "
+                   "--word-det-model (default: crnn_vgg16_bn)")
 @click.option("--outdir", default=None,
               help="Output directory (default: stdout)")
 @click.option("--rotate", default=0, type=click.Choice(["0", "90", "180", "270"]),
@@ -75,7 +96,7 @@ import click
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -149,7 +170,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         short_read_check=False if no_short_read_check else "auto",
         markup=markup,
         foreign_scripts=foreign_scripts,
-        word_geometry=None if word_geometry == "none" else word_geometry,
+        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model),
     )
 
     if outdir:
