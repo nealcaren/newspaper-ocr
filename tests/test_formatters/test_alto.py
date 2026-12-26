@@ -239,3 +239,8 @@ def test_pair_keeps_an_abbreviations_period_on_the_first_line():
 def test_no_pair_from_a_part_without_letters():
     out = _pair_region("“well-known”", "“", "wellknown”")
     assert not any(t == "“w" for t, _, _ in out)
+
+
+
+def test_pair_leaves_a_second_line_apostrophe_on_the_second_line():
+    assert [t for t, _, _ in _pair_region("O’Connor", "O-", "’Connor")][:2] == ["O", "’Connor"]

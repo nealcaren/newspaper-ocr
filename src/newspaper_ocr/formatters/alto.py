@@ -183,8 +183,8 @@ def _pair_cut(tok: str, w) -> tuple[str, str, str]:
     n = sum(c.isalnum() for c in w.text)
     cut = al[min(max(n, 1), len(al) - 1) - 1] + 1 if len(al) > 1 else max(1, len(tok) - 1)
     first, rest = tok[:cut], tok[cut:]
-    while rest and not rest[0].isalnum() and rest[0] != "-":
-        first, rest = first + rest[0], rest[1:]
+    lead = re.match(r"[^\w-]*(?=-)", rest).group(0) if re.match(r"[^\w-]*-", rest) else ""
+    first, rest = first + lead, rest[len(lead):]           # only punctuation leading to the break hyphen
     if rest.startswith("-") and any(c.isalnum() for c in rest):
         rest = rest[1:]
     return first, rest, tok

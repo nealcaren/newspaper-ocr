@@ -405,6 +405,8 @@ def test_split_word_cuts_after_the_reads_letters():
     assert wg._split_word("well-known", 30, 40, "we") == ("we", "ll-known", "well-known")
     assert wg._split_word("Caro-lina", 30, 40, "") == ("Caro", "lina", "Caro-lina")
     assert wg._split_word("U.S.-based", 30, 40, "U.S.-") == ("U.S.", "based", "U.S.-based")
+    assert wg._split_word("O’Connor", 30, 40, "O-")[:2] == ("O", "’Connor")        # no hyphen after the apostrophe
+    assert wg._split_word("don't", 30, 40, "don")[:2] == ("don", "'t")
     assert wg._split_word("caféine", 30, 40, "café-")[:2] == ("café", "ine")
 
 

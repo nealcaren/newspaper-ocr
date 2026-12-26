@@ -554,8 +554,8 @@ def _split_word(t: str, w1: float, w2: float, first_read: str = "") -> tuple[str
     if 1 <= n < len(al):
         cut = al[n - 1] + 1
         p1, p2 = t[:cut], t[cut:]
-        while p2 and not p2[0].isalnum() and p2[0] != "-":
-            p1, p2 = p1 + p2[0], p2[1:]                       # 'U.S.-based': the period stays with 'U.S.'
+        lead = re.match(r"[^\w-]*(?=-)", p2).group(0) if re.match(r"[^\w-]*-", p2) else ""
+        p1, p2 = p1 + lead, p2[len(lead):]                    # 'U.S.-based': the period stays with 'U.S.'
         if p2.startswith("-") and any(c.isalnum() for c in p2):
             p2 = p2[1:]                                       # the hyphen printed at the break
         return p1, p2, t
