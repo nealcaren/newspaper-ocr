@@ -484,9 +484,13 @@ def _fake_doctr(monkeypatch):
     reco = types.SimpleNamespace(crnn_vgg16_bn=lambda **kw: Fake(**kw), parseq=lambda **kw: Fake(**kw))
     built = {}
 
+    pp = types.SimpleNamespace(bin_thresh=0.3, box_thresh=0.1, unclip_ratio=1.5, _opening_kernel=None)
+
     def ocr_predictor(d, r, **kw):
-        built.update(det=d, reco=r, kw=kw)
-        return "predictor"
+        built.update(det=d, reco=r, kw=kw, pp=pp)
+        built["model"] = types.SimpleNamespace(
+            det_predictor=types.SimpleNamespace(model=types.SimpleNamespace(postprocessor=pp)))
+        return built["model"]
 
     models = types.ModuleType("doctr.models")
     models.detection, models.recognition, models.ocr_predictor = det, reco, ocr_predictor
@@ -575,7 +579,7 @@ def test_an_existing_bare_directory_is_a_model_not_an_architecture(monkeypatch, 
 def test_doctr_words_builds_the_predictor_from_custom_models(monkeypatch, tmp_path):
     built, save = _fake_doctr(monkeypatch)
     d = save(tmp_path / "det", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
-    assert wg.DoctrWords(device="cpu", det_arch=str(d))._load() == "predictor"
+    assert wg.DoctrWords(device="cpu", det_arch=str(d))._load().det_predictor
     assert built["det"].loaded == str(d / "pytorch_model.bin")
     assert built["reco"] == "crnn_vgg16_bn"                   # the default, by name
 
@@ -589,3 +593,17 @@ def test_cli_word_model_options():
     assert isinstance(w, wg.DoctrWords) and w.det_arch == "db_resnet50" and w.reco_arch == "hf:someone/newsprint-reco"
     with pytest.raises(click.UsageError):
         _word_geometry("none", "some/det", None)
+
+
+def test_doctr_det_params_set_the_postprocessor(monkeypatch):
+    import numpy as np
+    built, _ = _fake_doctr(monkeypatch)
+    wg.DoctrWords(device="cpu", det_params=dict(bin_thresh=0.25, box_thresh=0.05, unclip_ratio=1.8, opening=1))._load()
+    assert built["pp"].bin_thresh == 0.3                      # the model's own post-processor is left alone
+    pp = built["model"].det_predictor.model.postprocessor
+    assert (pp.bin_thresh, pp.box_thresh, pp.unclip_ratio) == (0.25, 0.05, 1.8)
+    assert pp._opening_kernel.shape == (1, 1) and pp._opening_kernel.dtype == np.uint8
+    for bad in (dict(thresh=0.2), dict(opening=0), dict(opening=2.5), dict(opening=True), dict(opening=None),
+                dict(bin_thresh=1.5), dict(box_thresh=True), dict(bin_thresh=float("nan")), dict(unclip_ratio=0)):
+        with pytest.raises(ValueError):
+            wg.DoctrWords(det_params=bad)

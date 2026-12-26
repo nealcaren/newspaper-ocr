@@ -98,12 +98,34 @@ class DoctrWords:
     ``vocab`` and ``input_shape``, beside ``pytorch_model.bin``), a Hugging Face
     repo in that format (``"hf:user/repo"``, optionally ``@revision``), or a
     docTR model object.  The model loads on first use.
+
+    ``det_params`` overrides the detector's post-processing (docTR's defaults
+    when left out): ``bin_thresh`` (probability-map threshold), ``box_thresh``
+    (a box's minimum mean score), ``unclip_ratio`` (DBNet's box expansion) and
+    ``opening`` (the size of the square morphological opening applied to the
+    binary map; 1 turns it off).  Small newsprint type can lose its thin
+    shrunk core to docTR's 3x3 opening.
     """
 
+    DET_PARAMS = ("bin_thresh", "box_thresh", "unclip_ratio", "opening")
+
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
-                 reco_arch="crnn_vgg16_bn", batch_size: int = 16):
+                 reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None):
         self.device, self.det_arch, self.reco_arch = device, det_arch, reco_arch
         self.batch_size = batch_size
+        self.det_params = dict(det_params or {})
+        bad = set(self.det_params) - set(self.DET_PARAMS)
+        if bad:
+            raise ValueError(f"unknown det_params {sorted(bad)}; expected some of {list(self.DET_PARAMS)}")
+        for k, v in self.det_params.items():
+            if k == "opening":
+                ok = isinstance(v, int) and not isinstance(v, bool) and v >= 1
+            else:
+                ok = (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                      and (0 <= v <= 1 if k.endswith("thresh") else v > 0))
+            if not ok:
+                raise ValueError(f"det_params {k}={v!r}: opening is an int >= 1, the thresholds are in [0, 1] "
+                                 "and unclip_ratio is > 0")
         self._model = None
 
     def _load(self):
@@ -116,6 +138,18 @@ class DoctrWords:
             model = ocr_predictor(load_doctr_model(self.det_arch, "detection"),
                                   load_doctr_model(self.reco_arch, "recognition"), pretrained=True,
                                   assume_straight_pages=True, det_bs=self.batch_size, reco_bs=512)
+            det = model.det_predictor.model
+            pp = det.postprocessor
+            if self.det_params:                               # a copy: a detector object passed in is left as it was
+                import copy
+                pp = det.postprocessor = copy.copy(pp)
+            for k, v in self.det_params.items():
+                if k == "opening":
+                    pp._opening_kernel = np.ones((v, v), dtype=np.uint8)
+                elif not hasattr(pp, k):
+                    raise ValueError(f"the {type(pp).__name__} post-processor has no {k}")
+                else:
+                    setattr(pp, k, float(v))
             if self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available()):
                 model = model.cuda()
             self._model = model

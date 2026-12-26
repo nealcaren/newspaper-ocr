@@ -930,6 +930,16 @@ exist, a model for the wrong task, or weights whose shapes don't fit the config
 non-default decoding length (PARSeq, ViTSTR, MASTER, SAR) needs `max_length` in its
 `config.json`.
 
+The detector's post-processing can be set too, with `det_params` (docTR's defaults are for DBNet; LinkNet
+and FAST use a `bin_thresh` of 0.1, and FAST an `unclip_ratio` of 1.0):
+- `bin_thresh`, the probability-map threshold (0.3)
+- `box_thresh`, a box's minimum mean score (0.1)
+- `unclip_ratio`, how far a box is expanded around its detected core (1.5)
+- `opening`, the size of the square morphological opening on the binary map (3; 1 turns it off)
+
+For example, `DoctrWords(det_params=dict(bin_thresh=0.25, opening=1))`. Small newsprint type can lose its thin
+core to the default 3×3 opening.
+
 **How words are placed.** docTR detects every word on the page and reads it
 (roughly). A word of ours that reads the same as a detected word takes its box;
 the words between two such anchors are aligned to the detected words between
