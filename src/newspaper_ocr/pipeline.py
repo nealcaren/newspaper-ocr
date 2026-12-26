@@ -166,13 +166,15 @@ class Pipeline:
         # the same words to recover text the layout lost (word_geometry.census_repair).
         if word_geometry in (None, False):
             self.word_detector = None
-        elif word_geometry in (True, "doctr"):
+        elif word_geometry in (True, "doctr", "doctr-regions"):
             from newspaper_ocr.word_geometry import DoctrWords
-            self.word_detector = DoctrWords()  # GPU when available
+            # GPU when available; "doctr-regions" reads each region on its own crop
+            self.word_detector = DoctrWords(scope="regions" if word_geometry == "doctr-regions" else "page")
         elif callable(word_geometry):
             self.word_detector = word_geometry
         else:
-            raise ValueError(f'word_geometry must be None, "doctr" or a callable; got {word_geometry!r}')
+            raise ValueError(f'word_geometry must be None, "doctr", "doctr-regions" or a callable; '
+                             f'got {word_geometry!r}')
         if self.word_detector is not None:
             from newspaper_ocr.word_geometry import has_wordfreq
             if not has_wordfreq():
@@ -1120,7 +1122,12 @@ class Pipeline:
         from newspaper_ocr import word_geometry as wg
         census = self.text_census is True or (
             self.text_census == "auto" and isinstance(self.recognizer, RegionRecognizer))
-        detected = self.word_detector(layout.image)
+        if getattr(self.word_detector, "scope", "page") == "regions":
+            # each region with text on its own crop; the page outside them only for the census
+            boxes = [r.bbox.to_tuple() for r in layout.regions if (r.text or "").strip()]
+            detected = self.word_detector(layout.image, regions=boxes, outside=census)
+        else:
+            detected = self.word_detector(layout.image)
         # ids (by value: the page dedup returns copies) of the regions analyze() produced
         before = {r.id for r in layout.regions if r.id}
         if census:

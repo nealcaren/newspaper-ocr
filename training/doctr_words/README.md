@@ -50,7 +50,7 @@ python train_det.py  --train $DATA/train/det --val $DATA/val/det --out runs/det1
 
 - **`train_reco.py`:**
   - Starts from pretrained `crnn_vgg16_bn`.
-  - Extends the vocab with the newsprint characters GLM writes and docTR lacks (`½ ¼ ¾ ⅓ ⅔ ⅛ § ¶ — – ſ æ œ Æ Œ`;
+  - Extends the vocab with the newsprint characters GLM writes and docTR lacks (`½ ¼ ¾ ⅓ ⅔ ⅛ § ¶ — – ſ æ œ Æ Œ`, plus `ä ö Ä Ö ß` for the German papers and the curly quotes `“ ” „ ‘ ’`;
     `--extra-chars`). The output rows of characters already in the vocab keep their pretrained weights, including
     the CTC blank.
   - Drops a word with a character outside the vocab and reports the most common such characters.

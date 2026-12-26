@@ -9,13 +9,14 @@ def _word_geometry(name, det_model, reco_model):
     """The Pipeline's word_geometry for the CLI options."""
     if name == "none":
         if det_model or reco_model:
-            raise click.UsageError("--word-det-model and --word-reco-model need --word-geometry doctr")
+            raise click.UsageError("--word-det-model and --word-reco-model need --word-geometry doctr "
+                                   "or doctr-regions")
         return None
     if not (det_model or reco_model):
         return name
     from newspaper_ocr.word_geometry import DoctrWords
     kw = {k: v for k, v in (("det_arch", det_model), ("reco_arch", reco_model)) if v}
-    return DoctrWords(**kw)
+    return DoctrWords(scope="regions" if name == "doctr-regions" else "page", **kw)
 
 
 @click.command()
@@ -63,10 +64,11 @@ def _word_geometry(name, det_model, reco_model):
                    "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
                    "Arabic or Indic script; none: no script filtering (Greek is "
                    "never treated as foreign)")
-@click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr"]),
+@click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr", "doctr-regions"]),
               help="Word boxes for region recognizers: doctr detects every word on the "
                    "page and lays the recognizer's words on them, and recovers text the "
-                   "layout lost (needs the [words] extra). Use with -o alto")
+                   "layout lost (needs the [words] extra); doctr-regions reads each layout "
+                   "region on its own crop. Use with -o alto")
 @click.option("--word-det-model", default=None,
               help="With --word-geometry doctr: docTR detection model, as an architecture "
                    "name, or a model in docTR's Hub format: a local directory or "

@@ -32,7 +32,7 @@ from PIL import Image
 
 from common import check_doctr, newsprint, save_hub, seed_all
 
-EXTRA = "½¼¾⅓⅔⅛§¶—–ſæœÆŒ£"
+EXTRA = "½¼¾⅓⅔⅛§¶—–ſæœÆŒ£äöÄÖß“”„‘’"   # newsprint, German papers, curly quotes (ü Ü already in)
 
 
 class Crops:
