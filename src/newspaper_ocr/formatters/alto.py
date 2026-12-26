@@ -174,6 +174,22 @@ def _bare(t: str) -> str:
     return re.sub(r"^[^\w]+|[^\w]+$", "", t).lower()
 
 
+def _pair_cut(tok: str, w) -> tuple[str, str, str]:
+    """A token's two printed parts for a hyphenated pair whose first line word is *w*, and the whole (the token,
+    as transcribed): cut after as many letters/digits as *w* has ('“well-known”' over 'well' 'known' -> '“well'
+    'known”'), punctuation before a hyphen staying with the first part ('U.S.-based' -> 'U.S.' 'based'), the
+    hyphen printed at the break dropped (ALTO writes it as HYP)."""
+    al = [i for i, c in enumerate(tok) if c.isalnum()]
+    n = sum(c.isalnum() for c in w.text)
+    cut = al[min(max(n, 1), len(al) - 1) - 1] + 1 if len(al) > 1 else max(1, len(tok) - 1)
+    first, rest = tok[:cut], tok[cut:]
+    lead = re.match(r"[^\w-]*(?=-)", rest).group(0) if re.match(r"[^\w-]*-", rest) else ""
+    first, rest = first + lead, rest[len(lead):]           # only punctuation leading to the break hyphen
+    if rest.startswith("-") and any(c.isalnum() for c in rest):
+        rest = rest[1:]
+    return first, rest, tok
+
+
 def region_lines(region, cw: float) -> list[Line]:
     """The region's final text as printed lines of words.
 
@@ -224,11 +240,13 @@ def region_lines(region, cw: float) -> list[Line]:
             b = free[0]
             w, li = parts[b]
             nxt = free[1] if len(free) > 1 else None
-            if (nxt == b + 1 and parts[nxt][1] != li and _bare(w.text + parts[nxt][0].text) == _bare(toks[t])):
-                w2, l2 = parts[nxt]
-                cut = min(len(toks[t]) - 1, max(1, len(w.text.rstrip("-"))))
-                got[t] = [(replace(w, text=toks[t][:cut], hyphen=1, full=toks[t]), li),
-                          (replace(w2, text=toks[t][cut:], hyphen=2, full=toks[t]), l2)]
+            if (nxt == b + 1 and parts[nxt][1] != li
+                    and any(c.isalnum() for c in w.text) and any(c.isalnum() for c in parts[nxt][0].text)
+                    and _bare(w.text + parts[nxt][0].text).replace("-", "") == _bare(toks[t]).replace("-", "")):
+                w2, l2 = parts[nxt]                     # hyphens aside: 'well' 'known' for 'well-known'
+                first, rest, whole = _pair_cut(toks[t], w)
+                got[t] = [(replace(w, text=first, hyphen=1, full=whole), li),
+                          (replace(w2, text=rest, hyphen=2, full=whole), l2)]
                 owner[b] = owner[nxt] = t
                 free = free[2:]
                 t += 1

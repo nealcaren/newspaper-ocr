@@ -197,3 +197,50 @@ def test_fill_scales_x_and_y_separately():
     m = re.search(r'<(?:\w+:)?String [^>]*HEIGHT="(\d+)" WIDTH="(\d+)" HPOS="(\d+)" VPOS="(\d+)"', merged)
     h, w, x, y = map(int, m.groups())
     assert (x, y, w, h) == (400, 80, 50, 40)                 # x by 600/2400, y by 800/1600
+
+
+def test_a_compound_broken_over_lines_keeps_its_pair_in_region_lines():
+    # 'well-known' printed 'well' / 'known' over a line end (reads without the hyphen): one HypPart pair
+    from newspaper_ocr.formatters.alto import region_lines
+    line1 = Line(BBox(0, 10, 300, 30), None, "", words=[Word(BBox(0, 10, 60, 30), "a", 1.0, "anchor"),
+                                                         Word(BBox(70, 10, 120, 30), "well", 0.8, "gap", hyphen=1,
+                                                              full="well-known")])
+    line2 = Line(BBox(0, 40, 300, 60), None, "", words=[Word(BBox(0, 40, 50, 60), "known", 0.8, "gap", hyphen=2,
+                                                             full="well-known"),
+                                                        Word(BBox(60, 40, 120, 60), "man", 1.0, "anchor")])
+    r = Region(bbox=BBox(0, 0, 300, 70), image=None, label="plain_text", text="a well-known man", lines=[line1, line2])
+    words = [w for ln in region_lines(r, 8.0) for w in ln.words]
+    assert [(w.text, w.hyphen, w.full) for w in words if w.hyphen] == [("well", 1, "well-known"), ("known", 2, "well-known")]
+    assert all(w.source != "block" for w in words)
+
+
+def _pair_region(text, a, b, full=""):
+    from newspaper_ocr.formatters.alto import region_lines
+    l1 = Line(BBox(0, 10, 300, 30), None, "", words=[Word(BBox(70, 10, 120, 30), a, 0.8, "gap", hyphen=1, full=full)])
+    l2 = Line(BBox(0, 40, 300, 60), None, "", words=[Word(BBox(0, 40, 50, 60), b, 0.8, "gap", hyphen=2, full=full)])
+    r = Region(bbox=BBox(0, 0, 300, 70), image=None, label="plain_text", text=text, lines=[l1, l2])
+    return [(w.text, w.hyphen, w.full) for ln in region_lines(r, 8.0) for w in ln.words]
+
+
+def test_pair_cuts_follow_the_letters_not_the_punctuation():
+    assert _pair_region("“well-known”", "well", "known") == [("“well", 1, "“well-known”"), ("known”", 2, "“well-known”")]
+    assert _pair_region("well-known", "“well", "known”")[:2] == [("well", 1, "well-known"), ("known", 2, "well-known")]
+    assert [t for t, _, _ in _pair_region("state-of-the-art", "stateof", "the-art")] == ["state-of", "the-art"]
+
+
+def test_pair_whole_is_the_token_as_transcribed():
+    assert _pair_region("to-day", "to", "day", full="today") == [("to", 1, "to-day"), ("day", 2, "to-day")]
+
+
+def test_pair_keeps_an_abbreviations_period_on_the_first_line():
+    assert _pair_region("U.S.-based", "U.S.", "based")[:2] == [("U.S.", 1, "U.S.-based"), ("based", 2, "U.S.-based")]
+
+
+def test_no_pair_from_a_part_without_letters():
+    out = _pair_region("“well-known”", "“", "wellknown”")
+    assert not any(t == "“w" for t, _, _ in out)
+
+
+
+def test_pair_leaves_a_second_line_apostrophe_on_the_second_line():
+    assert [t for t, _, _ in _pair_region("O’Connor", "O-", "’Connor")][:2] == ["O", "’Connor"]

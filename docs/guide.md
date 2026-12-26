@@ -914,11 +914,13 @@ It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
 the words between two such anchors are aligned to the detected words between
 them by width and by how much each detected read looks like the word, so a
 slip can't run past the next anchor. Words left over go on their printed line
-next to their placed neighbours. Each `Word` records how it was placed
+next to their placed neighbours. A word whose box is too short for it (the
+detector broke it into fragments) takes the unclaimed fragments beside it on
+its line. Each `Word` records how it was placed
 (`source`), and its ALTO `WC` follows: 1.0 anchor, 0.8 aligned, 0.5 on its line,
 0.2 laid out in its region. A word broken across a line end is written as
 `HypPart1` + `HYP` + `HypPart2` with the whole word in `SUBS_CONTENT`, where the
-detector saw the printed hyphen.
+detector saw the printed hyphen or its reads of the two parts spell the word.
 
 **Text the layout lost** (`text_census`, on with `word_geometry` for region
 recognizers). The detected words are also a census of the page's text: a
