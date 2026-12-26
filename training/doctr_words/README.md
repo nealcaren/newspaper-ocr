@@ -67,7 +67,9 @@ python train_det.py  --train $DATA/train/det --val $DATA/val/det --out runs/det1
 For a baseline on the same validation tiles, score the starting weights without training:
 `python train_det.py --eval-only --arch fast_base --val $DATA/val/det`. Use `--init runs/x/best` to score or
 continue from an earlier run. `--bin-thresh`, `--box-thresh` and `--unclip-ratio` set the validation
-post-processing, so it can match the E15 arm. These settings are recorded in `training.json`, not in the saved
+post-processing, so it can match the E15 arm. Evaluation also reports the box convention: `left_px`,
+`top_px`, `right_px` and `bottom_px` give the median distance, in tile pixels, of each predicted edge outside its
+matched label's (negative means inside). These settings are recorded in `training.json`, not in the saved
 model: pass them to `DoctrWords(det_params=...)`.
 
 Both scripts use newsprint augmentation (`common.newsprint`): contrast and gamma (faded or heavy inking),

@@ -152,6 +152,24 @@ def drop_in_ignore(pred: np.ndarray, ign: np.ndarray, words: np.ndarray, iou_thr
     return pred[~inside]
 
 
+def edge_offsets(pred: np.ndarray, words: np.ndarray, size: int, iou_thresh: float = 0.5) -> list:
+    """For each label matched by a prediction (best IoU >= *iou_thresh*): how far out each predicted edge is
+    from the label's, in pixels (left, top, right, bottom; positive = the prediction is bigger there)."""
+    if not len(pred) or not len(words):
+        return []
+    ix = np.clip(np.minimum(words[:, None, 2], pred[None, :, 2]) - np.maximum(words[:, None, 0], pred[None, :, 0]), 0, None)
+    iy = np.clip(np.minimum(words[:, None, 3], pred[None, :, 3]) - np.maximum(words[:, None, 1], pred[None, :, 1]), 0, None)
+    area = lambda b: (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+    inter = ix * iy
+    iou = inter / np.maximum(1e-9, area(words)[:, None] + area(pred)[None, :] - inter)
+    out = []
+    for i, j in enumerate(iou.argmax(1)):
+        if iou[i, j] >= iou_thresh:
+            w, p = words[i] * size, pred[j] * size
+            out.append([w[0] - p[0], w[1] - p[1], p[2] - w[2], p[3] - w[3]])
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--train", type=Path, default=None)
@@ -224,9 +242,12 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=max(20, a.epochs * len(tl)), pct_start=0.1)
     def evaluate():
-        """Loss, and recall/precision at IoU 0.5 against the labels (ignore regions not scored)."""
+        """Loss, recall/precision at IoU 0.5 against the labels (ignore regions not scored), and the box
+        convention: the median offset of each predicted edge from its matched label's, in tile pixels
+        (positive = the prediction is wider or taller on that side)."""
         model.eval()
         metric, vloss, vn = LocalizationConfusion(iou_thresh=0.5), 0.0, 0
+        offs = []
         with torch.no_grad():
             for x, tgt in vl:
                 out = model(x.to(dev), tgt, return_preds=True)
@@ -234,9 +255,14 @@ def main():
                 for t, p in zip(tgt, out["preds"]):
                     pred = np.asarray(p["words"])[:, :4] if len(p["words"]) else np.zeros((0, 4), np.float32)
                     metric.update(t["words"], drop_in_ignore(pred, t["ignore"], t["words"]))
+                    offs += edge_offsets(pred, t["words"], a.size)
         rec, prec, miou = metric.summary()
         f1 = 2 * rec * prec / (rec + prec) if rec and prec else 0.0
-        return dict(val_loss=vloss / max(1, vn), recall=rec, precision=prec, mean_iou=miou, f1=f1)
+        conv = {}
+        if offs:
+            o = np.asarray(offs)
+            conv = dict(zip(("left_px", "top_px", "right_px", "bottom_px"), np.round(np.median(o, 0), 1).tolist()))
+        return dict(val_loss=vloss / max(1, vn), recall=rec, precision=prec, mean_iou=miou, f1=f1, **conv)
 
     post = dict(bin_thresh=pp.bin_thresh, box_thresh=pp.box_thresh, unclip_ratio=getattr(pp, "unclip_ratio", None))
     if a.eval_only:
