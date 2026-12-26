@@ -154,9 +154,9 @@ def drop_in_ignore(pred: np.ndarray, ign: np.ndarray, words: np.ndarray, iou_thr
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--train", type=Path, required=True)
+    ap.add_argument("--train", type=Path, default=None)
     ap.add_argument("--val", type=Path, required=True)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path, default=None, help="where best/ and last/ go (not needed with --eval-only)")
     ap.add_argument("--arch", default="db_resnet50")
     ap.add_argument("--size", type=int, default=1024)
     ap.add_argument("--epochs", type=int, default=20)
@@ -170,7 +170,18 @@ def main():
                     help="train only the FPN and heads for the first N epochs")
     ap.add_argument("--limit", type=int, default=0, help="use only N tiles of each split (smoke tests)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--eval-only", action="store_true",
+                    help="score the starting weights on --val and stop (a baseline on the same tiles; no training, "
+                         "nothing saved)")
+    ap.add_argument("--init", type=Path, default=None,
+                    help="start from a model in docTR's Hub format (e.g. an earlier run's best/) instead of --arch's "
+                         "pretrained weights")
+    ap.add_argument("--bin-thresh", type=float, default=None, help="validation post-processing (docTR's default if unset)")
+    ap.add_argument("--box-thresh", type=float, default=None)
+    ap.add_argument("--unclip-ratio", type=float, default=None)
     a = ap.parse_args()
+    if not a.eval_only and (a.out is None or a.train is None):
+        ap.error("--train and --out are required unless --eval-only")
 
     check_doctr()
     import torch
@@ -180,13 +191,29 @@ def main():
 
     seed_all(a.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    model = with_ignore(models.detection.__dict__[a.arch](pretrained=True)).to(dev)
+    if a.init:
+        cfg = json.loads((a.init / "config.json").read_text())
+        a.arch = cfg["arch"]
+        base = models.detection.__dict__[a.arch](pretrained=False, pretrained_backbone=False)
+        base.cfg = {**base.cfg, **{k: v for k, v in cfg.items() if k not in ("arch", "task")}}
+        base.from_pretrained(str(a.init / "pytorch_model.bin"))   # unfused, so it can keep training
+    else:
+        base = models.detection.__dict__[a.arch](pretrained=True)
+    pp = base.postprocessor
+    for k in ("bin_thresh", "box_thresh", "unclip_ratio"):
+        v = getattr(a, k)
+        if v is None:
+            continue
+        if not hasattr(pp, k) or not math.isfinite(v) or (0 <= v <= 1 if k.endswith("thresh") else v > 0) is False:
+            ap.error(f"--{k.replace('_', '-')} {v}: not a valid setting for {type(pp).__name__}")
+        setattr(pp, k, v)
+    model = with_ignore(base).to(dev)
     mean, std = model.cfg["mean"], model.cfg["std"]
 
     collate = Collate(mean, std)
 
-    tr = Tiles(a.train, a.size, True, a.scale_jitter)
     va = Tiles(a.val, a.size, False, 0.0)
+    tr = va if a.eval_only else Tiles(a.train, a.size, True, a.scale_jitter)   # --eval-only reads no training data
     if not len(tr) or not len(va):
         raise SystemExit("no training or validation tiles")
     if a.limit:
@@ -196,6 +223,27 @@ def main():
 
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=max(20, a.epochs * len(tl)), pct_start=0.1)
+    def evaluate():
+        """Loss, and recall/precision at IoU 0.5 against the labels (ignore regions not scored)."""
+        model.eval()
+        metric, vloss, vn = LocalizationConfusion(iou_thresh=0.5), 0.0, 0
+        with torch.no_grad():
+            for x, tgt in vl:
+                out = model(x.to(dev), tgt, return_preds=True)
+                vloss, vn = vloss + out["loss"].item(), vn + 1
+                for t, p in zip(tgt, out["preds"]):
+                    pred = np.asarray(p["words"])[:, :4] if len(p["words"]) else np.zeros((0, 4), np.float32)
+                    metric.update(t["words"], drop_in_ignore(pred, t["ignore"], t["words"]))
+        rec, prec, miou = metric.summary()
+        f1 = 2 * rec * prec / (rec + prec) if rec and prec else 0.0
+        return dict(val_loss=vloss / max(1, vn), recall=rec, precision=prec, mean_iou=miou, f1=f1)
+
+    post = dict(bin_thresh=pp.bin_thresh, box_thresh=pp.box_thresh, unclip_ratio=getattr(pp, "unclip_ratio", None))
+    if a.eval_only:
+        print(json.dumps(dict(epoch=0, arch=a.arch, init=str(a.init or "pretrained"), **post, **evaluate())),
+              flush=True)
+        return
+
     best, log = -1.0, []
     for ep in range(a.epochs):
         frozen = ep < a.freeze_backbone_epochs
@@ -215,28 +263,14 @@ def main():
             opt.step()
             sched.step()
             tot, n = tot + loss.item(), n + 1
-        # validation: loss, and recall/precision at IoU 0.5 against the labels (ignore regions not scored)
-        model.eval()
-        metric, vloss, vn = LocalizationConfusion(iou_thresh=0.5), 0.0, 0
-        with torch.no_grad():
-            for x, tgt in vl:
-                out = model(x.to(dev), tgt, return_preds=True)
-                vloss, vn = vloss + out["loss"].item(), vn + 1
-                for t, p in zip(tgt, out["preds"]):
-                    pred = np.asarray(p["words"])[:, :4] if len(p["words"]) else np.zeros((0, 4), np.float32)
-                    metric.update(t["words"], drop_in_ignore(pred, t["ignore"], t["words"]))
-        rec, prec, miou = metric.summary()
-        f1 = 2 * rec * prec / (rec + prec) if rec and prec else 0.0
-        row = dict(epoch=ep + 1, train_loss=tot / max(1, n), val_loss=vloss / max(1, vn), recall=rec,
-                   precision=prec, mean_iou=miou, f1=f1, seconds=round(time.time() - t0, 1))
+        row = dict(epoch=ep + 1, train_loss=tot / max(1, n), **evaluate(), seconds=round(time.time() - t0, 1))
         log.append(row)
         print(json.dumps(row), flush=True)
-        meta = dict(args=vars(a), log=log)
+        meta = dict(args=vars(a), post=post, log=log)
         save_hub(model, a.arch, "detection", a.out / "last", **meta)
-        if f1 > best:
-            best = f1
+        if row["f1"] > best:
+            best = row["f1"]
             save_hub(model, a.arch, "detection", a.out / "best", **meta)
-
 
 if __name__ == "__main__":
     main()

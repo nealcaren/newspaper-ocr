@@ -64,6 +64,12 @@ python train_det.py  --train $DATA/train/det --val $DATA/val/det --out runs/det1
   - Picks the best epoch by F1 at IoU 0.5 against the labels. Predictions centred in an ignore region aren't
     scored.
 
+For a baseline on the same validation tiles, score the starting weights without training:
+`python train_det.py --eval-only --arch fast_base --val $DATA/val/det`. Use `--init runs/x/best` to score or
+continue from an earlier run. `--bin-thresh`, `--box-thresh` and `--unclip-ratio` set the validation
+post-processing, so it can match the E15 arm. These settings are recorded in `training.json`, not in the saved
+model: pass them to `DoctrWords(det_params=...)`.
+
 Both scripts use newsprint augmentation (`common.newsprint`): contrast and gamma (faded or heavy inking),
 bleed-through, paper cast, grain, blur and JPEG artefacts. There is no geometric augmentation beyond the scale
 jitter: pages are deskewed and boxes are axis-aligned.
