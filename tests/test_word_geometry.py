@@ -855,3 +855,91 @@ def test_reusing_a_detector_object_with_det_params(monkeypatch):
 def test_region_crops_are_packed_by_default():
     assert wg.DoctrWords(scope="regions").pack and not wg.DoctrWords().pack
     assert not wg.DoctrWords(scope="regions", pack=False).pack
+
+
+# --- census step 3: text a region's read skipped -----------------------------------
+
+_MAIN = "the council met last night and voted bonds for the new bridge over the river".split()
+_PANEL = "corn meal flour candles coffee sugar butter cheese bacon lard".split()
+
+
+def _ad_page():
+    """A region: a main panel GLM read (left), and a price panel beside it (right) the read left out."""
+    det = []
+    for k, w in enumerate(_MAIN):                             # 3 lines of 5 words on the left
+        x, y = 10 + (k % 5) * 70, 10 + (k // 5) * 30
+        det.append(DetWord(x, y, x + 60, y + 20, 0.9, w))
+    for k, w in enumerate(_PANEL):                            # 5 lines of 2 words on the right
+        x, y = 500 + (k % 2) * 90, 10 + (k // 2) * 30
+        det.append(DetWord(x, y, x + 80, y + 20, 0.9, w))
+    return det
+
+
+@needs_wordfreq
+def test_census_reads_a_panel_the_region_skipped():
+    det = _ad_page()
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN))
+    layout, stats = wg.census_repair(_layout([r]), det, _Reader(det), Image.new("RGB", (800, 300), "white"))
+    assert stats.get("inside blocks added") == 1
+    new = layout.regions[1]
+    assert new.source == "census" and new.label == "advertisement" and sorted(new.text.split()) == sorted(_PANEL)
+    assert new.bbox.x0 >= 480 and new.bbox.x1 <= 700         # cropped to the panel, inside the region
+
+
+@needs_wordfreq
+def test_census_inside_leaves_text_the_region_already_has():
+    det = _ad_page()
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN + _PANEL))
+    calls = []
+
+    class Counting(_Reader):
+        def recognize(self, region):
+            calls.append(region.bbox)
+            return super().recognize(region)
+
+    layout, stats = wg.census_repair(_layout([r]), det, Counting(det), Image.new("RGB", (800, 300), "white"))
+    assert len(layout.regions) == 1 and not calls             # nothing missing: no re-read at all
+
+
+@needs_wordfreq
+def test_census_inside_needs_readable_blocks_and_an_agreeing_read():
+    junk = [DetWord(500 + (k % 2) * 90, 10 + (k // 2) * 30, 580 + (k % 2) * 90, 30 + (k // 2) * 30, 0.9, t)
+            for k, t in enumerate("xq zzv rrk ppw qqx vvb kkj wwq xxz jjq".split())]
+    main = [w for w in _ad_page() if w.x0 < 480]
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="article", text=" ".join(_MAIN))
+    layout, _ = wg.census_repair(_layout([r]), main + junk, _Reader(main + junk), Image.new("RGB", (800, 300), "white"))
+    assert len(layout.regions) == 1                           # specks and garble: not text
+
+    det = _ad_page()
+
+    class Wrong(_Reader):
+        def recognize(self, region):
+            region.text = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do"
+            return region
+    layout, _ = wg.census_repair(_layout([r]), det, Wrong(det), Image.new("RGB", (800, 300), "white"))
+    assert len(layout.regions) == 1                           # a read that doesn't match the detector's is refused
+    layout, stats = wg.census_repair(_layout([r]), det, _Reader(det), Image.new("RGB", (800, 300), "white"),
+                                     inside=False)
+    assert len(layout.regions) == 1 and "inside blocks read" not in stats
+
+
+@needs_wordfreq
+def test_census_inside_leaves_a_nested_region_its_words():
+    det = _ad_page()
+    article = Region(bbox=BBox(0, 0, 700, 170), image=None, label="article", text=" ".join(_MAIN))
+    nested = Region(bbox=BBox(490, 0, 700, 170), image=None, label="headline", text=" ".join(_PANEL[:7]) + " flour")
+    layout, stats = wg.census_repair(_layout([article, nested]), det, _Reader(det), Image.new("RGB", (800, 300), "white"))
+    assert len(layout.regions) == 2 and not stats.get("inside blocks added")
+
+
+@needs_wordfreq
+def test_census_inside_refuses_repeated_or_partial_reads():
+    det = _ad_page()
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN))
+    for bad in ("corn " * 10, "corn meal"):
+        class Bad(_Reader):
+            def recognize(self, region, bad=bad):
+                region.text = bad.strip()
+                return region
+        layout, _ = wg.census_repair(_layout([r]), det, Bad(det), Image.new("RGB", (800, 300), "white"))
+        assert len(layout.regions) == 1, bad
