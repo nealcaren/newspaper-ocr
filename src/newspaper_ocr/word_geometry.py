@@ -347,13 +347,22 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
                 p["part2"] = None
             elif len(re.sub(r"[^A-Za-z]", "", t)) < 4 or not (
                     p["read"].rstrip().endswith("-")
-                    or (not t.endswith("-") and not (k and tokens[k - 1].endswith("-"))
+                    or (not t.endswith("-") and not _text_join_before(k, tokens, P)
                         and _spells(t, p["read"], p.get("read2", "")))):
                 p["part2"] = None
                 p["det"] = p["det"][:1]
     _place_leftovers(tokens, P, seq, rbox, cw)
     _absorb_fragments(tokens, P, seq, cw)
     return P
+
+
+def _text_join_before(k: int, tokens: list[str], P: list) -> bool:
+    """The text may join token *k* to the one before over a line end ('Caro-' 'lina'): that one ends in a
+    letter and a hyphen and is placed on a detected box on another line."""
+    if not k or not re.search(r"[A-Za-z]-$", tokens[k - 1]):
+        return False
+    q = P[k - 1]
+    return q is not None and q["src"] in ("anchor", "gap") and q["line"] != P[k]["line"]
 
 
 def _spells(t: str, r1: str, r2: str) -> bool:
@@ -393,11 +402,19 @@ def _absorb_fragments(tokens, P, seq, cw):
         for i in p.get("det", ()):
             used.add(i)
             owners[i].append(k)
-    near: dict = defaultdict(list)                          # line -> [(word, part-2 box or None: its live box)]
+    band = max(1.0, 4 * cw)                                 # vertical bands: boxes grow sideways only
+    near: dict = defaultdict(list)                          # band -> [(word, part-2 box or None: its live box)]
+
+    def bands(y0: float, y1: float) -> range:
+        return range(int(y0 // band), int(y1 // band) + 1)
+
     for k, p in enumerate(P):
-        near[p["line"]].append((k, None))
+        for bb in bands(p["box"][1], p["box"][3]):
+            near[bb].append((k, None))
         if p["part2"]:
-            near[p["part2"][1]].append((k, p["part2"][0]))
+            b2 = p["part2"][0]
+            for bb in bands(b2[1], b2[3]):
+                near[bb].append((k, b2))
     heap: list = []
 
     def push(k: int, step: int):
@@ -419,10 +436,8 @@ def _absorb_fragments(tokens, P, seq, cw):
             heapq.heappush(heap, (max(gap, 0.0), k, step, i))
 
     def covers_another(k: int, x0: float, x1: float, y0: float, y1: float) -> bool:
-        line = P[k]["line"]
-        lines = (line - 1, line, line + 1) if isinstance(line, int) else (line,)
-        for ln in lines:
-            for j, b2 in near.get(ln, ()):
+        for bb in bands(y0, y1):
+            for j, b2 in near.get(bb, ()):
                 o = b2 if b2 is not None else P[j]["box"]
                 if (j != k or b2 is not None) and min(x1, o[2]) > max(x0, o[0]) and min(y1, o[3]) > max(y0, o[1]):
                     return True
@@ -542,7 +557,7 @@ def _split_word(t: str, w1: float, w2: float, first_read: str = "") -> tuple[str
         whole = t
         if p2.startswith("-") and any(c.isalnum() for c in p2):
             p2 = p2[1:]                                       # the hyphen printed at the break
-            joined = re.sub(r"[^A-Za-z]", "", p1 + p2).lower()
+            joined = re.sub(r"[^\w]", "", p1 + p2).lower()
             if has_wordfreq() and _zipf(joined) >= 3.0:       # a break hyphen ('cer-tain'), not 'well-known'
                 whole = p1 + p2
         return p1, p2, whole

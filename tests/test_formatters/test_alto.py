@@ -212,3 +212,21 @@ def test_a_compound_broken_over_lines_keeps_its_pair_in_region_lines():
     words = [w for ln in region_lines(r, 8.0) for w in ln.words]
     assert [(w.text, w.hyphen, w.full) for w in words if w.hyphen] == [("well", 1, "well-known"), ("known", 2, "well-known")]
     assert all(w.source != "block" for w in words)
+
+
+def _pair_region(text, a, b, full=""):
+    from newspaper_ocr.formatters.alto import region_lines
+    l1 = Line(BBox(0, 10, 300, 30), None, "", words=[Word(BBox(70, 10, 120, 30), a, 0.8, "gap", hyphen=1, full=full)])
+    l2 = Line(BBox(0, 40, 300, 60), None, "", words=[Word(BBox(0, 40, 50, 60), b, 0.8, "gap", hyphen=2, full=full)])
+    r = Region(bbox=BBox(0, 0, 300, 70), image=None, label="plain_text", text=text, lines=[l1, l2])
+    return [(w.text, w.hyphen, w.full) for ln in region_lines(r, 8.0) for w in ln.words]
+
+
+def test_pair_cuts_follow_the_letters_not_the_punctuation():
+    assert _pair_region("“well-known”", "well", "known") == [("“well", 1, "“well-known”"), ("known”", 2, "“well-known”")]
+    assert _pair_region("well-known", "“well", "known”")[:2] == [("well", 1, "well-known"), ("known", 2, "well-known")]
+    assert [t for t, _, _ in _pair_region("state-of-the-art", "stateof", "the-art")] == ["state-of", "the-art"]
+
+
+def test_pair_keeps_a_dropped_break_hyphen_in_its_whole():
+    assert _pair_region("cer-tain", "cer", "tain", full="certain") == [("cer", 1, "certain"), ("tain", 2, "certain")]

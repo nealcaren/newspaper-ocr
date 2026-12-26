@@ -438,3 +438,24 @@ def test_words_after_a_line_break_pair_follow_its_second_part():
 def test_a_break_hyphen_left_in_one_token_is_dropped_from_the_whole_word():
     assert wg._split_word("cer-tain", 30, 40, "cer-") == ("cer", "tain", "certain")
     assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")
+
+
+def test_a_widened_box_never_covers_a_word_two_lines_away():
+    boxes = [(0, 0, 14, 30, "Was"), (16, 10, 30, 20, "hington"), (32, 10, 60, 20, ""),
+             (80, 21, 105, 29, "and"), (32, 26, 60, 46, "now")]
+    seq = wg.dedup([DetWord(x, y, X, Y, .9, t) for x, y, X, Y, t in boxes])
+    words = {w.text: w.bbox for ln in region_words("Washington and now", (0, 0, 160, 100), seq, 8.0) for w in ln.words}
+    a, b = words["Washington"], words["now"]
+    assert min(a.x1, b.x1) <= max(a.x0, b.x0) or min(a.y1, b.y1) <= max(a.y0, b.y0)
+
+
+@needs_wordfreq
+def test_a_hyphen_on_the_same_line_does_not_block_the_next_words_split():
+    seq = [DetWord(0, 0, 48, 20, .9, "state-"), DetWord(60, 0, 100, 20, .9, "spon"), DetWord(0, 30, 40, 50, .9, "sored")]
+    words = [w for ln in region_words("state- sponsored", (0, 0, 160, 100), seq, 8.0) for w in ln.words]
+    assert [(w.text, w.hyphen) for w in words if w.hyphen] == [("spon", 1), ("sored", 2)]
+
+
+@needs_wordfreq
+def test_split_word_keeps_digits_when_judging_a_break_hyphen():
+    assert wg._split_word("COVID-19", 30, 40, "COVID-")[2] == "COVID-19"
