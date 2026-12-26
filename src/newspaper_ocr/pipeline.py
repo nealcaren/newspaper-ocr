@@ -1155,7 +1155,13 @@ class Pipeline:
                 n += 1
             region.id = f"r{n}"
             taken.add(region.id)
-        return wg.add_word_geometry(layout, detected)
+        import time
+        t0 = time.perf_counter()
+        layout = wg.add_word_geometry(layout, detected)
+        timings = dict(getattr(self.word_detector, "timings", None) or {}, placement=time.perf_counter() - t0)
+        logging.getLogger(__name__).debug("word geometry: %s", {k: round(v, 3) if isinstance(v, float) else v
+                                                               for k, v in timings.items()})
+        return layout
 
     def _restore_failed(self, layout: PageLayout, replaced: list) -> PageLayout:
         """After the page-wide cleanup: a replacement whose surviving text no longer

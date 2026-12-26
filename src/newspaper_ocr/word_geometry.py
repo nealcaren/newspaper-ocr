@@ -111,6 +111,14 @@ class DoctrWords:
     ``opening`` (the size of the square morphological opening applied to the
     binary map; 1 turns it off).  Small newsprint type can lose its thin
     shrunk core to docTR's 3x3 opening.
+
+    For speed: ``batch_size`` (detection tiles per batch), ``reco_batch_size``
+    (word crops per recognition batch) and ``amp`` (bf16 autocast for
+    detection on CUDA).  After each call ``timings`` holds the seconds spent in
+    detection (model and post-processing), in recognition and in total (model
+    loading, on the first call, apart as ``load``), and the number of tiles and
+    words; the pipeline logs it with the placement time at
+    debug level.
     """
 
     DET_PARAMS = ("bin_thresh", "box_thresh", "unclip_ratio", "opening")
@@ -119,10 +127,15 @@ class DoctrWords:
 
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
                  reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
-                 scope: str = "page"):
+                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False):
         if scope not in ("page", "regions"):
             raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
         self.scope = scope
+        if isinstance(reco_batch_size, bool) or not isinstance(reco_batch_size, int) or reco_batch_size < 1:
+            raise ValueError(f"reco_batch_size must be a positive int; got {reco_batch_size!r}")
+        self.reco_batch_size, self.amp = reco_batch_size, bool(amp)
+        import threading
+        self._tl = threading.local()                         # timings, per thread: pages can run in parallel
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError(f"batch_size must be a positive int; got {batch_size!r}")
         self.device, self.det_arch, self.reco_arch = device, det_arch, reco_arch
@@ -151,7 +164,7 @@ class DoctrWords:
                 raise ImportError('word geometry needs docTR: pip install "newspaper-ocr[words]"') from e
             model = ocr_predictor(load_doctr_model(self.det_arch, "detection"),
                                   load_doctr_model(self.reco_arch, "recognition"), pretrained=True,
-                                  assume_straight_pages=True, det_bs=self.batch_size, reco_bs=512)
+                                  assume_straight_pages=True, det_bs=self.batch_size, reco_bs=self.reco_batch_size)
             det = model.det_predictor.model
             pp = det.postprocessor
             if self.det_params:                               # a copy: a detector object passed in is left as it was
@@ -164,12 +177,65 @@ class DoctrWords:
                     raise ValueError(f"the {type(pp).__name__} post-processor has no {k}")
                 else:
                     setattr(pp, k, float(v))
-            if self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available()):
+            cuda = self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available())
+            if cuda:
                 model = model.cuda()
+            # time detection and recognition separately; bf16 autocast (amp) on detection only: docTR 1.2.0's
+            # CRNN post-processing doesn't convert bf16 logits back before numpy
+            self._timed(model.det_predictor, "detection", amp=self.amp and cuda, cuda=cuda)
+            self._timed(model.reco_predictor, "recognition", amp=False, cuda=cuda)
             self._model = model
         return self._model
 
+    @property
+    def timings(self) -> dict:
+        """Seconds and counts for this thread's last call (see the class docstring)."""
+        if not hasattr(self._tl, "t"):
+            self._tl.t = {}
+        return self._tl.t
+
+    def __getstate__(self):
+        state = dict(self.__dict__, _model=None)             # the model reloads on first use
+        state.pop("_tl", None)
+        return state
+
+    def __setstate__(self, state):
+        import threading
+        self.__dict__.update(state)
+        self._tl = threading.local()
+
+    def _timed(self, predictor, name: str, amp: bool, cuda: bool):
+        """Wrap *predictor*'s forward to add its seconds to ``timings[name]`` (and run it under bf16 autocast)."""
+        import time
+        import torch
+        fwd = predictor.forward
+
+        def forward(*args, **kwargs):
+            if cuda:
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
+                out = fwd(*args, **kwargs)
+            if cuda:
+                torch.cuda.synchronize()
+            t = self.timings
+            t[name] = t.get(name, 0.0) + time.perf_counter() - t0
+            return out
+
+        predictor.forward = forward
+
     def __call__(self, image: Image.Image, regions=None, outside: bool = False) -> list[DetWord]:
+        import time
+        loaded = self._model is not None
+        t0 = time.perf_counter()
+        self._load()
+        self._tl.t = {} if loaded else {"load": time.perf_counter() - t0}
+        t0 = time.perf_counter()
+        words = self._call(image, regions, outside)
+        self._tl.t.update(total=time.perf_counter() - t0, words=len(words))
+        return words
+
+    def _call(self, image, regions, outside):
         """Detected words on *image*, in its pixels.
 
         With ``scope="regions"`` and *regions* (boxes ``(x0, y0, x1, y1)``), each
@@ -227,6 +293,7 @@ class DoctrWords:
 
         batch = []
         for item in tiles():
+            self.timings["tiles"] = self.timings.get("tiles", 0) + 1
             batch.append(item)
             if len(batch) == self.batch_size:
                 run(batch)

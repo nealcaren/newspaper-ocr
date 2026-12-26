@@ -489,7 +489,8 @@ def _fake_doctr(monkeypatch):
     def ocr_predictor(d, r, **kw):
         built.update(det=d, reco=r, kw=kw, pp=pp)
         built["model"] = types.SimpleNamespace(
-            det_predictor=types.SimpleNamespace(model=types.SimpleNamespace(postprocessor=pp)))
+            det_predictor=types.SimpleNamespace(model=types.SimpleNamespace(postprocessor=pp), forward=lambda *a: a),
+            reco_predictor=types.SimpleNamespace(forward=lambda *a: a))
         return built["model"]
 
     fast = types.ModuleType("doctr.models.detection.fast")
@@ -501,7 +502,9 @@ def _fake_doctr(monkeypatch):
     doctr = types.ModuleType("doctr")
     doctr.models = models
     torch = types.ModuleType("torch")
-    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False, synchronize=lambda: None)
+    torch.autocast = lambda *a, **k: __import__("contextlib").nullcontext()
+    torch.bfloat16 = "bf16"
     monkeypatch.setitem(sys.modules, "doctr", doctr)
     monkeypatch.setitem(sys.modules, "doctr.models", models)
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -712,3 +715,39 @@ def test_doctr_regions_scope_keeps_small_regions_and_prefers_region_words():
     assert (100, 102, 161, 113) in boxes and (300, 0, 381, 15) in boxes   # small and edge regions keep their words
     # C's cut-off piece of the crossing word stays; the page tile's whole word doesn't come in beside it
     assert any(x.x0 == 560 and x.x1 <= 607 for x in got) and not any(x.x1 > 700 for x in got)
+
+
+def test_doctr_words_times_detection_and_recognition(monkeypatch):
+    built, _ = _fake_doctr(monkeypatch)
+    w = wg.DoctrWords(device="cpu", reco_batch_size=64, amp=True)
+    model = w._load()
+    assert built["kw"]["reco_bs"] == 64
+    model.det_predictor.forward("tiles")
+    model.reco_predictor.forward("crops")
+    assert set(w.timings) == {"detection", "recognition"}
+    w2 = wg.DoctrWords(scope="regions")
+    w2._model = _InkModel()
+    from PIL import ImageDraw
+    img = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(img).rectangle((20, 20, 80, 40), fill="black")
+    w2(img, regions=[(10, 10, 200, 100)])
+    assert w2.timings["tiles"] == 1 and w2.timings["words"] == 1 and w2.timings["total"] >= 0
+    with pytest.raises(ValueError):
+        wg.DoctrWords(reco_batch_size=0)
+
+
+def test_doctr_words_timings_are_per_thread_and_it_pickles(monkeypatch):
+    import pickle
+    import threading
+    from PIL import ImageDraw
+    w = wg.DoctrWords(scope="regions")
+    w._model = _InkModel()
+    img = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(img).rectangle((20, 20, 80, 40), fill="black")
+    seen = []
+    th = threading.Thread(target=lambda: (w(img, regions=[(10, 10, 200, 100)]), seen.append(dict(w.timings))))
+    th.start()
+    th.join()
+    assert seen[0]["words"] == 1 and w.timings == {}           # the other thread's timings aren't this one's
+    q = pickle.loads(pickle.dumps(w))
+    assert q._model is None and q.scope == "regions" and q.timings == {}
