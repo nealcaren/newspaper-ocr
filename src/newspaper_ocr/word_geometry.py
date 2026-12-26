@@ -14,7 +14,9 @@ finds each word's box:
    words between them by width and by how much each read looks like the word
    (``gap``); a slip can't run past the next anchor.  Two or three words may
    share a detected box, and one word may take two (a word broken at a line
-   end, kept as a hyphenated pair only where the detector saw the hyphen).
+   end, kept as a hyphenated pair where the detector saw the hyphen or its
+   reads of the two parts spell the word).  A gap word whose box is too short
+   for it takes the unclaimed detected fragments beside it on its line.
 3. Words left over go on their printed line, next to their placed neighbours
    (``interp``); in a region with no detected words, in rows (``block``).
 
@@ -31,6 +33,7 @@ Needs ``pip install "newspaper-ocr[words]"`` (python-doctr, wordfreq).
 """
 from __future__ import annotations
 
+import heapq
 import math
 import re
 import statistics
@@ -184,7 +187,8 @@ def _unlike(a: str, b: str) -> float:
     return 1.0 - SequenceMatcher(None, a, b, autojunk=False).ratio()
 
 
-def align(tokens: list[str], seq: list[DetWord], second: dict | None = None) -> dict[int, list[float]]:
+def align(tokens: list[str], seq: list[DetWord], second: dict | None = None,
+          owner: dict | None = None) -> dict[int, list[float]]:
     """Align *tokens* to detected words *seq* (reading order) by dynamic programming.
 
     Moves: one word to one box; 2-3 words to one box (the detector didn't split
@@ -193,7 +197,8 @@ def align(tokens: list[str], seq: list[DetWord], second: dict | None = None) -> 
     no box.  The cost of a pairing is how far the box's width is from the word's
     length at this region's width per character, plus how unlike the box's read
     is.  Returns {token index: box}; *second* gets {token index: index of the
-    second box} for words split over two.
+    second box} for words split over two, and *owner* {token index: [indices in
+    *seq* of the boxes it took]} (a box shared by 2-3 words is in each one's list).
     """
     n, m = len(tokens), len(seq)
     if not n or not m:
@@ -238,17 +243,23 @@ def align(tokens: list[str], seq: list[DetWord], second: dict | None = None) -> 
         b = seq[pj] if pj < m else None
         if op == 1:
             out[pi] = b.box
+            if owner is not None:
+                owner[pi] = [pj]
         elif op in (2, 3):
             tot = sum(L[pi:pi + op]) + op - 1
             x = b.x0
             for q in range(op):
                 w = (b.x1 - b.x0) * L[pi + q] / tot
                 out[pi + q] = [x, b.y0, x + w, b.y1]
+                if owner is not None:
+                    owner[pi + q] = [pj]
                 x += w + (b.x1 - b.x0) / tot
         elif op == "split":
             out[pi] = b.box
             if second is not None:
                 second[pi] = pj + 1
+            if owner is not None:
+                owner[pi] = [pj, pj + 1]
         i, j = pi, pj
     return out
 
@@ -300,7 +311,8 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
     *seq* is the detected words in the region in reading order, with ``line`` set
     (see :func:`lines_of`).  Returns per token ``{box, line, src, part2, read}``;
     ``part2`` is ``(box, line)`` for a word that took two boxes, ``read`` the
-    detector's read of its (first) box.
+    detector's read of its (first) box; ``det`` lists the indices in *seq* of the
+    detected boxes it took.
     """
     a = [norm(t) for t in tokens]
     d = [norm(b.text) for b in seq]
@@ -308,87 +320,118 @@ def place_region(tokens: list[str], seq: list[DetWord], rbox, cw: float) -> list
                for k in range(blk.size) if len(a[blk.a + k]) >= 3]
     P: list[dict | None] = [None] * len(tokens)
     for ti, bi in anchors:
-        P[ti] = dict(box=seq[bi].box, line=seq[bi].line, src="anchor", part2=None, read=seq[bi].text)
+        P[ti] = dict(box=seq[bi].box, line=seq[bi].line, src="anchor", part2=None, read=seq[bi].text, read2="",
+                     det=[bi])
     edges = [(-1, -1)] + anchors + [(len(tokens), len(seq))]
     for (t0, b0), (t1, b1) in zip(edges, edges[1:]):
         if t1 - t0 <= 1:
             continue
-        sub, sec = seq[b0 + 1:b1], {}
-        for k, box in align(tokens[t0 + 1:t1], sub, second=sec).items():
-            took = next((b for b in sub if b.box == box), None)
+        sub, sec, own = seq[b0 + 1:b1], {}, {}
+        for k, box in align(tokens[t0 + 1:t1], sub, second=sec, owner=own).items():
+            took = sub[own[k][0]] if own.get(k) else None
             line = took.line if took else min(sub, key=lambda b: abs((b.y0 + b.y1) / 2 - (box[1] + box[3]) / 2)).line
             p2 = (sub[sec[k]].box, sub[sec[k]].line) if k in sec else None
             P[t0 + 1 + k] = dict(box=list(box), line=line, src="gap", part2=p2, read=took.text if took else "",
-                                 read2=sub[sec[k]].text if k in sec else "")
-    _place_leftovers(tokens, P, seq, rbox, cw)
+                                 read2=sub[sec[k]].text if k in sec else "",
+                                 det=[b0 + 1 + j for j in own.get(k, [])])
     # A word that took two boxes: one word on one line (both boxes), or a hyphenated pair where the word has
-    # 4+ letters and the detector saw the hyphen or its reads of the two parts spell the word ('cer' 'tain':
-    # the detector often misses a line-end hyphen).
+    # 4+ letters and the detector saw the hyphen, or its reads of the two parts spell the word ('cer' 'tain':
+    # the detector often misses a line-end hyphen) and the text doesn't put the line break after this word
+    # ('Caro-' 'lina': region_words joins those two tokens instead).
     for t, p in zip(tokens, P):
-        if p["part2"]:
+        if p is not None and p["part2"]:
             b2, l2 = p["part2"]
             if l2 == p["line"]:
                 b = p["box"]
                 p["box"] = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]
                 p["part2"] = None
             elif len(re.sub(r"[^A-Za-z]", "", t)) < 4 or not (
-                    p["read"].rstrip().endswith("-") or _spells(t, p["read"], p.get("read2", ""))):
+                    p["read"].rstrip().endswith("-")
+                    or (not t.endswith("-") and _spells(t, p["read"], p.get("read2", "")))):
                 p["part2"] = None
+                p["det"] = p["det"][:1]
+    _place_leftovers(tokens, P, seq, rbox, cw)
     _absorb_fragments(tokens, P, seq, cw)
     return P
 
 
 def _spells(t: str, r1: str, r2: str) -> bool:
-    """The detector's reads of two parts, joined, are (nearly) the word: 'cer' + 'tain' for 'certain'."""
+    """The detector's reads of two parts, joined, are (nearly) the word, and clearly more so than either part
+    alone: 'cer' + 'tain' for 'certain'; not 'ARCHITECTS,' + the next line's 'A', nor 'certa' + 'a'."""
     a, b, w = norm(r1), norm(r2), norm(t)
-    # ...and the first part alone is not already the word ('ARCHITECTS,' + the next line's 'A')
-    return bool(a and b) and _unlike(w, a + b) <= 0.25 and _unlike(w, a) > 0.15
+    if not (a and b and w):
+        return False
+    u = _unlike(w, a + b)
+    return u <= 0.25 and u + 0.1 <= min(_unlike(w, a), _unlike(w, b))
 
 
 def _absorb_fragments(tokens, P, seq, cw):
     """Widen a gap word's box that is too short for it over the unclaimed detected boxes next to it on its line.
 
     The detector often breaks one printed word into fragments ('author' 'ized', or specks around a smudged
-    word); the alignment takes one and leaves the rest unclaimed.  A gap word whose box is under 70% of its
-    expected width (its length at the page's width per character) takes the free boxes beside it, in reading
-    order and on the same line, while it is under 85% and the result stays within 115%.  It extends right only
-    from the right end of its box (left from the left end), only over boxes within two characters of it, and not
-    toward a neighbouring word that has no box of its own (that space is the neighbour's).
+    word); the alignment takes one or two and leaves the rest unclaimed.  A gap word whose box is under 70% of
+    its expected width (its length at the page's width per character) takes the free detected boxes beside it,
+    in reading order on its printed line, while it is under 85% and the result stays within 115%.  The nearest
+    fragment is taken first, on either side and across all such words, so a fragment goes to the word it is
+    closest to.  A fragment is taken only if it is within one character of the box, it is no other word's
+    (shares of a box divided between words included), the word is at that end of a shared box, the neighbour
+    on that side has a box of its own (an unboxed neighbour's space is left to it), and the wider box covers
+    no more of any other word's box than before.  Boxes grow sideways only (the word's own top and bottom).
     """
-    placed = [p["box"] for p in P if p["src"] in ("anchor", "gap")] + [p["part2"][0] for p in P if p["part2"]]
-    # a detected box is claimed when its centre is inside a placed box (two merged into one word's box included)
-    used = {tuple(b.box) for b in seq
-            if any(q[0] <= (b.x0 + b.x1) / 2 <= q[2] and q[1] <= (b.y0 + b.y1) / 2 <= q[3] for q in placed)}
+    short = {}
     for k, (t, p) in enumerate(zip(tokens, P)):
-        if p["src"] != "gap" or p["part2"]:
+        if p["src"] == "gap" and not p["part2"] and p.get("det"):
+            want = len(norm(t)) * cw
+            if want > 0 and p["box"][2] - p["box"][0] < 0.7 * want:
+                short[k] = want
+    if not short:
+        return
+    used, owners = set(), defaultdict(list)
+    for k, p in enumerate(P):
+        for i in p.get("det", ()):
+            used.add(i)
+            owners[i].append(k)
+    others = [(k, p["box"]) for k, p in enumerate(P)] + [(k, p["part2"][0]) for k, p in enumerate(P) if p["part2"]]
+    heap: list = []
+
+    def push(k: int, step: int):
+        p = P[k]
+        edge = max(p["det"]) if step == 1 else min(p["det"])
+        if any((o > k) if step == 1 else (o < k) for o in owners[edge]):
+            return                                            # not this end of a shared box
+        q = P[k + step] if 0 <= k + step < len(P) else None
+        if q is not None and q["src"] not in ("anchor", "gap") and q["line"] == p["line"]:
+            return                                            # that side's space belongs to an unboxed neighbour
+        i = edge + step
+        if not 0 <= i < len(seq) or i in used or seq[i].line != seq[edge].line:
+            return
+        b, box = seq[i], p["box"]
+        gap = b.x0 - box[2] if step == 1 else box[0] - b.x1
+        if gap <= cw:
+            heapq.heappush(heap, (max(gap, 0.0), k, step, i))
+
+    for k in short:
+        push(k, 1)
+        push(k, -1)
+    while heap:
+        _, k, step, i = heapq.heappop(heap)
+        p, b = P[k], seq[i]
+        box = p["box"]
+        if i in used or box[2] - box[0] >= 0.85 * short[k]:
             continue
-        want = len(norm(t)) * cw
-        box = list(p["box"])
-        if want <= 0 or box[2] - box[0] >= 0.7 * want:
+        new = [min(box[0], b.x0), box[1], max(box[2], b.x1), box[3]]
+        if new[2] - new[0] > 1.15 * short[k]:
             continue
-        line = p["line"]
-        # the detected boxes this box starts and ends on (it may be one box, two merged, or a share of one)
-        ends = {1: next((i for i, b in enumerate(seq) if b.line == line and abs(b.x1 - box[2]) <= 1), None),
-                -1: next((i for i, b in enumerate(seq) if b.line == line and abs(b.x0 - box[0]) <= 1), None)}
-        for step, nb_tok in ((1, k + 1), (-1, k - 1)):
-            if ends[step] is None:
-                continue                                      # a middle share of a box: nothing beside it
-            q = P[nb_tok] if 0 <= nb_tok < len(P) else None
-            if q is not None and q["src"] not in ("anchor", "gap") and q["line"] == line:
-                continue                                      # that side's space belongs to an unboxed neighbour
-            i = ends[step] + step
-            while 0 <= i < len(seq) and box[2] - box[0] < 0.85 * want:
-                b = seq[i]
-                if b.line != line or tuple(b.box) in used:
-                    break
-                gap_px = b.x0 - box[2] if step == 1 else box[0] - b.x1
-                new = [min(box[0], b.x0), min(box[1], b.y0), max(box[2], b.x1), max(box[3], b.y1)]
-                if gap_px > 2 * cw or new[2] - new[0] > 1.15 * want:
-                    break
-                box = new
-                used.add(tuple(b.box))
-                i += step
-        p["box"] = box
+        sx0, sx1 = (box[2], new[2]) if step == 1 else (new[0], box[0])     # the strip the box grows by
+        if any(j != k and min(sx1, o[2]) > max(sx0, o[0]) and min(new[3], o[3]) > max(new[1], o[1])
+               for j, o in others):
+            continue
+        p["box"] = new
+        p["det"] = sorted(p["det"] + [i])
+        used.add(i)
+        owners[i].append(k)
+        others.append((k, new))
+        push(k, step)
 
 
 def _place_leftovers(tokens, P, seq, rbox, cw):
@@ -434,6 +477,8 @@ def _place_leftovers(tokens, P, seq, rbox, cw):
             j += 1
         run = list(range(i, j))
         prev = P[i - 1] if i else None
+        if prev and prev["part2"]:                   # after a word broken over a line end: after its 2nd part
+            prev = dict(prev, box=list(prev["part2"][0]), line=prev["part2"][1])
         nxt = P[j] if j < len(tokens) else None
         spans, ids = [], []
         if prev and nxt and prev["line"] == nxt["line"] and nxt["box"][0] > prev["box"][2]:
@@ -463,17 +508,30 @@ def _place_leftovers(tokens, P, seq, rbox, cw):
 
 
 def _split_word(t: str, w1: float, w2: float, first_read: str = "") -> tuple[str, str, str]:
-    """The two printed parts of a hyphenated word and the whole word: cut at the
-    length of the detector's read of the first part, else at a hyphen in the
-    word, else by the boxes' widths."""
-    n_read = len(first_read.rstrip().rstrip("-"))
-    if "-" not in t[1:-1] and 1 <= n_read < len(t):
-        return t[:n_read], t[n_read:], t
+    """The two printed parts of a word broken over a line end and the whole word.
+
+    Cut after as many letters/digits of *t* as the detector read in the first part ('"certain' read 'cer' ->
+    '"cer' 'tain'; 'certain,' read 'cert...' -> 'cert' 'ain,'), keeping the word's own hyphen in the whole
+    ('well-known' read 'well-' -> 'well' 'known', whole 'well-known'); else at a hyphen in the word (the whole
+    without it); else by the boxes' widths.  Both parts keep at least one letter or digit.
+    """
+    al = [i for i, c in enumerate(t) if norm(c)]
+    n = len(norm(first_read))
+    if 1 <= n < len(al):
+        cut = al[n - 1] + 1
+        p1, p2 = t[:cut], t[cut:]
+        if p2.startswith("-") and norm(p2):
+            p2 = p2[1:]                                       # the hyphen printed at the break
+        return p1, p2, t
     if "-" in t[1:-1]:
         cut = t.index("-", 1)
-        return t[:cut], t[cut + 1:], t[:cut] + t[cut + 1:]
-    n = min(len(t) - 1, max(1, round(len(t) * w1 / (w1 + w2))))
-    return t[:n], t[n:], t
+        if norm(t[:cut]) and norm(t[cut + 1:]):
+            return t[:cut], t[cut + 1:], t[:cut] + t[cut + 1:]
+    if len(al) < 2:
+        return t, "", t
+    n = min(len(al) - 1, max(1, round(len(al) * w1 / (w1 + w2))))
+    cut = al[n - 1] + 1
+    return t[:cut], t[cut:], t
 
 
 def _bbox(b) -> BBox:

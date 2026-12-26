@@ -56,7 +56,7 @@ def test_region_with_no_detected_words_is_laid_in_rows_inside_it():
 
 
 @needs_wordfreq
-def test_a_word_split_over_two_lines_is_hyphenated_only_where_the_hyphen_was_seen():
+def test_a_word_split_over_two_lines_is_hyphenated_where_the_hyphen_was_seen_or_the_reads_spell_it():
     toks = ["see", "Carolina", "now"]
     hyph = _seq([(0, 40, "see"), (50, 100, "Caro-")], [(0, 40, "lina"), (50, 90, "now")])
     lines = region_words(" ".join(toks), (0, 0, 120, 60), hyph, 8.0)
@@ -313,47 +313,105 @@ def test_a_short_gap_box_takes_the_free_fragments_beside_it():
     assert P[2]["src"] == "anchor" and P[2]["box"][0] == 130
 
 
-def _gap(box, line=0, src="gap"):
-    return dict(box=list(box), line=line, src=src, part2=None, read="", read2="")
+def _gap(seq, *idx, src="gap", box=None):
+    """A placement on detected boxes *idx* of *seq* (their union), as place_region makes it."""
+    bs = [seq[i] for i in idx]
+    box = box or [min(b.x0 for b in bs), min(b.y0 for b in bs), max(b.x1 for b in bs), max(b.y1 for b in bs)]
+    return dict(box=list(box), line=bs[0].line if bs else 0, src=src, part2=None, read="", read2="",
+                det=list(idx))
 
 
 def test_absorbing_stops_at_a_claimed_box_a_wide_gap_the_width_cap_and_an_unboxed_neighbour():
     toks = ["go", "Washington", "now"]                       # 10 chars at 8 px: wants 80
     seq = _seq([(0, 30, "go"), (40, 60, "Wa"), (62, 80, "sh"), (120, 150, "now")])
-    # free fragment beside it: taken
-    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap(seq[3].box, src="anchor")]
+    P = [_gap(seq, 0, src="anchor"), _gap(seq, 1), _gap(seq, 3, src="anchor")]
     wg._absorb_fragments(toks, P, seq, 8.0)
-    assert P[1]["box"][2] == 80
-    # the fragment is claimed by another word: not taken
-    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap(seq[2].box)]
+    assert P[1]["box"][2] == 80 and P[1]["det"] == [1, 2]
+    # the fragment is another word's: not taken
+    P = [_gap(seq, 0, src="anchor"), _gap(seq, 1), _gap(seq, 2)]
     wg._absorb_fragments(["go", "Washington", "sh"], P, seq, 8.0)
     assert P[1]["box"][2] == 60
-    # more than two characters away: another word's
-    far = _seq([(0, 30, "go"), (40, 60, "Wa"), (90, 110, "zz"), (120, 150, "now")])
-    P = [_gap(far[0].box, src="anchor"), _gap(far[1].box), _gap(far[3].box, src="anchor")]
+    # more than a character away: another word's
+    far = _seq([(0, 30, "go"), (40, 60, "Wa"), (75, 95, "zz"), (120, 150, "now")])
+    P = [_gap(far, 0, src="anchor"), _gap(far, 1), _gap(far, 3, src="anchor")]
     wg._absorb_fragments(toks, P, far, 8.0)
     assert P[1]["box"][2] == 60
     # never wider than 115% of the word
     wide = _seq([(0, 30, "go"), (40, 60, "Wa"), (61, 200, "shingtonxxxxxxxxxx"), (210, 240, "now")])
-    P = [_gap(wide[0].box, src="anchor"), _gap(wide[1].box), _gap(wide[3].box, src="anchor")]
+    P = [_gap(wide, 0, src="anchor"), _gap(wide, 1), _gap(wide, 3, src="anchor")]
     wg._absorb_fragments(toks, P, wide, 8.0)
     assert P[1]["box"][2] == 60
     # the next word has no box of its own (laid between neighbours): its space is left to it
-    P = [_gap(seq[0].box, src="anchor"), _gap(seq[1].box), _gap([62, 0, 80, 20], src="interp")]
+    P = [_gap(seq, 0, src="anchor"), _gap(seq, 1), _gap(seq, src="interp", box=[62, 0, 80, 20])]
     wg._absorb_fragments(toks, P, seq, 8.0)
     assert P[1]["box"][2] == 60
 
 
 def test_fragments_merged_into_another_words_box_are_not_taken():
-    # 'Wash' merged 'zz' and 'yy' into one box (40-90); the next word must not widen over them
     toks = ["Wash", "ington"]
     seq = _seq([(40, 60, "zz"), (62, 90, "yy"), (92, 100, "in")])
-    P = [_gap([40, 0, 90, 20]), _gap(seq[2].box)]
+    P = [_gap(seq, 0, 1), _gap(seq, 2)]
     wg._absorb_fragments(toks, P, seq, 8.0)
     assert P[1]["box"][0] == 92
+
+
+def test_a_box_shared_by_two_words_is_not_taken_by_a_third():
+    # 'in' and 'it' divide the 'init' box; its centre falls between their shares
+    seq = _seq([(0, 20, "Wash"), (22, 42, "ington"), (44, 64, "init")])
+    P = place_region("Washington in it".split(), seq, (0, 0, 70, 20), 8.0)
+    assert P[0]["box"][2] <= 42
+    assert P[1]["box"][0] >= 44 and P[2]["box"][2] <= 64
+
+
+def test_a_widened_box_never_covers_another_words_box():
+    # an unread fragment reaches under the next word's box
+    seq = [DetWord(0, 0, 14, 20, 0.9, "Wa", 0), DetWord(16, 0, 30, 20, 0.9, "sh", 0),
+           DetWord(32, 0, 64, 20, 0.9, "", 0), DetWord(50, 0, 74, 20, 0.9, "now", 0)]
+    P = [_gap(seq, 0, 1), _gap(seq, 3, src="anchor")]
+    wg._absorb_fragments(["Washington", "now"], P, seq, 8.0)
+    assert P[0]["box"][2] <= 50 and P[0]["box"][1:4:2] == [0, 20]
+
+
+def test_a_contested_fragment_goes_to_the_nearer_word():
+    # 'Ca' is 14 px from Washington's box and 1 px from Carolina's
+    seq = _seq([(0, 20, "Wa"), (22, 34, "x"), (48, 58, "Ca"), (59, 90, "rolina")])
+    P = [_gap(seq, 0), _gap(seq, 3)]
+    P[0]["src"] = P[1]["src"] = "gap"
+    wg._absorb_fragments(["Washington", "Carolina"], P, seq, 8.0)
+    assert P[1]["box"][0] == 48 and P[0]["box"][2] == 34
+
+
+def test_split_word_cuts_after_the_reads_letters():
+    assert wg._split_word('"certain', 30, 40, "cer")[:2] == ('"cer', "tain")
+    assert wg._split_word("certain", 30, 40, "cer.")[:2] == ("cer", "tain")
+    assert wg._split_word("certain,", 30, 40, "cert...")[:2] == ("cert", "ain,")
+    assert wg._split_word("well-known", 30, 40, "well-") == ("well", "known", "well-known")
+    assert wg._split_word("well-known", 30, 40, "we") == ("we", "ll-known", "well-known")
+    assert wg._split_word("Caro-lina", 30, 40, "") == ("Caro", "lina", "Carolina")
 
 
 def test_a_whole_word_on_one_line_is_not_paired_with_the_next_lines_first_box():
     assert wg._spells("certain", "cer", "tain")
     assert not wg._spells("ARCHITECTS,", "ARCHITECTS,", "A")
     assert not wg._spells("certain", "cer", "xyz")
+    assert not wg._spells("certain", "certa", "a")          # the second read makes it worse
+    assert not wg._spells("certain", "a", "certaln")         # the second read alone is the word
+
+
+@needs_wordfreq
+def test_a_hyphen_kept_in_the_text_wins_over_an_inferred_split():
+    # 'Caro-' 'lina': the text breaks the line after 'Caro-'; no 'Ca' / 'ro-' pair inferred from the reads
+    seq = _seq([(0, 40, "see"), (50, 70, "Ca")], [(0, 18, "ro"), (20, 55, "lina"), (65, 100, "now")])
+    lines = region_words("see Caro- lina now", (0, 0, 120, 60), seq, 8.0)
+    words = [w for ln in lines for w in ln.words]
+    assert not any(w.hyphen and w.text in ("Ca", "ro-", "ro") for w in words)
+
+
+def test_words_after_a_line_break_pair_follow_its_second_part():
+    # 'certain' broken cer / tain; 'xyzzy' has no box: it goes after 'tain' on the second line
+    seq = _seq([(0, 40, "see"), (50, 74, "cer")], [(0, 32, "tain"), (100, 130, "now")])
+    pair = _gap(seq, 1, 2, box=list(seq[1].box))
+    pair["part2"] = (seq[2].box, 1)
+    P = [_gap(seq, 0, src="anchor"), pair, None, _gap(seq, 3, src="anchor")]
+    wg._place_leftovers("see certain xyzzy now".split(), P, seq, (0, 0, 140, 60), 8.0)
+    assert P[2]["line"] == 1 and 32 <= P[2]["box"][0] < P[2]["box"][2] <= 100
