@@ -56,7 +56,7 @@ python train_det.py  --train $DATA/train/det --val $DATA/val/det --out runs/det1
   - Drops a word with a character outside the vocab and reports the most common such characters.
   - Picks the best epoch by validation CER (against GLM's text, which has about 1% word error, so this is a
     bound, not truth).
-- **`train_det.py`:**
+- **`train_det.py`** (`--arch db_resnet50`, `fast_base` or `linknet_resnet34`):
   - Starts from pretrained `db_resnet50`.
   - Uses tiles at their own scale, padded white to 1024 as `DoctrWords` does at inference. Scale jitter is ±15%,
     and a word cut below 60% by the crop window becomes ignore.

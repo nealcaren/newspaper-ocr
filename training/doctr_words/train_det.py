@@ -1,6 +1,6 @@
-"""Fine-tune a docTR word detector (DBNet by default) on newsprint tiles with ignore regions.
+"""Fine-tune a docTR word detector (DBNet by default; FAST and LinkNet too) on newsprint tiles with ignore regions.
 
-  python train_det.py --train DATA/train/det --val DATA/val/det --out runs/det1 [--arch db_resnet50]
+  python train_det.py --train DATA/train/det --val DATA/val/det --out runs/det1 [--arch fast_base]
 
 Data: a folder with images/ and labels.json, as worddet_labels.py --materialize writes it:
   {"<name>.jpg": {"img_dimensions": [w, h], "polygons": {"words": [[[x, y] x4], ...], "ignore": [...]}}}
@@ -99,12 +99,16 @@ def clip_boxes(b: np.ndarray, lim: np.ndarray, keep: float = 0.6):
 
 
 def with_ignore(model):
-    """Patch *model*.build_target so a target's "ignore" boxes are left out of the loss (outside word boxes)."""
+    """Patch *model*.build_target so a target's "ignore" boxes are left out of the loss (outside word boxes).
+    Works for docTR's DBNet, FAST and LinkNet (each weights its loss by the seg_mask this edits)."""
     orig = model.build_target
 
     def build_target(target, output_shape):
         words = [{k: v for k, v in t.items() if k != "ignore"} for t in target]
-        seg_target, seg_mask, thresh_target, thresh_mask = orig(words, output_shape)
+        # DBNet: (seg_target, seg_mask, thresh_target, thresh_mask); FAST: (seg_target, seg_mask, kernel);
+        # LinkNet: (seg_target, seg_mask).  Every loss term is weighted by seg_mask (and DBNet's L1 by thresh_mask).
+        out = list(orig(words, output_shape))
+        seg_mask = out[1]
         _, h, w = output_shape
         for i, t in enumerate(target):
             ign = t.get("ignore")
@@ -116,9 +120,15 @@ def with_ignore(model):
             for wb in words[i].values():
                 for x0, y0, x1, y1 in wb:
                     m[int(y0 * h):math.ceil(y1 * h), int(x0 * w):math.ceil(x1 * w)] = False
+            m &= ~(out[0][i] > 0).any(0)                      # and every pixel the target drew as text
             seg_mask[i, :, m] = False
-            thresh_mask[i, :, m] = False
-        return seg_target, seg_mask, thresh_target, thresh_mask
+            if len(out) == 4:
+                out[3][i, :, m] = False
+            if len(out) == 3:
+                # FAST picks its hard negatives (OHEM) among all pixels with target 0, masked or not, so ignored
+                # text would use up the negative budget.  As masked positives they are left out of every count.
+                out[0][i, :, m] = 1
+        return tuple(out)
 
     model.build_target = build_target
     return model

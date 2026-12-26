@@ -480,7 +480,7 @@ def _fake_doctr(monkeypatch):
         def from_pretrained(self, path):
             self.loaded = path
 
-    det = types.SimpleNamespace(db_resnet50=lambda **kw: Fake(**kw))
+    det = types.SimpleNamespace(db_resnet50=lambda **kw: Fake(**kw), fast_base=lambda **kw: Fake(**kw))
     reco = types.SimpleNamespace(crnn_vgg16_bn=lambda **kw: Fake(**kw), parseq=lambda **kw: Fake(**kw))
     built = {}
 
@@ -492,6 +492,10 @@ def _fake_doctr(monkeypatch):
             det_predictor=types.SimpleNamespace(model=types.SimpleNamespace(postprocessor=pp)))
         return built["model"]
 
+    fast = types.ModuleType("doctr.models.detection.fast")
+    fast.reparameterize = lambda m: setattr(m, "fused", True) or m
+    monkeypatch.setitem(sys.modules, "doctr.models.detection", types.ModuleType("doctr.models.detection"))
+    monkeypatch.setitem(sys.modules, "doctr.models.detection.fast", fast)
     models = types.ModuleType("doctr.models")
     models.detection, models.recognition, models.ocr_predictor = det, reco, ocr_predictor
     doctr = types.ModuleType("doctr")
@@ -607,3 +611,11 @@ def test_doctr_det_params_set_the_postprocessor(monkeypatch):
                 dict(bin_thresh=1.5), dict(box_thresh=True), dict(bin_thresh=float("nan")), dict(unclip_ratio=0)):
         with pytest.raises(ValueError):
             wg.DoctrWords(det_params=bad)
+
+
+def test_a_fast_detector_from_a_directory_is_reparameterized(monkeypatch, tmp_path):
+    _, save = _fake_doctr(monkeypatch)
+    d = save(tmp_path / "fast", arch="fast_base", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
+    assert getattr(wg.load_doctr_model(str(d), "detection"), "fused", False)
+    d = save(tmp_path / "db", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
+    assert not getattr(wg.load_doctr_model(str(d), "detection"), "fused", False)
