@@ -99,6 +99,12 @@ class DoctrWords:
     repo in that format (``"hf:user/repo"``, optionally ``@revision``), or a
     docTR model object.  The model loads on first use.
 
+    ``scope`` is ``"page"`` (overlapping tiles over the whole page) or
+    ``"regions"`` (each layout region read on its own crop; see :meth:`__call__`).
+    On the 38 E15 Chronicling America pages, region crops put 92.5% of held-out
+    words in their true box against 89.6% for page tiles, at 4.6 against 4.1 s
+    per page (L40S).
+
     ``det_params`` overrides the detector's post-processing (docTR's defaults
     when left out): ``bin_thresh`` (probability-map threshold), ``box_thresh``
     (a box's minimum mean score), ``unclip_ratio`` (DBNet's box expansion) and
@@ -108,9 +114,17 @@ class DoctrWords:
     """
 
     DET_PARAMS = ("bin_thresh", "box_thresh", "unclip_ratio", "opening")
+    #: Pixels of page around a region's crop with ``scope="regions"``.
+    REGION_PAD = 6
 
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
-                 reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None):
+                 reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
+                 scope: str = "page"):
+        if scope not in ("page", "regions"):
+            raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
+        self.scope = scope
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError(f"batch_size must be a positive int; got {batch_size!r}")
         self.device, self.det_arch, self.reco_arch = device, det_arch, reco_arch
         self.batch_size = batch_size
         self.det_params = dict(det_params or {})
@@ -155,32 +169,84 @@ class DoctrWords:
             self._model = model
         return self._model
 
-    def __call__(self, image: Image.Image) -> list[DetWord]:
+    def __call__(self, image: Image.Image, regions=None, outside: bool = False) -> list[DetWord]:
+        """Detected words on *image*, in its pixels.
+
+        With ``scope="regions"`` and *regions* (boxes ``(x0, y0, x1, y1)``), each
+        region is cropped (with ``REGION_PAD`` px around it, tiled inside it when
+        it is large) and only the words centred in it are kept: no tile seam
+        cuts a word in a column, and the detector doesn't see the neighbouring
+        columns.  *outside* adds the page-tile words centred outside every region
+        (what the text census looks for).  Otherwise the page is read in tiles.
+        """
         model = self._load()
         arr = np.asarray(image.convert("RGB"))
         H, W = arr.shape[:2]
-        tiles, offs = [], []
+        if self.scope == "page" or regions is None:
+            return dedup(self._detect(model, arr, [(0, 0, W, H)])[0])
+        P = self.REGION_PAD
+        rects = [(max(0, int(x0) - P), max(0, int(y0) - P), min(W, int(math.ceil(x1)) + P),
+                  min(H, int(math.ceil(y1)) + P)) for x0, y0, x1, y1 in regions]
+        found, where = self._detect(model, arr, rects, min_side=4)      # a crop of any size is padded to TILE
+        words = dedup([w for w, k in zip(found, where) if _centred_in(w, regions[k])])
+        if outside:
+            # page-tile words outside every region, unless they repeat a region's own word (one cut at its edge)
+            page, _ = self._detect(model, arr, [(0, 0, W, H)])
+            words += [w for w in dedup(page) if not any(_centred_in(w, rb) for rb in regions)
+                      and not any(_overlap(w, r) > 0.6 * min(_area(w), _area(r)) for r in words)]
+        return words
+
+    def _detect(self, model, arr, rects, min_side: int = 32):
+        """Words in the rectangles *rects* of *arr*, each read in TILE-px tiles (OVERLAP apart, padded white,
+        made a batch at a time), and the index of the rectangle each came from."""
         step = TILE - OVERLAP
-        for y in range(0, max(1, H - OVERLAP), step):
-            for x in range(0, max(1, W - OVERLAP), step):
-                t = arr[y:y + TILE, x:x + TILE]
-                if t.shape[0] < 32 or t.shape[1] < 32:
-                    continue
-                pad = np.full((TILE, TILE, 3), 255, np.uint8)
-                pad[:t.shape[0], :t.shape[1]] = t
-                tiles.append(pad)
-                offs.append((x, y))
-        words = []
-        for k in range(0, len(tiles), self.batch_size):
-            doc = model(tiles[k:k + self.batch_size])
-            for (ox, oy), page in zip(offs[k:k + self.batch_size], doc.pages):
+
+        def tiles():
+            for k, (x0, y0, x1, y1) in enumerate(rects):
+                for y in range(y0, max(y0 + 1, y1 - OVERLAP), step):
+                    for x in range(x0, max(x0 + 1, x1 - OVERLAP), step):
+                        t = arr[y:min(y + TILE, y1), x:min(x + TILE, x1)]
+                        if t.shape[0] < min_side or t.shape[1] < min_side:
+                            continue
+                        pad = np.full((TILE, TILE, 3), 255, np.uint8)
+                        pad[:t.shape[0], :t.shape[1]] = t
+                        yield pad, (x, y, k)
+
+        words, where = [], []
+
+        def run(batch):
+            doc = model([t for t, _ in batch])
+            for (_, (ox, oy, k)), page in zip(batch, doc.pages):
                 for blk in page.blocks:
                     for ln in blk.lines:
                         for w in ln.words:
                             (a, b), (c, d) = w.geometry
                             words.append(DetWord(ox + a * TILE, oy + b * TILE, ox + c * TILE,
                                                  oy + d * TILE, float(w.confidence), w.value))
-        return dedup(words)
+                            where.append(k)
+
+        batch = []
+        for item in tiles():
+            batch.append(item)
+            if len(batch) == self.batch_size:
+                run(batch)
+                batch = []
+        if batch:
+            run(batch)
+        return words, where
+
+
+def _area(w: DetWord) -> float:
+    return max(0.0, w.x1 - w.x0) * max(0.0, w.y1 - w.y0)
+
+
+def _overlap(a: DetWord, b: DetWord) -> float:
+    return max(0.0, min(a.x1, b.x1) - max(a.x0, b.x0)) * max(0.0, min(a.y1, b.y1) - max(a.y0, b.y0))
+
+
+def _centred_in(w: DetWord, rb, tol: float = 3) -> bool:
+    """*w*'s centre is in the box *rb* (with region_words' tolerance)."""
+    return rb[0] - tol <= (w.x0 + w.x1) / 2 <= rb[2] + tol and rb[1] - tol <= (w.y0 + w.y1) / 2 <= rb[3] + tol
 
 
 def load_doctr_model(spec, task: str):

@@ -907,6 +907,12 @@ xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(l
 ```
 
 On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
+
+`word_geometry="doctr-regions"` (`--word-geometry doctr-regions`) reads each layout region with text on its own crop
+(6 px of page around it, tiled inside it when large) and keeps the words centred in it, instead of tiling the whole
+page. No tile seam cuts a word in a column, and the detector doesn't see the neighbouring columns. On 38 Chronicling
+America pages (1865–1890), it put 92.5% of held-out words in their true box, against 89.6% for page tiles, at 4.6
+against 4.1 s per page on an L40S. The text census still gets the page's words outside every region from page tiles.
 It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
 
 **Fine-tuned docTR models.** docTR's pretrained `db_resnet50` (detection) and

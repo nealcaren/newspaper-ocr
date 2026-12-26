@@ -619,3 +619,96 @@ def test_a_fast_detector_from_a_directory_is_reparameterized(monkeypatch, tmp_pa
     assert getattr(wg.load_doctr_model(str(d), "detection"), "fused", False)
     d = save(tmp_path / "db", arch="db_resnet50", task="detection", mean=[0.5] * 3, std=[0.2] * 3)
     assert not getattr(wg.load_doctr_model(str(d), "detection"), "fused", False)
+
+
+# --- scope="regions" ------------------------------------------------------------
+
+class _InkModel:
+    """A stand-in docTR predictor: one word per black rectangle in each tile (found by projections)."""
+
+    def __call__(self, tiles):
+        import types
+        import numpy as np
+        pages = []
+        for t in tiles:
+            ink = t[..., 0] < 128
+            words = []
+            for x0, x1 in _runs(ink.any(0)):
+                for y0, y1 in _runs(ink[:, x0:x1].any(1)):
+                    T = t.shape[0]
+                    words.append(types.SimpleNamespace(geometry=((x0 / T, y0 / T), (x1 / T, y1 / T)),
+                                                       confidence=1.0, value="w"))
+            line = types.SimpleNamespace(words=words)
+            pages.append(types.SimpleNamespace(blocks=[types.SimpleNamespace(lines=[line])]))
+        return types.SimpleNamespace(pages=pages)
+
+
+def _runs(v):
+    import numpy as np
+    d = np.diff(np.concatenate([[0], v.astype(int), [0]]))
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+
+
+def test_doctr_regions_scope_reads_each_region_on_its_own():
+    from PIL import ImageDraw
+    img = Image.new("RGB", (2000, 1400), "white")
+    d = ImageDraw.Draw(img)
+    inside = [(120, 150, 200, 170), (120, 1300, 220, 1320), (620, 150, 700, 170)]    # in A (low, past 1024), in B
+    beside = (1003, 150, 1060, 170)                          # in B's padding, centred outside it
+    lost = (1500, 600, 1580, 620)                            # outside every region
+    for b in inside + [beside, lost]:
+        d.rectangle(b, fill="black")
+    regions = [(100, 100, 500, 1350), (600, 100, 1000, 400)]
+    w = wg.DoctrWords(scope="regions")
+    w._model = _InkModel()
+    got = {tuple(round(v) for v in x.box) for x in w(img, regions=regions)}
+    assert got == {(x0, y0, x1 + 1, y1 + 1) for x0, y0, x1, y1 in inside}
+    got = {tuple(round(v) for v in x.box) for x in w(img, regions=regions, outside=True)}
+    assert got == {(x0, y0, x1 + 1, y1 + 1) for x0, y0, x1, y1 in inside + [beside, lost]}   # + all outside
+    page = wg.DoctrWords()                                   # the page scope reads everything, regions or not
+    page._model = _InkModel()
+    assert len(page(img, regions=regions)) == 5
+    with pytest.raises(ValueError):
+        wg.DoctrWords(scope="columns")
+    with pytest.raises(ValueError):
+        wg.DoctrWords(batch_size=0)
+
+
+@needs_wordfreq
+def test_pipeline_passes_regions_to_a_regions_detector():
+    from newspaper_ocr.pipeline import Pipeline
+    det = _seq([(10, 50, "The"), (60, 120, "quick")])
+    calls = []
+
+    class Regions:
+        scope = "regions"
+
+        def __call__(self, image, regions=None, outside=False):
+            calls.append((regions, outside))
+            return det
+
+    for census in (False, True):
+        pipe = Pipeline(detector="as_yolo", recognizer="tesseract", word_geometry=Regions(), text_census=census)
+        r = Region(bbox=BBox(0, 0, 400, 60), image=None, label="plain_text", text="The quick")
+        blank = Region(bbox=BBox(0, 100, 400, 160), image=None, label="plain_text", text="")
+        pipe._word_geometry(_layout([r, blank]))
+        assert calls[-1] == ([(0, 0, 400, 60)], census)       # only regions with text; the page only for the census
+    assert Pipeline(detector="as_yolo", recognizer="tesseract", word_geometry="doctr-regions").word_detector.scope \
+        == "regions"
+
+
+def test_doctr_regions_scope_keeps_small_regions_and_prefers_region_words():
+    from PIL import ImageDraw
+    img = Image.new("RGB", (1200, 600), "white")
+    d = ImageDraw.Draw(img)
+    d.rectangle((100, 102, 160, 112), fill="black")          # a word in a 19-px-high region
+    d.rectangle((300, 0, 380, 14), fill="black")             # a word in a region at the page's top edge
+    d.rectangle((560, 200, 700, 220), fill="black")          # a word crossing region C's right edge (centre outside)
+    regions = [(95, 98, 400, 117), (290, 0, 400, 16), (450, 180, 600, 240)]
+    w = wg.DoctrWords(scope="regions")
+    w._model = _InkModel()
+    got = w(img, regions=regions, outside=True)
+    boxes = {tuple(round(v) for v in x.box) for x in got}
+    assert (100, 102, 161, 113) in boxes and (300, 0, 381, 15) in boxes   # small and edge regions keep their words
+    # C's cut-off piece of the crossing word stays; the page tile's whole word doesn't come in beside it
+    assert any(x.x0 == 560 and x.x1 <= 607 for x in got) and not any(x.x1 > 700 for x in got)
