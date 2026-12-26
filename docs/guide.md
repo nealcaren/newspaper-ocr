@@ -912,7 +912,9 @@ On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o a
 (6 px of page around it, tiled inside it when large) and keeps the words centred in it, instead of tiling the whole
 page. No tile seam cuts a word in a column, and the detector doesn't see the neighbouring columns. On 38 Chronicling
 America pages (1865–1890), it put 92.5% of held-out words in their true box, against 89.6% for page tiles, at 4.6
-against 4.1 s per page on an L40S. The text census still gets the page's words outside every region from page tiles.
+against 4.1 s per page on an L40S. The text census still gets the page's words outside every region from page tiles. The crops are packed into shared tiles (24 px of white between them), about 18 per page instead of one per
+region: on those pages placement was unchanged and an L40S page went from 6.6 to 4.5 s. `DoctrWords(scope="regions",
+pack=False)` gives each region its own tile.
 It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
 
 **Fine-tuned docTR models.** docTR's pretrained `db_resnet50` (detection) and

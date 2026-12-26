@@ -119,8 +119,9 @@ class DoctrWords:
     loading, on the first call, apart as ``load``), and within those
     ``det_prep``/``det_post`` (detection preprocessing and its CPU
     post-processing) and ``reco_prep``, plus the number of tiles and words.
-    ``pack=True`` (with ``scope="regions"``) packs the region crops into shared
-    tiles (``PACK_GUTTER`` px of white between them) instead of one tile each; the pipeline logs it with the placement time at
+    With ``scope="regions"`` the region crops are packed into shared tiles
+    (``PACK_GUTTER`` px of white between them) instead of one tile each;
+    ``pack=False`` turns that off; the pipeline logs it with the placement time at
     debug level.
     """
 
@@ -132,13 +133,16 @@ class DoctrWords:
 
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
                  reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
-                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool = False):
+                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool | None = None):
         if scope not in ("page", "regions"):
             raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
         self.scope = scope
         if isinstance(reco_batch_size, bool) or not isinstance(reco_batch_size, int) or reco_batch_size < 1:
             raise ValueError(f"reco_batch_size must be a positive int; got {reco_batch_size!r}")
-        self.reco_batch_size, self.amp, self.pack = reco_batch_size, bool(amp), bool(pack)
+        # packing is on by default for region crops: on E15 it left placement unchanged (anchors 66.5%,
+        # hold-out 95.15% vs 95.12%) and cut an L40S page from 6.6 to 4.5 s (87 -> 18 tiles)
+        self.reco_batch_size, self.amp = reco_batch_size, bool(amp)
+        self.pack = (scope == "regions") if pack is None else bool(pack)
         import threading
         self._tl = threading.local()                         # timings, per thread: pages can run in parallel
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:

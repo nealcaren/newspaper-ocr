@@ -850,3 +850,8 @@ def test_reusing_a_detector_object_with_det_params(monkeypatch):
     assert not isinstance(pp, wg._TimedCall) and pp.bin_thresh == 0.25   # a model passed in isn't timed
     assert isinstance(shared.postprocessor, wg._TimedCall) and shared.postprocessor.bin_thresh == 0.2   # nor changed
     assert pickle.loads(pickle.dumps(w)).det_params == dict(bin_thresh=0.25)
+
+
+def test_region_crops_are_packed_by_default():
+    assert wg.DoctrWords(scope="regions").pack and not wg.DoctrWords().pack
+    assert not wg.DoctrWords(scope="regions", pack=False).pack
