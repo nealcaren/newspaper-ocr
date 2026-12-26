@@ -222,6 +222,9 @@ def load_doctr_model(spec, task: str):
                                                   input_shape=cfg["input_shape"], vocab=cfg["vocab"], **extra)
     model.cfg = {**model.cfg, **{k: v for k, v in cfg.items() if k not in ("arch", "task")}}
     model.from_pretrained(str(path / "pytorch_model.bin"))  # strict: weights of another shape raise
+    if task == "detection" and arch.startswith("fast"):
+        from doctr.models.detection.fast import reparameterize
+        model = reparameterize(model)                         # fuse the training branches, as docTR's zoo does
     return model
 
 
