@@ -488,8 +488,9 @@ def _fake_doctr(monkeypatch):
 
     def ocr_predictor(d, r, **kw):
         built.update(det=d, reco=r, kw=kw, pp=pp)
+        det_model = d if hasattr(d, "postprocessor") else types.SimpleNamespace(postprocessor=pp)   # a model passed in
         built["model"] = types.SimpleNamespace(
-            det_predictor=types.SimpleNamespace(model=types.SimpleNamespace(postprocessor=pp), forward=lambda *a: a),
+            det_predictor=types.SimpleNamespace(model=det_model, forward=lambda *a: a),
             reco_predictor=types.SimpleNamespace(forward=lambda *a: a))
         return built["model"]
 
@@ -607,7 +608,7 @@ def test_doctr_det_params_set_the_postprocessor(monkeypatch):
     built, _ = _fake_doctr(monkeypatch)
     wg.DoctrWords(device="cpu", det_params=dict(bin_thresh=0.25, box_thresh=0.05, unclip_ratio=1.8, opening=1))._load()
     assert built["pp"].bin_thresh == 0.3                      # the model's own post-processor is left alone
-    pp = built["model"].det_predictor.model.postprocessor
+    pp = built["model"].det_predictor.model.postprocessor._inner
     assert (pp.bin_thresh, pp.box_thresh, pp.unclip_ratio) == (0.25, 0.05, 1.8)
     assert pp._opening_kernel.shape == (1, 1) and pp._opening_kernel.dtype == np.uint8
     for bad in (dict(thresh=0.2), dict(opening=0), dict(opening=2.5), dict(opening=True), dict(opening=None),
@@ -751,3 +752,101 @@ def test_doctr_words_timings_are_per_thread_and_it_pickles(monkeypatch):
     assert seen[0]["words"] == 1 and w.timings == {}           # the other thread's timings aren't this one's
     q = pickle.loads(pickle.dumps(w))
     assert q._model is None and q.scope == "regions" and q.timings == {}
+
+
+class _BlobModel(_InkModel):
+    """As _InkModel, but one word per connected ink blob (packed tiles hold pieces of many regions)."""
+
+    def __call__(self, tiles):
+        import types
+        import cv2
+        pages = []
+        for t in tiles:
+            n, _, stats, _ = cv2.connectedComponentsWithStats((t[..., 0] < 128).astype("uint8"))
+            T = t.shape[0]
+            words = [types.SimpleNamespace(geometry=((x / T, y / T), ((x + w) / T, (y + h) / T)), confidence=1.0,
+                                           value="w") for x, y, w, h, _ in stats[1:]]
+            pages.append(types.SimpleNamespace(blocks=[types.SimpleNamespace(lines=[types.SimpleNamespace(words=words)])]))
+        return types.SimpleNamespace(pages=pages)
+
+
+def test_packed_regions_find_the_same_words_in_fewer_tiles():
+    import random
+    from PIL import ImageDraw
+    rnd = random.Random(1)
+    img = Image.new("RGB", (3400, 2600), "white")
+    d = ImageDraw.Draw(img)
+    regions = []
+    for i in range(40):                                       # small regions: headlines, short items
+        x0, y0 = 40 + (i % 8) * 360, 40 + (i // 8) * 300
+        regions.append((x0, y0, x0 + 300, y0 + 120))
+        for j in range(3):
+            wx = x0 + 10 + 90 * j
+            d.rectangle((wx, y0 + 20 + 30 * (j % 2), wx + 60 + rnd.randint(0, 15), y0 + 38 + 30 * (j % 2)), fill="black")
+    regions.append((2950, 40, 3350, 2560))                    # a tall column: more than one piece
+    for y in range(60, 2540, 40):
+        d.rectangle((2970, y, 3210, y + 18), fill="black")
+
+    def run(pack):
+        w = wg.DoctrWords(scope="regions", pack=pack)
+        w._model = _BlobModel()
+        got = sorted(tuple(round(v) for v in x.box) for x in w(img, regions=regions))
+        return got, w.timings["tiles"]
+
+    loose, n_loose = run(False)
+    packed, n_packed = run(True)
+    assert packed == loose and len(loose) == 40 * 3 + 62
+    assert n_loose == 43 and n_packed <= 8                    # one tile per region (three for the column) vs shared
+
+
+def test_packing_never_puts_two_pieces_closer_than_the_gutter():
+    w = wg.DoctrWords(scope="regions", pack=True)
+    seen = []
+
+    class Spy(_BlobModel):
+        def __call__(self, tiles):
+            seen.extend(tiles)
+            return super().__call__(tiles)
+
+    w._model = Spy()
+    img = Image.new("RGB", (2000, 2000), (0, 0, 0))           # all ink: every piece is one solid block
+    regions = [(x, y, x + 150 + 37 * (i % 5), y + 60 + 23 * (i % 4))
+               for i, (x, y) in enumerate((x, y) for x in range(0, 1800, 300) for y in range(0, 1800, 200))]
+    words = w(img, regions=regions)
+    assert len(words) == len(regions)                         # each block found once, in its own region
+    import cv2
+    blobs = sum(cv2.connectedComponentsWithStats((t[..., 0] < 128).astype("uint8"))[0] - 1 for t in seen)
+    assert blobs == len(regions) and len(seen) < len(regions)  # packed, and no two blocks touch (they'd merge)
+
+
+def test_a_packed_word_is_clipped_to_its_piece_even_alone_in_its_tile():
+    import types
+    w = wg.DoctrWords(scope="regions", pack=True)
+
+    class Wide:                                               # one detection running 30 px past the piece's edge
+        def __call__(self, tiles):
+            T = 1024
+            word = types.SimpleNamespace(geometry=((60 / T, 10 / T), (130 / T, 30 / T)), confidence=1.0, value="w")
+            line = types.SimpleNamespace(words=[word])
+            return types.SimpleNamespace(pages=[types.SimpleNamespace(blocks=[types.SimpleNamespace(lines=[line])])
+                                                for _ in tiles])
+
+    w._model = Wide()
+    img = Image.new("RGB", (500, 500), "white")
+    got = w(img, regions=[(206, 206, 294, 244)])              # a 100 x 50 crop with the pad
+    assert len(got) == 1 and got[0].x0 == 260 and got[0].x1 == 300   # clipped to the crop, not 30 px into the page
+
+
+def test_reusing_a_detector_object_with_det_params(monkeypatch):
+    import pickle
+    built, _ = _fake_doctr(monkeypatch)
+    wg.DoctrWords(device="cpu", det_params=dict(bin_thresh=0.2))._load()
+    shared = built["model"].det_predictor.model              # a timed post-processor on a shared detector
+    assert isinstance(shared.postprocessor, wg._TimedCall)
+    w = wg.DoctrWords(device="cpu", det_arch=shared, det_params=dict(bin_thresh=0.25))
+    monkeypatch.setattr(wg, "load_doctr_model", lambda spec, task: spec)
+    w._load()                                                 # no recursion copying the proxy
+    pp = built["model"].det_predictor.model.postprocessor
+    assert not isinstance(pp, wg._TimedCall) and pp.bin_thresh == 0.25   # a model passed in isn't timed
+    assert isinstance(shared.postprocessor, wg._TimedCall) and shared.postprocessor.bin_thresh == 0.2   # nor changed
+    assert pickle.loads(pickle.dumps(w)).det_params == dict(bin_thresh=0.25)
