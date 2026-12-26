@@ -116,24 +116,29 @@ class DoctrWords:
     (word crops per recognition batch) and ``amp`` (bf16 autocast for
     detection on CUDA).  After each call ``timings`` holds the seconds spent in
     detection (model and post-processing), in recognition and in total (model
-    loading, on the first call, apart as ``load``), and the number of tiles and
-    words; the pipeline logs it with the placement time at
+    loading, on the first call, apart as ``load``), and within those
+    ``det_prep``/``det_post`` (detection preprocessing and its CPU
+    post-processing) and ``reco_prep``, plus the number of tiles and words.
+    ``pack=True`` (with ``scope="regions"``) packs the region crops into shared
+    tiles (``PACK_GUTTER`` px of white between them) instead of one tile each; the pipeline logs it with the placement time at
     debug level.
     """
 
     DET_PARAMS = ("bin_thresh", "box_thresh", "unclip_ratio", "opening")
     #: Pixels of page around a region's crop with ``scope="regions"``.
     REGION_PAD = 6
+    #: White pixels between region crops packed into one tile (``pack=True``).
+    PACK_GUTTER = 24
 
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
                  reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
-                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False):
+                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool = False):
         if scope not in ("page", "regions"):
             raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
         self.scope = scope
         if isinstance(reco_batch_size, bool) or not isinstance(reco_batch_size, int) or reco_batch_size < 1:
             raise ValueError(f"reco_batch_size must be a positive int; got {reco_batch_size!r}")
-        self.reco_batch_size, self.amp = reco_batch_size, bool(amp)
+        self.reco_batch_size, self.amp, self.pack = reco_batch_size, bool(amp), bool(pack)
         import threading
         self._tl = threading.local()                         # timings, per thread: pages can run in parallel
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
@@ -162,12 +167,19 @@ class DoctrWords:
                 from doctr.models import ocr_predictor
             except ImportError as e:  # pragma: no cover - depends on the extra
                 raise ImportError('word geometry needs docTR: pip install "newspaper-ocr[words]"') from e
-            model = ocr_predictor(load_doctr_model(self.det_arch, "detection"),
+            det_model = load_doctr_model(self.det_arch, "detection")
+            if not isinstance(self.det_arch, (str, Path)) and (self.det_params or
+                                                               isinstance(getattr(det_model, "postprocessor", None), _TimedCall)):
+                import copy
+                det_model = copy.copy(det_model)                # a model passed in is left as it was
+            model = ocr_predictor(det_model,
                                   load_doctr_model(self.reco_arch, "recognition"), pretrained=True,
                                   assume_straight_pages=True, det_bs=self.batch_size, reco_bs=self.reco_batch_size)
             det = model.det_predictor.model
+            if isinstance(det.postprocessor, _TimedCall):      # a model object another DoctrWords timed before
+                det.postprocessor = det.postprocessor._inner
             pp = det.postprocessor
-            if self.det_params:                               # a copy: a detector object passed in is left as it was
+            if self.det_params:                               # a copy: the model's own post-processor is left alone
                 import copy
                 pp = det.postprocessor = copy.copy(pp)
             for k, v in self.det_params.items():
@@ -184,6 +196,14 @@ class DoctrWords:
             # CRNN post-processing doesn't convert bf16 logits back before numpy
             self._timed(model.det_predictor, "detection", amp=self.amp and cuda, cuda=cuda)
             self._timed(model.reco_predictor, "recognition", amp=False, cuda=cuda)
+            # inside those: preprocessing (resize, normalise, batch) and detection post-processing (on the CPU)
+            for pred, name in ((model.det_predictor, "det_prep"), (model.reco_predictor, "reco_prep")):
+                if getattr(pred, "pre_processor", None) is not None:
+                    _time_calls(pred.pre_processor, self, name)    # docTR's PreProcessor overrides __call__
+            # post-processing, only on a detector this instance built (a model object passed in is left alone:
+            # it may be shared, and it is pickled with det_arch)
+            if isinstance(self.det_arch, (str, Path)) and getattr(det, "postprocessor", None) is not None:
+                det.postprocessor = _TimedCall(det.postprocessor, self, "det_post")
             self._model = model
         return self._model
 
@@ -201,7 +221,8 @@ class DoctrWords:
 
     def __setstate__(self, state):
         import threading
-        self.__dict__.update(state)
+        # options added since an instance may have been pickled
+        self.__dict__.update(dict(scope="page", det_params={}, reco_batch_size=512, amp=False, pack=False), **state)
         self._tl = threading.local()
 
     def _timed(self, predictor, name: str, amp: bool, cuda: bool):
@@ -253,7 +274,8 @@ class DoctrWords:
         P = self.REGION_PAD
         rects = [(max(0, int(x0) - P), max(0, int(y0) - P), min(W, int(math.ceil(x1)) + P),
                   min(H, int(math.ceil(y1)) + P)) for x0, y0, x1, y1 in regions]
-        found, where = self._detect(model, arr, rects, min_side=4)      # a crop of any size is padded to TILE
+        detect = self._detect_packed if self.pack else self._detect
+        found, where = detect(model, arr, rects, min_side=4)      # a crop of any size is padded to TILE
         words = dedup([w for w, k in zip(found, where) if _centred_in(w, regions[k])])
         if outside:
             # page-tile words outside every region, unless they repeat a region's own word (one cut at its edge)
@@ -262,37 +284,86 @@ class DoctrWords:
                       and not any(_overlap(w, r) > 0.6 * min(_area(w), _area(r)) for r in words)]
         return words
 
+    def _pieces(self, rects, min_side):
+        """Each rectangle cut into TILE-px pieces (OVERLAP apart): (rect index, x0, y0, x1, y1)."""
+        step = TILE - OVERLAP
+        for k, (x0, y0, x1, y1) in enumerate(rects):
+            for y in range(y0, max(y0 + 1, y1 - OVERLAP), step):
+                for x in range(x0, max(x0 + 1, x1 - OVERLAP), step):
+                    px1, py1 = min(x + TILE, x1), min(y + TILE, y1)
+                    if px1 - x >= min_side and py1 - y >= min_side:
+                        yield k, x, y, px1, py1
+
     def _detect(self, model, arr, rects, min_side: int = 32):
         """Words in the rectangles *rects* of *arr*, each read in TILE-px tiles (OVERLAP apart, padded white,
         made a batch at a time), and the index of the rectangle each came from."""
-        step = TILE - OVERLAP
 
         def tiles():
-            for k, (x0, y0, x1, y1) in enumerate(rects):
-                for y in range(y0, max(y0 + 1, y1 - OVERLAP), step):
-                    for x in range(x0, max(x0 + 1, x1 - OVERLAP), step):
-                        t = arr[y:min(y + TILE, y1), x:min(x + TILE, x1)]
-                        if t.shape[0] < min_side or t.shape[1] < min_side:
-                            continue
-                        pad = np.full((TILE, TILE, 3), 255, np.uint8)
-                        pad[:t.shape[0], :t.shape[1]] = t
-                        yield pad, (x, y, k)
+            for k, x, y, x1, y1 in self._pieces(rects, min_side):
+                pad = np.full((TILE, TILE, 3), 255, np.uint8)
+                pad[:y1 - y, :x1 - x] = arr[y:y1, x:x1]
+                yield pad, [(k, x, y, x1, y1, 0, 0)], False
 
+        return self._run(model, tiles())
+
+    def _detect_packed(self, model, arr, rects, min_side: int = 4):
+        """As :meth:`_detect`, but the pieces of all rectangles are packed into shared tiles (shelves, tallest
+        first, PACK_GUTTER px of white between them), so a page of small regions takes a few tiles, not one
+        each.  A word is kept for the piece its centre falls in, clipped to it."""
+        pieces = list(self._pieces(rects, min_side))
+        G = self.PACK_GUTTER
+        layouts, cur, cx, sy, sh = [], None, 0, 0, 0
+        for i in sorted(range(len(pieces)), key=lambda i: -(pieces[i][4] - pieces[i][2])):
+            _, x0, y0, x1, y1 = pieces[i]
+            w, h = x1 - x0, y1 - y0
+            if cur is not None and cx + w > TILE:             # next shelf
+                sy, cx, sh = sy + sh + G, 0, 0
+            if cur is None or sy + h > TILE:                  # next tile
+                cur, cx, sy, sh = [], 0, 0, 0
+                layouts.append(cur)
+            cur.append((*pieces[i], cx, sy))
+            cx, sh = cx + w + G, max(sh, h)
+
+        def tiles():
+            for lay in layouts:
+                pad = np.full((TILE, TILE, 3), 255, np.uint8)
+                for k, x0, y0, x1, y1, tx, ty in lay:
+                    pad[ty:ty + y1 - y0, tx:tx + x1 - x0] = arr[y0:y1, x0:x1]
+                yield pad, lay, True
+
+        return self._run(model, tiles())
+
+    def _run(self, model, tiles):
+        """Run *tiles* ((TILE x TILE image, placed pieces, packed?)) through *model* a batch at a time.  A piece is
+        (rect index, x0, y0, x1, y1 on the page, tx, ty in the tile); a word goes to the piece its centre is in
+        (clipped to it) and is moved to page pixels."""
         words, where = [], []
 
         def run(batch):
-            doc = model([t for t, _ in batch])
-            for (_, (ox, oy, k)), page in zip(batch, doc.pages):
+            doc = model([t for t, _, _ in batch])
+            for (_, lay, packed), page in zip(batch, doc.pages):
                 for blk in page.blocks:
                     for ln in blk.lines:
                         for w in ln.words:
                             (a, b), (c, d) = w.geometry
-                            words.append(DetWord(ox + a * TILE, oy + b * TILE, ox + c * TILE,
-                                                 oy + d * TILE, float(w.confidence), w.value))
+                            bx0, by0, bx1, by1 = a * TILE, b * TILE, c * TILE, d * TILE
+                            if not packed:                    # a tile of one piece: as the page tiles always were
+                                k, x0, y0, x1, y1, tx, ty = lay[0]
+                            else:
+                                cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
+                                hit = [p for p in lay if p[5] <= cx < p[5] + p[3] - p[1] and p[6] <= cy < p[6] + p[4] - p[2]]
+                                if not hit:
+                                    continue                  # in a gutter
+                                k, x0, y0, x1, y1, tx, ty = hit[0]
+                                pw, ph = x1 - x0, y1 - y0
+                                bx0, bx1 = max(bx0, tx), min(bx1, tx + pw)
+                                by0, by1 = max(by0, ty), min(by1, ty + ph)
+                            words.append(DetWord(x0 - tx + bx0, y0 - ty + by0, x0 - tx + bx1, y0 - ty + by1,
+                                                 float(w.confidence), w.value))
                             where.append(k)
 
         batch = []
-        for item in tiles():
+        for item in tiles:
             self.timings["tiles"] = self.timings.get("tiles", 0) + 1
             batch.append(item)
             if len(batch) == self.batch_size:
@@ -301,6 +372,60 @@ class DoctrWords:
         if batch:
             run(batch)
         return words, where
+
+
+def _time_calls(obj, owner, name: str):
+    """Make *obj* (an nn.Module made for this predictor, e.g. docTR's PreProcessor, which overrides __call__)
+    add the seconds of its calls to *owner*.timings[name], by giving it a timing subclass of its own class."""
+    import time
+    base = type(obj)
+
+    class Timed(base):
+        def __call__(self, *args, **kwargs):
+            t0 = time.perf_counter()
+            out = base.__call__(self, *args, **kwargs)
+            t = owner.timings
+            t[name] = t.get(name, 0.0) + time.perf_counter() - t0
+            return out
+
+    Timed.__name__ = Timed.__qualname__ = base.__name__
+    try:
+        obj.__class__ = Timed
+    except TypeError:                                         # not a class that allows it: left untimed
+        pass
+
+
+class _TimedCall:
+    """A callable object (docTR's detection post-processor) whose calls add their seconds to its owner's
+    ``timings[name]``; every other attribute is the wrapped object's."""
+
+    def __init__(self, inner, owner, name):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_owner", owner)
+        object.__setattr__(self, "_name", name)
+
+    def __call__(self, *args, **kwargs):
+        import time
+        t0 = time.perf_counter()
+        out = self._inner(*args, **kwargs)
+        t = self._owner.timings
+        t[self._name] = t.get(self._name, 0.0) + time.perf_counter() - t0
+        return out
+
+    def __getattr__(self, k):
+        if k.startswith("__") or k in ("_inner", "_owner", "_name"):   # half-built (copy, unpickle): no recursion
+            raise AttributeError(k)
+        return getattr(self._inner, k)
+
+    def __reduce__(self):
+        return (_unwrapped, (self._inner,))                  # pickled or copied as the post-processor itself
+
+    def __setattr__(self, k, v):
+        setattr(self._inner, k, v)
+
+
+def _unwrapped(inner):
+    return inner
 
 
 def _area(w: DetWord) -> float:
