@@ -375,7 +375,8 @@ class DoctrWords:
                     for ln in blk.lines:
                         for w in ln.words:
                             (a, b), (c, d) = w.geometry
-                            bx0, by0, bx1, by1 = a * TILE, b * TILE, c * TILE, d * TILE
+                            # plain floats: placement is pure Python, and numpy scalars (or a tensor's) are slower
+                            bx0, by0, bx1, by1 = (float(v) * TILE for v in (a, b, c, d))
                             if not packed:                    # a tile of one piece: as the page tiles always were
                                 k, x0, y0, x1, y1, tx, ty = lay[0]
                             else:

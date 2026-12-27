@@ -1063,3 +1063,23 @@ def test_census_inside_record_names_the_test_each_block_met():
     rec = []
     wg.census_repair(_layout([full]), det, _Reader(det), Image.new("RGB", (800, 300), "white"), inside_record=rec)
     assert all(x["stage"] == "few unclaimed words" for x in rec)   # a few placement leftovers, nothing read
+
+
+def test_detected_words_carry_plain_floats():
+    import numpy as np
+    from PIL import ImageDraw
+    img = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(img).rectangle((20, 20, 80, 40), fill="black")
+
+    class Numpy(_InkModel):                                   # docTR's geometry comes as numpy scalars
+        def __call__(self, tiles):
+            doc = super().__call__(tiles)
+            for p in doc.pages:
+                for w in p.blocks[0].lines[0].words:
+                    (a, b), (c, d) = w.geometry
+                    w.geometry = ((np.float64(a), np.float64(b)), (np.float64(c), np.float64(d)))
+            return doc
+    w = wg.DoctrWords()
+    w._model = Numpy()
+    got = w(img)
+    assert got and all(type(v) is float for b in got for v in (b.x0, b.y0, b.x1, b.y1))
