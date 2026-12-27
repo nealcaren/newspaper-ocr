@@ -97,6 +97,7 @@ newspaper-ocr page.jp2 --model news_combo_fast            # bundled fine-tuned m
 newspaper-ocr *.jp2 --outdir results/ --output text       # batch to files
 newspaper-ocr issue.pdf --outdir results/                 # multi-page PDF, one file per page
 newspaper-ocr page.jp2 --backend mineru --markup raw      # keep VLM HTML tables/LaTeX (default: plain text)
+newspaper-ocr-ndnp BATCH --outdir NEW --finish             # replace an NDNP batch's ALTO (Chronicling America, Open ONI)
 ```
 
 See the **[detailed guide](docs/guide.md)** for PDF input, every detector and

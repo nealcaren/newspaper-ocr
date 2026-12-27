@@ -1027,6 +1027,54 @@ file's dictionary words with no word of the new one nearby are added, with
 their own boxes, in a `TextBlock` with `ID="TB.fill"` and `WC="0.30"`, so a
 replacement never loses a searchable word.
 
+**Replacing the OCR of a whole NDNP batch.** `newspaper-ocr-ndnp` does all of
+the above for every page of a batch as Chronicling America distributes it (a
+BagIt bag: `data/<lccn>/<reel>/<issue>/0001.jp2`, `0001.xml`, `0001.pdf` and
+the issue's METS):
+
+```bash
+newspaper-ocr-ndnp batch_ncu_adam_ver02 --outdir new/batch_ncu_adam_ver02 \
+    --backend glm-ocr --finish
+```
+
+For each `.jp2` with an ALTO file beside it, it writes a new ALTO file at the
+same path under `--outdir`:
+
+- with the old file's `PHYSICAL_IMG_NR` (NDNP's reel sequence number),
+  `fileName` and `TextBlock` language;
+- at the old file's page size: the dpi is worked out from the old `Page`
+  `WIDTH` and `HEIGHT` and the image (`inch1200` or `mm10`; pixel files stay
+  pixel). A page whose image is a different shape from its old ALTO (more than
+  1% apart across and down) is logged as an error and not written, rather than
+  written with every box in the wrong place. `--dpi` is used only for an old
+  file with no page size;
+- with the old file's missing dictionary words merged in (`--no-merge` to
+  leave them out).
+
+Word boxes come from `--word-geometry doctr` by default (needs
+`newspaper-ocr[words]`); every other backend option is as for `newspaper-ocr`.
+
+`--finish` then makes `--outdir` a complete batch: every other file is
+hard-linked from the batch (`--no-hardlinks` to copy; nothing writes to a file
+in place, so the batch is never changed), a page whose new file failed keeps
+its old ALTO (listed at the end), and the bag's `manifest-md5.txt`,
+`Payload-Oxum` and `tagmanifest-md5.txt` are updated for the new files. The
+issue METS files name the ALTO files but hold no checksums, so they are left as
+they are. The batch's PDFs still carry the old OCR as their text layer.
+
+On a cluster, run the pages as shards and finish once:
+
+```bash
+newspaper-ocr-ndnp BATCH --outdir NEW --shard $SLURM_ARRAY_TASK_ID/50 \
+    --skip-existing --log logs/$SLURM_ARRAY_TASK_ID.jsonl
+newspaper-ocr-ndnp BATCH --outdir NEW --finish-only     # after the array
+```
+
+Each log line has the page's status, seconds, units and dpi, the words written,
+the words the old file had and how many of them were kept. The same steps are
+in Python as `newspaper_ocr.ndnp.run_reocr`, `finish_batch` and `verify_bag`
+(which checks a bag's checksums and `Payload-Oxum`).
+
 Open ONI builds search text from `CONTENT` line by line and ignores
 `SUBS_CONTENT`, so on those sites a word broken across lines is found by
 neither half, whoever made the file.

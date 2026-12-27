@@ -19,64 +19,77 @@ def _word_geometry(name, det_model, reco_model):
     return DoctrWords(scope="regions" if name == "doctr-regions" else "page", **kw)
 
 
+def _pipeline_options(word_geometry_default="none"):
+    """The options that build the Pipeline, shared by both commands."""
+    options = [
+        click.option("--backend", "-b", default="tesseract",
+                     help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
+                          "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
+                          "(use --model to name the hosted model)"),
+        click.option("--detector", "-d", default="auto",
+                     help="Detection backend: auto (prefers doclayout_yolo, then paddlex, "
+                          "then as_yolo), doclayout_yolo, paddlex, mineru, mineru-vllm, "
+                          "mineru-http, as_yolo"),
+        click.option("--hole-fill-detector", default=None,
+                     help="Second detector whose boxes fill inked holes the main "
+                          "detector missed (e.g. doclayout_yolo)"),
+        click.option("--model", "-m", default=None,
+                     help="Custom model path (e.g., traineddata for Tesseract)"),
+        click.option("--model-dir", default=None,
+                     help="Model cache directory"),
+        click.option("--mode", default="region",
+                     help="Recognition mode: line or region (default: region)"),
+        click.option("--no-layout-processing", is_flag=True,
+                     help="Disable reading order post-processing"),
+        click.option("--no-text-cleaning", is_flag=True,
+                     help="Disable dehyphenation and line-joining post-processing"),
+        click.option("--spell-check", is_flag=True, default=False,
+                     help="Enable SymSpell spell correction post-processing (off by default)"),
+        click.option("--fallback", default=None,
+                     help="Fallback recognizer for low-confidence lines (e.g. glm-ocr)"),
+        click.option("--fallback-threshold", default=70, type=float,
+                     help="Confidence threshold (0-100) below which fallback is used (default: 70)"),
+        click.option("--no-residual", is_flag=True,
+                     help="Disable the residual second pass (on by default for region recognizers)"),
+        click.option("--no-short-read-check", is_flag=True,
+                     help="Don't re-read boxes a region recognizer read short (on by default "
+                          "when Tesseract is installed; extra reads on hosted APIs are billed)"),
+        click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]),
+                     help="plain (default): strip HTML tables, LaTeX and Markdown from "
+                          "VLM output; raw: keep the model's markup"),
+        click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
+                     help="Scripts treated as invented text on a Latin-script page. all "
+                          "(default): CJK, Cyrillic, Hebrew, Arabic, Indic, Thai, Tibetan; "
+                          "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
+                          "Arabic or Indic script; none: no script filtering (Greek is "
+                          "never treated as foreign)"),
+        click.option("--word-geometry", default=word_geometry_default, type=click.Choice(["none", "doctr", "doctr-regions"]),
+                     help="Word boxes for region recognizers: doctr detects every word on the "
+                          "page and lays the recognizer's words on them, and recovers text the "
+                          "layout lost (needs the [words] extra); doctr-regions reads each layout "
+                          "region on its own crop. Use with -o alto"),
+        click.option("--word-det-model", default=None,
+                     help="With --word-geometry doctr: docTR detection model, as an architecture "
+                          "name, or a model in docTR's Hub format: a local directory or "
+                          "hf:user/repo[@revision] "
+                          "(default: db_resnet50)"),
+        click.option("--word-reco-model", default=None,
+                     help="With --word-geometry doctr: docTR recognition model, as for "
+                          "--word-det-model (default: crnn_vgg16_bn)"),
+    ]
+
+    def apply(f):
+        for option in reversed(options):
+            f = option(f)
+        return f
+    return apply
+
+
 @click.command()
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
-@click.option("--backend", "-b", default="tesseract",
-              help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
-                   "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
-                   "(use --model to name the hosted model)")
-@click.option("--detector", "-d", default="auto",
-              help="Detection backend: auto (prefers doclayout_yolo, then paddlex, "
-                   "then as_yolo), doclayout_yolo, paddlex, mineru, mineru-vllm, "
-                   "mineru-http, as_yolo")
-@click.option("--hole-fill-detector", default=None,
-              help="Second detector whose boxes fill inked holes the main "
-                   "detector missed (e.g. doclayout_yolo)")
+@_pipeline_options()
 @click.option("--output", "-o", default="text",
               help="Output format: text, json, hocr, alto (NDNP ALTO v2), html")
-@click.option("--model", "-m", default=None,
-              help="Custom model path (e.g., traineddata for Tesseract)")
-@click.option("--model-dir", default=None,
-              help="Model cache directory")
-@click.option("--mode", default="region",
-              help="Recognition mode: line or region (default: region)")
-@click.option("--no-layout-processing", is_flag=True,
-              help="Disable reading order post-processing")
-@click.option("--no-text-cleaning", is_flag=True,
-              help="Disable dehyphenation and line-joining post-processing")
-@click.option("--spell-check", is_flag=True, default=False,
-              help="Enable SymSpell spell correction post-processing (off by default)")
-@click.option("--fallback", default=None,
-              help="Fallback recognizer for low-confidence lines (e.g. glm-ocr)")
-@click.option("--fallback-threshold", default=70, type=float,
-              help="Confidence threshold (0-100) below which fallback is used (default: 70)")
-@click.option("--no-residual", is_flag=True,
-              help="Disable the residual second pass (on by default for region recognizers)")
-@click.option("--no-short-read-check", is_flag=True,
-              help="Don't re-read boxes a region recognizer read short (on by default "
-                   "when Tesseract is installed; extra reads on hosted APIs are billed)")
-@click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]),
-              help="plain (default): strip HTML tables, LaTeX and Markdown from "
-                   "VLM output; raw: keep the model's markup")
-@click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
-              help="Scripts treated as invented text on a Latin-script page. all "
-                   "(default): CJK, Cyrillic, Hebrew, Arabic, Indic, Thai, Tibetan; "
-                   "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
-                   "Arabic or Indic script; none: no script filtering (Greek is "
-                   "never treated as foreign)")
-@click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr", "doctr-regions"]),
-              help="Word boxes for region recognizers: doctr detects every word on the "
-                   "page and lays the recognizer's words on them, and recovers text the "
-                   "layout lost (needs the [words] extra); doctr-regions reads each layout "
-                   "region on its own crop. Use with -o alto")
-@click.option("--word-det-model", default=None,
-              help="With --word-geometry doctr: docTR detection model, as an architecture "
-                   "name, or a model in docTR's Hub format: a local directory or "
-                   "hf:user/repo[@revision] "
-                   "(default: db_resnet50)")
-@click.option("--word-reco-model", default=None,
-              help="With --word-geometry doctr: docTR recognition model, as for "
-                   "--word-det-model (default: crnn_vgg16_bn)")
 @click.option("--outdir", default=None,
               help="Output directory (default: stdout)")
 @click.option("--rotate", default=0, type=click.Choice(["0", "90", "180", "270"]),
@@ -129,27 +142,6 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
     if (skip_existing or log_path or input_root) and not outdir:
         raise click.UsageError("--skip-existing, --log and --input-root need --outdir.")
 
-    from newspaper_ocr import Pipeline
-
-    # Build recognizer with mode
-    from newspaper_ocr.recognizers import RECOGNIZERS
-    import inspect
-    rec_cls = RECOGNIZERS.get(backend)
-    rec_kwargs = {}
-    params = inspect.signature(rec_cls.__init__).parameters
-    # --mode is line/region. Only Tesseract-style recognizers take it that
-    # way; GLM-OCR's own `mode` picks api/local, so leave its default alone.
-    if "mode" in params and params["mode"].default in ("line", "region"):
-        rec_kwargs["mode"] = mode
-    if model:
-        # Route model arg to the right param
-        if "model" in params:
-            rec_kwargs["model"] = model
-        elif "model_dir" in params:
-            rec_kwargs["model_dir"] = model
-
-    recognizer = rec_cls(**rec_kwargs)
-
     formatter = output
     if output == "alto":
         # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
@@ -157,23 +149,11 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         from newspaper_ocr.formatters.alto import AltoFormatter
         formatter = AltoFormatter(dpi=dpi)
 
-    pipe = Pipeline(
-        detector=detector,
-        hole_fill_detector=hole_fill_detector,
-        recognizer=recognizer,
-        output=formatter,
-        model_cache_dir=model_dir,
-        layout_processing=not no_layout_processing,
-        text_cleaning=not no_text_cleaning,
-        spell_check=spell_check,
-        fallback=fallback,
-        fallback_threshold=fallback_threshold,
-        residual_ocr=False if no_residual else "auto",
-        short_read_check=False if no_short_read_check else "auto",
-        markup=markup,
-        foreign_scripts=foreign_scripts,
-        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model),
-    )
+    pipe = _build_pipeline(
+        formatter, backend, detector, hole_fill_detector, model, model_dir, mode,
+        no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
+        no_residual, no_short_read_check, markup, foreign_scripts, word_geometry,
+        word_det_model, word_reco_model)
 
     if outdir:
         from newspaper_ocr.batch import run_batch
@@ -216,6 +196,52 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
             click.echo(pipe.ocr(image_path))
 
 
+def _build_pipeline(output, backend, detector, hole_fill_detector, model, model_dir, mode,
+                    no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
+                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry,
+                    word_det_model, word_reco_model):
+    """The Pipeline for the options of :func:`_pipeline_options`, formatting with *output*."""
+    from newspaper_ocr import Pipeline
+
+    # Build recognizer with mode
+    from newspaper_ocr.recognizers import RECOGNIZERS
+    import inspect
+    rec_cls = RECOGNIZERS.get(backend)
+    rec_kwargs = {}
+    params = inspect.signature(rec_cls.__init__).parameters
+    # --mode is line/region. Only Tesseract-style recognizers take it that
+    # way; GLM-OCR's own `mode` picks api/local, so leave its default alone.
+    if "mode" in params and params["mode"].default in ("line", "region"):
+        rec_kwargs["mode"] = mode
+    if model:
+        # Route model arg to the right param
+        if "model" in params:
+            rec_kwargs["model"] = model
+        elif "model_dir" in params:
+            rec_kwargs["model_dir"] = model
+
+    recognizer = rec_cls(**rec_kwargs)
+
+    pipe = Pipeline(
+        detector=detector,
+        hole_fill_detector=hole_fill_detector,
+        recognizer=recognizer,
+        output=output,
+        model_cache_dir=model_dir,
+        layout_processing=not no_layout_processing,
+        text_cleaning=not no_text_cleaning,
+        spell_check=spell_check,
+        fallback=fallback,
+        fallback_threshold=fallback_threshold,
+        residual_ocr=False if no_residual else "auto",
+        short_read_check=False if no_short_read_check else "auto",
+        markup=markup,
+        foreign_scripts=foreign_scripts,
+        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model),
+    )
+    return pipe
+
+
 def _parse_shard(spec: str) -> tuple[int, int]:
     """Turn ``I/N`` into ``(I, N)``, checking 0 <= I < N."""
     try:
@@ -250,3 +276,93 @@ def _parse_pages(spec: str) -> list[int]:
         raise click.BadParameter(f"invalid page spec {spec!r}; use e.g. 1-3,7",
                                  param_hint="--pages")
     return numbers
+
+
+@click.command()
+@click.argument("batch", type=click.Path(exists=True, file_okay=False))
+@click.option("--outdir", required=True, type=click.Path(file_okay=False),
+              help="Where the new batch goes: each page's ALTO file at its path in BATCH")
+@_pipeline_options(word_geometry_default="doctr")
+@click.option("--no-merge", is_flag=True,
+              help="Don't keep the old ALTO file's dictionary words that the new OCR has "
+                   "nothing near (kept by default, so no searchable word is lost)")
+@click.option("--dpi", default=None, type=float,
+              help="Page image resolution, only for pages whose old ALTO file gives no page "
+                   "size (otherwise it comes from the old file and the image)")
+@click.option("--finish", is_flag=True,
+              help="After the pages, copy the rest of BATCH into --outdir (pages that failed keep "
+                   "their old ALTO) and update the bag's checksums, so --outdir is a complete batch")
+@click.option("--finish-only", is_flag=True,
+              help="Only do the --finish step, e.g. once every --shard of a job array is done")
+@click.option("--no-hardlinks", is_flag=True,
+              help="With --finish: copy files instead of hard-linking them")
+@click.option("--shard", default=None,
+              help="Process only shard I of N pages, as I/N (0-based), e.g. $SLURM_ARRAY_TASK_ID/50")
+@click.option("--skip-existing", is_flag=True,
+              help="Skip pages whose new ALTO file already exists")
+@click.option("--log", "log_path", default=None, type=click.Path(),
+              help="Append one JSON line per page (status, seconds, dpi, words, words kept "
+                   "from the old file, error) to this file")
+def ndnp(batch, outdir, no_merge, dpi, finish, finish_only, no_hardlinks, shard, skip_existing, log_path,
+         **pipeline_opts):
+    """Replace the OCR of an NDNP batch (Chronicling America, Open ONI).
+
+    Writes a new ALTO file for every page image (.jp2) in BATCH that has one,
+    at the same path under --outdir, keeping the old file's PHYSICAL_IMG_NR,
+    file name, language and page size. Word boxes come from --word-geometry
+    doctr by default (needs newspaper-ocr[words]).
+
+    \b
+    Examples:
+      newspaper-ocr-ndnp batch_ncu_adam_ver02 --outdir new/batch_ncu_adam_ver02 \\
+          --backend glm-ocr --finish
+      newspaper-ocr-ndnp BATCH --outdir NEW --shard $SLURM_ARRAY_TASK_ID/50 \\
+          --skip-existing --log NEW.log/$SLURM_ARRAY_TASK_ID.jsonl
+      newspaper-ocr-ndnp BATCH --outdir NEW --finish-only   # once all shards are done
+    """
+    from newspaper_ocr import ndnp as nd
+
+    if finish_only and (shard or skip_existing):
+        raise click.UsageError("--finish-only does no OCR; drop --shard and --skip-existing.")
+    if finish and shard:
+        raise click.UsageError("--finish completes the whole batch; with --shard, run --finish-only "
+                               "once all shards are done.")
+    try:
+        nd._check_dirs(Path(batch), Path(outdir))
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--outdir")
+
+    failed = 0
+    if not finish_only:
+        pipe = _build_pipeline("alto", **pipeline_opts)
+
+        def progress(record):
+            line = f"{record['status']:7} {record['seconds']:7.1f}s {record['source']}"
+            if record["status"] == "ok":
+                line += (f"  {record['words']} words, {record['merged']} kept from the old file"
+                         f" ({record['old_words']} there), {record['dpi'] or 'pixel'} dpi")
+            if record.get("reason"):
+                line += f"  ({record['reason']})"
+            if record.get("error"):
+                line += f"  {record['error']}"
+            click.echo(line, err=True)
+
+        summary = nd.run_reocr(
+            pipe, batch, outdir, merge=not no_merge, skip_existing=skip_existing,
+            shard=_parse_shard(shard) if shard else None, log_path=log_path, fallback_dpi=dpi,
+            on_page=progress)
+        counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
+        click.echo(f"Pages done in {summary.seconds:.0f}s: {counts or 'nothing to do'}", err=True)
+        failed = summary.errors
+
+    if finish or finish_only:
+        done = nd.finish_batch(batch, outdir, hardlinks=not no_hardlinks)
+        click.echo(f"Finished {outdir}: {done.replaced} page ALTO files replaced, "
+                   f"{len(done.kept_old_ocr)} kept their old OCR, {done.copied} files copied from the batch"
+                   + (f"; updated {', '.join(done.manifests)}" if done.manifests else ""), err=True)
+        for rel in done.kept_old_ocr[:20]:
+            click.echo(f"  old OCR kept: {rel}", err=True)
+        if len(done.kept_old_ocr) > 20:
+            click.echo(f"  ... and {len(done.kept_old_ocr) - 20} more", err=True)
+    if failed:
+        sys.exit(1)
