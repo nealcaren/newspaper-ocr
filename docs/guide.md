@@ -915,6 +915,19 @@ America pages (1865–1890), it put 92.5% of held-out words in their true box, a
 against 4.1 s per page on an L40S. The text census still gets the page's words outside every region from page tiles. The crops are packed into shared tiles (24 px of white between them), about 18 per page instead of one per
 region: on those pages placement was unchanged and an L40S page went from 6.6 to 4.5 s. `DoctrWords(scope="regions",
 pack=False)` gives each region its own tile.
+
+**Speed.** On an L40S, a packed page's GPU work is about 1.1 s, and the rest is CPU work that `DoctrWords` can move or
+spread:
+- `gpu_prep=True` prepares detection tiles and word crops on the GPU. A batch's crops go up as one tensor, and each is
+  resized as docTR resizes it (bilinear, antialiased, rounded to uint8 levels). On CPU, the reads on two review pages
+  were identical to docTR's own path (3,182/3,182 and 5,530/5,530). On CUDA, interpolation can differ by a rounding
+  level, so check reads before relying on that. `gpu_prep="batched"` resamples all of a batch's crops in one call:
+  faster, but about 1% of reads change.
+- `post_threads=4` runs the detector's post-processing (OpenCV contours) one tile per thread. The boxes are
+  identical.
+- `reco_amp=True` runs the recognizer under bf16 autocast on CUDA (it does nothing on CPU), decoding its logits in
+  float32.
+- `timings` (and the pipeline's debug log) show the seconds per stage.
 It needs `pip install "newspaper-ocr[words]"` (docTR and wordfreq).
 
 **Fine-tuned docTR models.** docTR's pretrained `db_resnet50` (detection) and

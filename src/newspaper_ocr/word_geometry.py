@@ -133,7 +133,8 @@ class DoctrWords:
 
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
                  reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
-                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool | None = None):
+                 scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool | None = None,
+                 gpu_prep: bool | str = False, post_threads: int = 1, reco_amp: bool = False):
         if scope not in ("page", "regions"):
             raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
         self.scope = scope
@@ -142,6 +143,11 @@ class DoctrWords:
         # packing is on by default for region crops: on E15 it left placement unchanged (anchors 66.5%,
         # hold-out 95.15% vs 95.12%) and cut an L40S page from 6.6 to 4.5 s (87 -> 18 tiles)
         self.reco_batch_size, self.amp = reco_batch_size, bool(amp)
+        if isinstance(post_threads, bool) or not isinstance(post_threads, int) or post_threads < 1:
+            raise ValueError(f"post_threads must be a positive int; got {post_threads!r}")
+        if gpu_prep not in (False, True, "batched"):
+            raise ValueError(f'gpu_prep must be False, True or "batched"; got {gpu_prep!r}')
+        self.gpu_prep, self.post_threads, self.reco_amp = gpu_prep, post_threads, bool(reco_amp)
         self.pack = (scope == "regions") if pack is None else bool(pack)
         import threading
         self._tl = threading.local()                         # timings, per thread: pages can run in parallel
@@ -172,15 +178,23 @@ class DoctrWords:
             except ImportError as e:  # pragma: no cover - depends on the extra
                 raise ImportError('word geometry needs docTR: pip install "newspaper-ocr[words]"') from e
             det_model = load_doctr_model(self.det_arch, "detection")
-            if not isinstance(self.det_arch, (str, Path)) and (self.det_params or
-                                                               isinstance(getattr(det_model, "postprocessor", None), _TimedCall)):
-                import copy
-                det_model = copy.copy(det_model)                # a model passed in is left as it was
+            import copy
+            if not isinstance(self.det_arch, (str, Path)) and (self.det_params or self.post_threads > 1 or
+                                                               isinstance(getattr(det_model, "postprocessor", None), _Proxy)):
+                det_model = copy.copy(det_model)                # a model passed in is left as it was,
+                pp0 = getattr(det_model, "postprocessor", None)   # its post-processor included (docTR sets it up)
+                while isinstance(pp0, _Proxy):
+                    pp0 = pp0._inner
+                if pp0 is not None:
+                    det_model.postprocessor = copy.copy(pp0)
+            reco_model = load_doctr_model(self.reco_arch, "recognition")
+            if self.reco_amp and not isinstance(self.reco_arch, (str, Path)):
+                reco_model = copy.copy(reco_model)
             model = ocr_predictor(det_model,
-                                  load_doctr_model(self.reco_arch, "recognition"), pretrained=True,
+                                  reco_model, pretrained=True,
                                   assume_straight_pages=True, det_bs=self.batch_size, reco_bs=self.reco_batch_size)
             det = model.det_predictor.model
-            if isinstance(det.postprocessor, _TimedCall):      # a model object another DoctrWords timed before
+            while isinstance(det.postprocessor, _Proxy):      # a model object another DoctrWords wrapped before
                 det.postprocessor = det.postprocessor._inner
             pp = det.postprocessor
             if self.det_params:                               # a copy: the model's own post-processor is left alone
@@ -196,10 +210,20 @@ class DoctrWords:
             cuda = self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available())
             if cuda:
                 model = model.cuda()
-            # time detection and recognition separately; bf16 autocast (amp) on detection only: docTR 1.2.0's
-            # CRNN post-processing doesn't convert bf16 logits back before numpy
+            if self.gpu_prep:                                 # tiles and word crops prepared on the model's device
+                device = torch.device("cuda" if cuda else "cpu")
+                _prep_on_device(model.det_predictor.pre_processor, device, "detection")
+                _prep_on_device(model.reco_predictor.pre_processor, device, "recognition",
+                                exact=self.gpu_prep != "batched")
+            if self.post_threads > 1 and getattr(det, "postprocessor", None) is not None:
+                det.postprocessor = _ThreadedPost(det.postprocessor, self.post_threads)
+            reco = getattr(model.reco_predictor, "model", None)
+            if self.reco_amp and getattr(reco, "postprocessor", None) is not None:
+                reco.postprocessor = _FloatLogits(reco.postprocessor)   # docTR decodes logits with numpy: no bf16
+            # time detection and recognition separately; bf16 autocast for detection with amp, for recognition
+            # with reco_amp
             self._timed(model.det_predictor, "detection", amp=self.amp and cuda, cuda=cuda)
-            self._timed(model.reco_predictor, "recognition", amp=False, cuda=cuda)
+            self._timed(model.reco_predictor, "recognition", amp=self.reco_amp and cuda, cuda=cuda)
             # inside those: preprocessing (resize, normalise, batch) and detection post-processing (on the CPU)
             for pred, name in ((model.det_predictor, "det_prep"), (model.reco_predictor, "reco_prep")):
                 if getattr(pred, "pre_processor", None) is not None:
@@ -226,7 +250,8 @@ class DoctrWords:
     def __setstate__(self, state):
         import threading
         # options added since an instance may have been pickled
-        self.__dict__.update(dict(scope="page", det_params={}, reco_batch_size=512, amp=False, pack=False), **state)
+        self.__dict__.update(dict(scope="page", det_params={}, reco_batch_size=512, amp=False, pack=False,
+                                  gpu_prep=False, post_threads=1, reco_amp=False), **state)
         self._tl = threading.local()
 
     def _timed(self, predictor, name: str, amp: bool, cuda: bool):
@@ -399,14 +424,146 @@ def _time_calls(obj, owner, name: str):
         pass
 
 
-class _TimedCall:
-    """A callable object (docTR's detection post-processor) whose calls add their seconds to its owner's
-    ``timings[name]``; every other attribute is the wrapped object's."""
+class _Proxy:
+    """A wrapper around a docTR post-processor: calls go through ``__call__``; every other attribute (and
+    pickling or copying) is the wrapped object's."""
+
+    def __init__(self, inner, **extra):
+        object.__setattr__(self, "_inner", inner)
+        for k, v in extra.items():
+            object.__setattr__(self, k, v)
+
+    def __call__(self, *args, **kwargs):
+        return self._inner(*args, **kwargs)
+
+    def __getattr__(self, k):
+        if k.startswith("__") or k in ("_inner", "_owner", "_name", "_pool"):
+            raise AttributeError(k)                            # half-built (copy, unpickle): no recursion
+        return getattr(self._inner, k)
+
+    def __setattr__(self, k, v):
+        setattr(self._inner, k, v)
+
+    def __reduce__(self):
+        return (_unwrapped, (self._inner,))                  # pickled or copied as the post-processor itself
+
+
+class _ThreadedPost(_Proxy):
+    """Detection post-processing (contours and box scores, on the CPU; OpenCV releases the GIL) of a batch's
+    probability maps, one tile per thread.  The boxes are exactly the unthreaded ones."""
+
+    def __init__(self, inner, threads):
+        from concurrent.futures import ThreadPoolExecutor
+        super().__init__(inner, _pool=ThreadPoolExecutor(max_workers=threads))
+
+    def __call__(self, proba_map):
+        if len(proba_map) < 2:
+            return self._inner(proba_map)
+        return list(self._pool.map(lambda i: self._inner(proba_map[i:i + 1])[0], range(len(proba_map))))
+
+
+class _FloatLogits(_Proxy):
+    """Recognition post-processing on float32 logits (bf16 under autocast; docTR decodes them with numpy)."""
+
+    def __call__(self, logits, *args, **kwargs):
+        return self._inner(logits.float(), *args, **kwargs)
+
+
+def _prep_on_device(pre, device, kind: str, exact: bool = True):
+    """Give docTR's PreProcessor *pre* a subclass of its class that prepares inputs on *device* (see
+    :func:`_detection_batches` and :func:`_recognition_batches`); anything else goes the usual way."""
+    base = type(pre)
+    prep = _detection_batches if kind == "detection" else (
+        lambda p, x, d: _recognition_batches(p, x, d, exact=exact))
+
+    class OnDevice(base):
+        def __call__(self, x, *args, **kwargs):
+            if (isinstance(x, (list, tuple)) and x and not args and not kwargs
+                    and all(isinstance(a, np.ndarray) and a.ndim == 3 and a.dtype == np.uint8 for a in x)):
+                out = prep(self, x, device)
+                if out is not None:
+                    return out
+            return base.__call__(self, x, *args, **kwargs)
+
+    OnDevice.__name__ = OnDevice.__qualname__ = base.__name__
+    pre.__class__ = OnDevice
+
+
+def _normalise(pre, t):
+    import torch
+    m = torch.as_tensor(pre.normalize.mean, dtype=t.dtype, device=t.device).view(1, -1, 1, 1)
+    s = torch.as_tensor(pre.normalize.std, dtype=t.dtype, device=t.device).view(1, -1, 1, 1)
+    return (t - m) / s
+
+
+def _detection_batches(pre, tiles, device):
+    """Tiles already at the model's size (DoctrWords pads them to TILE): moved as uint8, then /255 and
+    normalised on the device, batched as docTR batches them.  None (the usual path) for any other size."""
+    import torch
+    if getattr(pre.resize, "return_padding_mask", False) or any(t.shape[:2] != tuple(pre.resize.size) for t in tiles):
+        return None
+    x = torch.from_numpy(np.stack(tiles)).to(device).permute(0, 3, 1, 2).float().div(255)
+    return list(_normalise(pre, x).split(pre.batch_size))
+
+
+def _recognition_batches(pre, crops, device, exact: bool = True):
+    """Word crops resized as docTR's recognition preprocessing does (aspect ratio kept, fitted into the
+    model's H x W, zero padding right and bottom), on *device*: the crops of a batch go up as one padded
+    tensor.  *exact*: each is resized as docTR resizes it (bilinear, antialiased, rounded to uint8 levels),
+    one small resize per crop; otherwise all are resampled at once with roi_align (bilinear, averaging over
+    each output pixel's footprint when shrinking), faster but not numerically docTR's (about 1% of reads
+    differ, both ways)."""
+    import torch
+    from torchvision.ops import roi_align
+    if getattr(pre.resize, "return_padding_mask", False) or getattr(pre.resize, "symmetric_pad", False) \
+            or not getattr(pre.resize, "preserve_aspect_ratio", False):
+        return None
+    H, W = pre.resize.size
+    out = []
+    for k in range(0, len(crops), pre.batch_size):
+        chunk = crops[k:k + pre.batch_size]
+        hs = np.array([c.shape[0] for c in chunk])
+        ws = np.array([c.shape[1] for c in chunk])
+        if (hs < 1).any() or (ws < 1).any():
+            return None
+        buf = np.zeros((len(chunk), hs.max() + 1, ws.max() + 1, 3), np.uint8)
+        for i, c in enumerate(chunk):
+            h, w = c.shape[:2]
+            buf[i, :h, :w] = c
+            buf[i, h, :w] = c[-1]                             # the edge repeated, so sampling at it isn't darkened
+            buf[i, :h + 1, w] = buf[i, :h + 1, w - 1]
+        t = torch.from_numpy(buf).to(device).permute(0, 3, 1, 2).float()
+        ratio, target = hs / ws, H / W
+        th = np.where(ratio < target, np.maximum((W * ratio).astype(int), 1), H)
+        tw = np.where(ratio > target, np.maximum((H / ratio).astype(int), 1), W)
+        if exact:
+            # docTR's own resize (bilinear, antialiased, rounded back to uint8) of each crop, on the device
+            import torch.nn.functional as F
+            r = torch.zeros((len(chunk), 3, H, W), device=device)
+            for i in range(len(chunk)):
+                c = t[i:i + 1, :, :hs[i], :ws[i]]
+                if (th[i], tw[i]) != (hs[i], ws[i]):
+                    c = F.interpolate(c, size=(int(th[i]), int(tw[i])), mode="bilinear", align_corners=False,
+                                      antialias=True).round_().clamp_(0, 255)
+                r[i, :, :th[i], :tw[i]] = c[0]
+            out.append(_normalise(pre, r.div(255)))
+            continue
+        # the box on the crop whose H x W sampling grid puts the crop's th x tw in the top-left corner
+        n = len(chunk)
+        rois = torch.tensor(np.stack([np.arange(n), np.zeros(n), np.zeros(n), ws * W / tw, hs * H / th], 1),
+                            dtype=torch.float32, device=device)
+        r = roi_align(t, rois, (H, W), spatial_scale=1.0, sampling_ratio=-1, aligned=True)
+        keep = ((torch.arange(H, device=device).view(1, H, 1) < torch.as_tensor(th, device=device).view(-1, 1, 1))
+                & (torch.arange(W, device=device).view(1, 1, W) < torch.as_tensor(tw, device=device).view(-1, 1, 1)))
+        out.append(_normalise(pre, (r * keep.unsqueeze(1)).div(255)))
+    return out
+
+
+class _TimedCall(_Proxy):
+    """A post-processor whose calls add their seconds to its owner's ``timings[name]``."""
 
     def __init__(self, inner, owner, name):
-        object.__setattr__(self, "_inner", inner)
-        object.__setattr__(self, "_owner", owner)
-        object.__setattr__(self, "_name", name)
+        super().__init__(inner, _owner=owner, _name=name)
 
     def __call__(self, *args, **kwargs):
         import time
@@ -416,16 +573,6 @@ class _TimedCall:
         t[self._name] = t.get(self._name, 0.0) + time.perf_counter() - t0
         return out
 
-    def __getattr__(self, k):
-        if k.startswith("__") or k in ("_inner", "_owner", "_name"):   # half-built (copy, unpickle): no recursion
-            raise AttributeError(k)
-        return getattr(self._inner, k)
-
-    def __reduce__(self):
-        return (_unwrapped, (self._inner,))                  # pickled or copied as the post-processor itself
-
-    def __setattr__(self, k, v):
-        setattr(self._inner, k, v)
 
 
 def _unwrapped(inner):
