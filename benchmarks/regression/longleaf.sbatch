@@ -63,6 +63,31 @@ case "$CONFIG" in
     done
     [[ ${models:-} == *'"glm-ocr"'* ]] || { echo "vLLM never came up"; exit 1; }
     EXTRA=(--server "http://127.0.0.1:$PORT/v1" --served-name glm-ocr) ;;
+  doclayout-chandra-vllm)
+    # Chandra OCR 2 reading DocLayout's regions. bench.py runs in the GLM env
+    # (newspaper-ocr + DocLayout); the server runs from the vLLM 0.17.0 venv that
+    # benchmarks/newsbench/setup_envs.sh builds for chandra2, which is the
+    # version Datalab's chandra_vllm pins. Flags are chandra_vllm's (L40: 48 GB).
+    ENV=${GLM_ENV:-$W/envs/as-reocr-glm}
+    set +eu; conda activate "$ENV"; set -eu
+    [ "${CONDA_PREFIX:-}" = "$ENV" ] || { echo "conda activate $ENV failed"; exit 1; }
+    CHANDRA_VLLM=${CHANDRA_VLLM:-$REPO/benchmarks/newsbench/envs/chandra/bin/vllm}
+    [ -x "$CHANDRA_VLLM" ] || { echo "no $CHANDRA_VLLM; run benchmarks/newsbench/setup_envs.sh chandra2"; exit 1; }
+    PORT=$((20000 + SLURM_JOB_ID % 20000))
+    setsid "$CHANDRA_VLLM" serve datalab-to/chandra-ocr-2 --served-model-name chandra --port "$PORT" \
+      --dtype bfloat16 --no-enforce-eager --max-model-len 18000 --max-num-seqs 64 \
+      --max-num-batched-tokens 8192 --gpu-memory-utilization 0.85 --enable-prefix-caching \
+      --mm-processor-kwargs '{"min_pixels":3136,"max_pixels":6291456}' \
+      > "logs/vllm-$SLURM_JOB_ID.log" 2>&1 &
+    SERVER_PID=$!
+    for _ in $(seq 180); do
+      kill -0 "$SERVER_PID" 2>/dev/null || { echo "vLLM died"; tail -20 "logs/vllm-$SLURM_JOB_ID.log"; exit 1; }
+      models=$(curl -sf "http://127.0.0.1:$PORT/v1/models" 2>/dev/null || true)
+      [[ $models == *'"chandra"'* ]] && break
+      sleep 5
+    done
+    [[ ${models:-} == *'"chandra"'* ]] || { echo "vLLM never came up"; exit 1; }
+    EXTRA=(--server "http://127.0.0.1:$PORT/v1" --served-name chandra) ;;
   mineru-dl)
     ENV=${MINERU_ENV:-$W/envs/as-reocr}
     set +eu; conda activate "$ENV"; set -eu

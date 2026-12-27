@@ -200,3 +200,37 @@ def test_recognizer_kw_merges_over_defaults():
     rec = bench.build_pipeline("doclayout-glm-vllm", a).recognizer
     assert rec.max_tokens == 1024
     assert rec.extra_body == {"temperature": 0, "repetition_detection": {"min_count": 32}}
+
+
+def test_chandra_config_uses_chandras_request():
+    from types import SimpleNamespace
+    a = SimpleNamespace(pipeline_kw=None, server=None, served_name=None, concurrency=4,
+                        recognizer_kw=None)
+    pipe = bench.build_pipeline("doclayout-chandra-vllm", a)
+    rec = pipe.recognizer
+    assert rec.model == "chandra" and rec.prompt.startswith("OCR this image to HTML.")
+    assert rec.extra_body == {"temperature": 0, "top_p": 0.1}
+    assert pipe.markup == "plain"          # Chandra answers in HTML
+    # the scale limits are recognizer settings, so they key the read cache
+    settings = bench.fingerprint(rec)["settings"]
+    assert settings["scale_max_pixels"] == 3072 * 2048 and settings["scale_grid"] == 28
+
+
+def test_chandra_scale():
+    assert bench.chandra_scale((600, 40)) == (868, 56)          # small crops are enlarged
+    w, h = bench.chandra_scale((5000, 7000))                    # large ones shrunk
+    assert w % 28 == 0 and h % 28 == 0 and w * h <= 3072 * 2048
+    assert bench.chandra_scale((1792, 28)) == (1792, 28)        # already on the grid
+
+
+def test_chandra_recognizer_sends_the_scaled_crop(monkeypatch):
+    from types import SimpleNamespace
+    from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+    seen = []
+    monkeypatch.setattr(OpenAiCompatRecognizer, "_recognize_api",
+                        lambda self, image: seen.append(image.size) or "x")
+    a = SimpleNamespace(pipeline_kw=None, server=None, served_name=None, concurrency=1,
+                        recognizer_kw=None)
+    rec = bench.build_pipeline("doclayout-chandra-vllm", a).recognizer
+    rec._recognize_api(Image.new("RGB", (600, 40)))
+    assert seen == [(868, 56)]

@@ -29,6 +29,9 @@ setup() {
     chandra2)                # chandra_vllm runs the vllm/vllm-openai:v0.17.0 image; no docker here
       [ -f envs/chandra/.ok ] && return
       mk chandra; pipin chandra "vllm==0.17.0" "chandra-ocr==0.3.0"; check_cuda chandra; touch envs/chandra/.ok ;;
+    glm-ocr|glm-ocr-8k)      # the harness's GLM-OCR env runs vLLM 0.31 (for its MTP weights)
+      [ -f envs/glm/.ok ] && return
+      mk glm; pipin glm "vllm>=0.31,<0.32" pillow; check_cuda glm; touch envs/glm/.ok ;;
     paddleocr-vl-1.8)        # PaddleOCRVL(pipeline_version="v1.8"), paddle-native inference
       [ -f envs/paddle/.ok ] && return
       mk paddle
@@ -54,7 +57,7 @@ setup() {
 }
 
 if [ "${1:-}" = all ]; then
-  for m in ovisocr3 dots-mocr chandra2 paddleocr-vl-1.8 minicpm-ocr; do setup "$m"; done
+  for m in ovisocr3 dots-mocr chandra2 glm-ocr paddleocr-vl-1.8 minicpm-ocr; do setup "$m"; done
 else
   setup "${1:?usage: setup_envs.sh <model>|all}"
 fi
