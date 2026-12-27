@@ -1,4 +1,6 @@
 """Word geometry: region reads laid on detected words (newspaper_ocr.word_geometry)."""
+import pickle
+
 import pytest
 from PIL import Image
 
@@ -1125,3 +1127,12 @@ def test_census_inside_takes_a_clean_read_of_garbled_small_type():
     rec = []                                     # the detector read it cleanly too: no excuse for low support
     wg.census_repair(_layout([r]), det, Clean(det), page, inside_record=rec, inside_options=dict(clean_read=1.01))
     assert [x["stage"] for x in rec] == ["read not supported by the detector"]
+
+
+def test_gpu_prep_and_reco_amp_default_to_auto():
+    w = wg.DoctrWords()
+    assert (w.gpu_prep, w.reco_amp) == ("auto", "auto")
+    with pytest.raises(ValueError):
+        wg.DoctrWords(reco_amp="yes")
+    w2 = pickle.loads(pickle.dumps(w))
+    assert (w2.gpu_prep, w2.reco_amp) == ("auto", "auto")

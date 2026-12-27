@@ -917,14 +917,17 @@ region: on those pages placement was unchanged and an L40S page went from 6.6 to
 pack=False)` gives each region its own tile.
 
 **Speed.** On an L40S, a packed page's GPU work is about 1.1 s, and the rest is CPU work that `DoctrWords` can move or
-spread:
+spread. On CUDA the defaults (`gpu_prep="auto"`, `reco_amp="auto"`) are `gpu_prep="batched"` and `reco_amp=True`: on
+the 38 E15 pages placement was unchanged (anchors 66.5%, hold-out 95.11% against 95.15%) and a page went from 3.2 to
+2.0 s, 3,094 pages an hour with 4 processes per L40S. On the CPU both are off. Each can be set:
 - `gpu_prep=True` prepares detection tiles and word crops on the GPU. A batch's crops go up as one tensor, and each is
   resized as docTR resizes it (bilinear, antialiased, rounded to uint8 levels). On CPU, the reads on two review pages
   were identical to docTR's own path (3,182/3,182 and 5,530/5,530). On CUDA, interpolation can differ by a rounding
   level, so check reads before relying on that. `gpu_prep="batched"` resamples all of a batch's crops in one call:
   faster, but about 1% of reads change.
 - `post_threads=4` runs the detector's post-processing (OpenCV contours) one tile per thread. The boxes are
-  identical.
+  identical, but with several processes per GPU the threads compete for cores (4x slower post-processing on an
+  8-core L40S node with 4 processes), so leave it at 1 there.
 - `reco_amp=True` runs the recognizer under bf16 autocast on CUDA (it does nothing on CPU), decoding its logits in
   float32.
 - `timings` (and the pipeline's debug log) show the seconds per stage.

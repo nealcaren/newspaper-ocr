@@ -134,7 +134,7 @@ class DoctrWords:
     def __init__(self, device: str = "auto", det_arch="db_resnet50",
                  reco_arch="crnn_vgg16_bn", batch_size: int = 16, det_params: dict | None = None,
                  scope: str = "page", reco_batch_size: int = 512, amp: bool = False, pack: bool | None = None,
-                 gpu_prep: bool | str = False, post_threads: int = 1, reco_amp: bool = False):
+                 gpu_prep: bool | str = "auto", post_threads: int = 1, reco_amp: bool | str = "auto"):
         if scope not in ("page", "regions"):
             raise ValueError(f'scope must be "page" or "regions"; got {scope!r}')
         self.scope = scope
@@ -145,9 +145,11 @@ class DoctrWords:
         self.reco_batch_size, self.amp = reco_batch_size, bool(amp)
         if isinstance(post_threads, bool) or not isinstance(post_threads, int) or post_threads < 1:
             raise ValueError(f"post_threads must be a positive int; got {post_threads!r}")
-        if gpu_prep not in (False, True, "batched"):
-            raise ValueError(f'gpu_prep must be False, True or "batched"; got {gpu_prep!r}')
-        self.gpu_prep, self.post_threads, self.reco_amp = gpu_prep, post_threads, bool(reco_amp)
+        if gpu_prep not in (False, True, "batched", "auto"):
+            raise ValueError(f'gpu_prep must be False, True, "batched" or "auto"; got {gpu_prep!r}')
+        if reco_amp not in (False, True, "auto"):
+            raise ValueError(f'reco_amp must be False, True or "auto"; got {reco_amp!r}')
+        self.gpu_prep, self.post_threads, self.reco_amp = gpu_prep, post_threads, reco_amp
         self.pack = (scope == "regions") if pack is None else bool(pack)
         import threading
         self._tl = threading.local()                         # timings, per thread: pages can run in parallel
@@ -189,8 +191,14 @@ class DoctrWords:
                     pp0 = pp0._inner
                 if pp0 is not None:
                     det_model.postprocessor = copy.copy(pp0)
+            # "auto": on CUDA, word crops resized together on the GPU and recognition in bf16; on E15 that
+            # left placement as it was (anchors 66.5%, hold-out 95.11% vs 95.15%) and cut an L40S page from
+            # 3.2 to 2.0 s.  On the CPU, docTR's own preprocessing and fp32.
+            cuda = self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available())
+            gpu_prep = ("batched" if cuda else False) if self.gpu_prep == "auto" else self.gpu_prep
+            reco_amp = cuda if self.reco_amp == "auto" else self.reco_amp
             reco_model = load_doctr_model(self.reco_arch, "recognition")
-            if self.reco_amp and not isinstance(self.reco_arch, (str, Path)):
+            if reco_amp and not isinstance(self.reco_arch, (str, Path)):
                 reco_model = copy.copy(reco_model)
             model = ocr_predictor(det_model,
                                   reco_model, pretrained=True,
@@ -209,23 +217,22 @@ class DoctrWords:
                     raise ValueError(f"the {type(pp).__name__} post-processor has no {k}")
                 else:
                     setattr(pp, k, float(v))
-            cuda = self.device == "cuda" or (self.device == "auto" and torch.cuda.is_available())
             if cuda:
                 model = model.cuda()
-            if self.gpu_prep:                                 # tiles and word crops prepared on the model's device
+            if gpu_prep:                                      # tiles and word crops prepared on the model's device
                 device = torch.device("cuda" if cuda else "cpu")
                 _prep_on_device(model.det_predictor.pre_processor, device, "detection")
                 _prep_on_device(model.reco_predictor.pre_processor, device, "recognition",
-                                exact=self.gpu_prep != "batched")
+                                exact=gpu_prep != "batched")
             if self.post_threads > 1 and getattr(det, "postprocessor", None) is not None:
                 det.postprocessor = _ThreadedPost(det.postprocessor, self.post_threads)
             reco = getattr(model.reco_predictor, "model", None)
-            if self.reco_amp and getattr(reco, "postprocessor", None) is not None:
+            if reco_amp and getattr(reco, "postprocessor", None) is not None:
                 reco.postprocessor = _FloatLogits(reco.postprocessor)   # docTR decodes logits with numpy: no bf16
             # time detection and recognition separately; bf16 autocast for detection with amp, for recognition
             # with reco_amp
             self._timed(model.det_predictor, "detection", amp=self.amp and cuda, cuda=cuda)
-            self._timed(model.reco_predictor, "recognition", amp=self.reco_amp and cuda, cuda=cuda)
+            self._timed(model.reco_predictor, "recognition", amp=reco_amp and cuda, cuda=cuda)
             # inside those: preprocessing (resize, normalise, batch) and detection post-processing (on the CPU)
             for pred, name in ((model.det_predictor, "det_prep"), (model.reco_predictor, "reco_prep")):
                 if getattr(pred, "pre_processor", None) is not None:
