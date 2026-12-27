@@ -177,6 +177,8 @@ class DoctrWords:
                 from doctr.models import ocr_predictor
             except ImportError as e:  # pragma: no cover - depends on the extra
                 raise ImportError('word geometry needs docTR: pip install "newspaper-ocr[words]"') from e
+            if has_wordfreq():                # its first lookup loads the word lists (1.5 s on a cluster's
+                _zipf("the")                  # file system): here with the models, not in a page's placement
             det_model = load_doctr_model(self.det_arch, "detection")
             import copy
             if not isinstance(self.det_arch, (str, Path)) and (self.det_params or self.post_threads > 1 or
@@ -680,7 +682,18 @@ def lines_of(words: list[DetWord]) -> list[list[DetWord]]:
 def _unlike(a: str, b: str) -> float:
     if not a or not b:
         return 0.5
+    if a == b:
+        return 0.0
     return 1.0 - SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def _unlike_floor(a: str, b: str) -> float:
+    """The least :func:`_unlike` can be: difflib's ratio is ``2 * matches / (len(a) + len(b))`` and matches
+    are at most the shorter length (its ``real_quick_ratio``), computed the same way so the bound holds in
+    floating point too."""
+    if not a or not b:
+        return 0.5
+    return 1.0 - 2.0 * min(len(a), len(b)) / (len(a) + len(b))
 
 
 def align(tokens: list[str], seq: list[DetWord], second: dict | None = None,
@@ -719,16 +732,26 @@ def align(tokens: list[str], seq: list[DetWord], second: dict | None = None,
                 if ii <= n and jj <= m and d + c < D[ii, jj]:
                     D[ii, jj] = d + c
                     back[ii, jj] = (i, j, op)
+
+            def go_read(ii, jj, pre, a, b, post, op):
+                # pre + 1.5 * unlike + post, but skip difflib when even the best it could
+                # say can't beat the path already there (the floor never exceeds it, so
+                # the result is exactly the same)
+                if ii > n or jj > m:
+                    return
+                if D[ii, jj] < INF and d + (pre + 1.5 * _unlike_floor(a, b) + post) >= D[ii, jj]:
+                    return
+                go(ii, jj, pre + 1.5 * _unlike(a, b) + post, op)
             if i < n and j < m:
-                go(i + 1, j + 1, 0.5 * size(Wd[j], L[i]) + 1.5 * _unlike(T[i], R[j]), 1)
+                go_read(i + 1, j + 1, 0.5 * size(Wd[j], L[i]), T[i], R[j], 0.0, 1)
             for k in (2, 3):
                 if i + k <= n and j < m:
-                    go(i + k, j + 1, 0.5 * size(Wd[j], sum(L[i:i + k]) + k - 1)
-                       + 1.5 * _unlike("".join(T[i:i + k]), R[j]) + 0.6 * (k - 1), k)
+                    go_read(i + k, j + 1, 0.5 * size(Wd[j], sum(L[i:i + k]) + k - 1),
+                            "".join(T[i:i + k]), R[j], 0.6 * (k - 1), k)
             if i < n and j + 1 < m:
                 across = seq[j + 1].line != seq[j].line
-                go(i + 1, j + 2, 0.5 * size(Wd[j] + Wd[j + 1], L[i]) + 1.5 * _unlike(T[i], R[j] + R[j + 1])
-                   + (0.3 if across else 1.2), "split")
+                go_read(i + 1, j + 2, 0.5 * size(Wd[j] + Wd[j + 1], L[i]), T[i], R[j] + R[j + 1],
+                        0.3 if across else 1.2, "split")
             if j < m:
                 go(i, j + 1, 2.5, "skip_box")
             if i < n:
