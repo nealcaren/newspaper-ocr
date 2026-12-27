@@ -1083,3 +1083,13 @@ def test_detected_words_carry_plain_floats():
     w._model = Numpy()
     got = w(img)
     assert got and all(type(v) is float for b in got for v in (b.x0, b.y0, b.x1, b.y1))
+
+
+def test_align_floor_never_exceeds_unlike():
+    import random
+    rnd = random.Random(0)
+    words = ["", "a", "the", "thc", "tobacco", "tobaceo", "Carolina", "lina", "x" * 30]
+    for _ in range(3000):
+        a = "".join(rnd.choice("abcet") for _ in range(rnd.randint(0, 9)))
+        b = rnd.choice(words + [a, a[::-1]])
+        assert wg._unlike_floor(a, b) <= wg._unlike(a, b)
