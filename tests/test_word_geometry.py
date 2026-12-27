@@ -849,6 +849,7 @@ def test_reusing_a_detector_object_with_det_params(monkeypatch):
     pp = built["model"].det_predictor.model.postprocessor
     assert not isinstance(pp, wg._TimedCall) and pp.bin_thresh == 0.25   # a model passed in isn't timed
     assert isinstance(shared.postprocessor, wg._TimedCall) and shared.postprocessor.bin_thresh == 0.2   # nor changed
+    assert pp is not shared.postprocessor._inner                       # nor shares its post-processor
     assert pickle.loads(pickle.dumps(w)).det_params == dict(bin_thresh=0.25)
 
 
@@ -943,3 +944,94 @@ def test_census_inside_refuses_repeated_or_partial_reads():
                 return region
         layout, _ = wg.census_repair(_layout([r]), det, Bad(det), Image.new("RGB", (800, 300), "white"))
         assert len(layout.regions) == 1, bad
+
+
+# --- speed options: GPU preprocessing, threaded post-processing, bf16 recognition -----------------
+
+def _pre(batch_size=4):
+    import types
+    resize = types.SimpleNamespace(size=(32, 128), preserve_aspect_ratio=True, symmetric_pad=False,
+                                   return_padding_mask=False)
+    norm = types.SimpleNamespace(mean=(0.694, 0.695, 0.693), std=(0.299, 0.296, 0.301))
+    return types.SimpleNamespace(resize=resize, normalize=norm, batch_size=batch_size)
+
+
+def _doctr_reference(crop, pre):
+    """docTR 1.2.0's recognition preprocessing of one crop: uint8 resize (bilinear, antialiased) keeping the
+    aspect ratio, zero padding right and bottom, /255, normalise."""
+    import numpy as np
+    import torch
+    import torchvision.transforms.functional as TF
+    H, W = pre.resize.size
+    t = torch.from_numpy(crop).permute(2, 0, 1)
+    ratio = t.shape[1] / t.shape[2]
+    if ratio > H / W:
+        size = (H, max(int(H / ratio), 1))
+    elif ratio < H / W:
+        size = (max(int(W * ratio), 1), W)
+    else:
+        size = (H, W)
+    if size != tuple(t.shape[1:]):
+        t = TF.resize(t, size, antialias=True)
+    t = torch.nn.functional.pad(t, (0, W - t.shape[2], 0, H - t.shape[1])).float().div(255)
+    m = torch.tensor(pre.normalize.mean).view(3, 1, 1)
+    s = torch.tensor(pre.normalize.std).view(3, 1, 1)
+    return (t - m) / s
+
+
+def test_recognition_crops_prepared_on_device_match_doctr():
+    import numpy as np
+    import torch
+    rng = np.random.default_rng(0)
+    pre = _pre()
+    shapes = [(30, 90), (45, 400), (12, 20), (32, 128), (60, 30), (25, 300), (8, 200), (40, 41), (32, 2)]
+    crops = [rng.integers(0, 256, (h, w, 3), dtype=np.uint8) for h, w in shapes]
+    exact = torch.cat(wg._recognition_batches(pre, crops, torch.device("cpu"), exact=True))
+    ref = torch.stack([_doctr_reference(c, pre) for c in crops])
+    assert exact.shape == ref.shape == (len(crops), 3, 32, 128)
+    assert (exact - ref).abs().max() <= 1.01 / 255 / 0.296       # at most one uint8 level of rounding apart
+    batched = torch.cat(wg._recognition_batches(pre, crops, torch.device("cpu"), exact=False))
+    assert batched.shape == ref.shape
+    assert ((batched - ref).abs() * 0.296 * 255).mean() < 25     # resampled differently, the same picture
+    pre.resize.symmetric_pad = True
+    assert wg._recognition_batches(pre, crops, torch.device("cpu")) is None   # a layout it doesn't reproduce
+
+
+def test_detection_tiles_prepared_on_device_match_doctr():
+    import numpy as np
+    import torch
+    pre = _pre(batch_size=2)
+    pre.resize.size = (64, 64)
+    tiles = [np.random.default_rng(i).integers(0, 256, (64, 64, 3), dtype=np.uint8) for i in range(3)]
+    got = wg._detection_batches(pre, tiles, torch.device("cpu"))
+    assert [b.shape[0] for b in got] == [2, 1]
+    m = torch.tensor(pre.normalize.mean).view(1, 3, 1, 1)
+    s = torch.tensor(pre.normalize.std).view(1, 3, 1, 1)
+    ref = (torch.from_numpy(np.stack(tiles)).permute(0, 3, 1, 2).float().div(255) - m) / s
+    assert torch.allclose(torch.cat(got), ref)
+    assert wg._detection_batches(pre, [np.zeros((32, 64, 3), np.uint8)], torch.device("cpu")) is None
+
+
+def test_threaded_post_processing_is_the_same_and_logits_go_float():
+    import numpy as np
+    import torch
+
+    class Post:
+        bin_thresh = 0.3
+
+        def __call__(self, maps):
+            return [[np.array([[m.mean(), m.max()]])] for m in maps]
+
+    maps = np.random.default_rng(0).random((5, 8, 8, 1))
+    threaded = wg._ThreadedPost(Post(), 3)
+    assert all(np.array_equal(a[0], b[0]) for a, b in zip(threaded(maps), Post()(maps)))
+    assert threaded.bin_thresh == 0.3
+    threaded.bin_thresh = 0.4                                 # settings go to the post-processor itself
+    assert threaded._inner.bin_thresh == 0.4
+    seen = []
+    wg._FloatLogits(lambda x: seen.append(x.dtype))(torch.zeros(2, dtype=torch.bfloat16))
+    assert seen == [torch.float32]
+    with pytest.raises(ValueError):
+        wg.DoctrWords(post_threads=0)
+    with pytest.raises(ValueError):
+        wg.DoctrWords(gpu_prep="fast")
