@@ -72,6 +72,12 @@ post-processing, so it can match the E15 arm. Evaluation also reports the box co
 matched label's (negative means inside). These settings are recorded in `training.json`, not in the saved
 model: pass them to `DoctrWords(det_params=...)`.
 
+To score a recognizer, use `python train_reco.py --eval-only --val $DATA/test/rec`, adding
+`--init hf:NealCaren/doctr-crnn-chronam-1865-1870` or a run's `best/` to score that model instead of pretrained
+docTR. Every labelled crop is scored, whatever the model's vocab or the word's length, so any two models are compared
+on the same set. Training's validation, by contrast, skips the words a model can't learn. The output gives the
+character error rate and exact-word share overall and by the crop's `src` (anchor, misread, short).
+
 Both scripts use newsprint augmentation (`common.newsprint`): contrast and gamma (faded or heavy inking),
 bleed-through, paper cast, grain, blur and JPEG artefacts. There is no geometric augmentation beyond the scale
 jitter: pages are deskewed and boxes are axis-aligned.
