@@ -176,3 +176,10 @@ class TestCodeFences:
         from newspaper_ocr.markup import strip_code_fences
         raw = "```markdown\n**BOLD** <td>x</td>\n```"
         assert strip_code_fences(raw) == "**BOLD** <td>x</td>"
+
+
+def test_padded_subscript_fraction_spans():
+    from newspaper_ocr.markup import to_plain
+    assert to_plain("s e $ _{1/4} $ s w $ _{1/4} $ of section 20") == "s e ¼ s w ¼ of section 20"
+    assert to_plain("Lot 3 $_{1/2}$ acre") == "Lot 3 ½ acre"
+    assert to_plain("BUTTER $ 45 and $ 55") == "BUTTER $ 45 and $ 55"        # padded prices stay prices
