@@ -1035,3 +1035,31 @@ def test_threaded_post_processing_is_the_same_and_logits_go_float():
         wg.DoctrWords(post_threads=0)
     with pytest.raises(ValueError):
         wg.DoctrWords(gpu_prep="fast")
+
+
+@needs_wordfreq
+def test_census_inside_record_names_the_test_each_block_met():
+    det = _ad_page()
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN), id="r0")
+    rec = []
+    wg.census_repair(_layout([r]), det, _Reader(det), Image.new("RGB", (800, 300), "white"), inside_record=rec)
+    assert [x["stage"] for x in rec] == ["added"]
+    assert rec[0]["region"] == "r0" and rec[0]["words"] == 10 and rec[0]["support_share"] == 1.0
+
+    class Half(_Reader):                                     # reads half the panel right, half invented
+        def recognize(self, region):
+            region.text = " ".join(_PANEL[:5] + ["window", "garden", "people", "letter", "summer"])
+            return region
+    rec = []
+    _, stats = wg.census_repair(_layout([r]), det, Half(det), Image.new("RGB", (800, 300), "white"),
+                                inside_record=rec)
+    assert rec[0]["stage"] == "read not supported by the detector" and rec[0]["support_share"] == 0.5
+    rec = []
+    _, stats = wg.census_repair(_layout([r]), det, Half(det), Image.new("RGB", (800, 300), "white"),
+                                inside_record=rec, inside_options=dict(support=0.4, cover=0.4))
+    assert rec[0]["stage"] == "added"                        # thresholds are the caller's to try
+
+    full = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN + _PANEL))
+    rec = []
+    wg.census_repair(_layout([full]), det, _Reader(det), Image.new("RGB", (800, 300), "white"), inside_record=rec)
+    assert all(x["stage"] == "few unclaimed words" for x in rec)   # a few placement leftovers, nothing read
