@@ -1031,6 +1031,43 @@ Open ONI builds search text from `CONTENT` line by line and ignores
 `SUBS_CONTENT`, so on those sites a word broken across lines is found by
 neither half, whoever made the file.
 
+### Re-OCR an NDNP batch
+
+`newspaper-ocr ndnp BATCH_DIR --outdir NEW_DIR` replaces the OCR of a Chronicling America (NDNP) batch with
+drop-in ALTO that Open ONI or chronam can reload:
+
+```bash
+newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir batch_nc_foo_ver01_reocr/ --backend glm-ocr --copy-rest \
+    --log reocr.jsonl
+```
+
+Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`) is read again, and the new file:
+- keeps the old file's `sourceImageInformation/fileName`, `Page/@PHYSICAL_IMG_NR`, `MeasurementUnit` and
+  `TextBlock` language
+- keeps the old page size exactly. The resolution comes from the image and the old `Page` size (`inch1200`:
+  image pixels × 1200 / `WIDTH`, across and down), which is what Open ONI scales highlights by. NDNP scans aren't
+  all 300 dpi: an Alaska Daily Empire page from 1917 is 400. A page whose image doesn't fit the old size (the two
+  resolutions differ by more than 1%) is skipped, not written with shifted boxes.
+- gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
+- goes to its old relative path under `--outdir`.
+
+Pages without an old ALTO file are skipped and logged (`no_alto`). By default only the new ALTO files are written.
+`--copy-rest` writes a complete batch and updates the files that record the ALTO files' fixity:
+- the BagIt manifests, the tag manifests and `Payload-Oxum`
+- in each validated issue METS (`*_1.xml`), the replaced file's PREMIS digest, size and creating application.
+  Nothing else in the METS changes, line endings included.
+
+Open ONI checks none of these when loading, but `bagit validate` and LC's validator do.
+
+What stays as it was:
+- The per-page PDFs keep the old OCR as their hidden text. Open ONI only serves them for download.
+- Open ONI builds a page's text and word coordinates from the ALTO alone, so there's no `ocr.txt` or `ocr.xml` to
+  write.
+
+To reload a batch Open ONI already has, run `purge_batch`, then `load_batch`. `--skip-existing`, `--shard I/N` and
+`--log` work as for page runs. Each log line has the page's status (`ok`, `no_alto`, `size_mismatch`, `bad_alto`,
+`unsupported_units`, `skipped` or `error`), words written, words merged from the old file, and the resolution used.
+
 ### JSON schema
 
 The JSON formatter is the stable contract for downstream passes (review sites,

@@ -19,6 +19,49 @@ def _word_geometry(name, det_model, reco_model):
     return DoctrWords(scope="regions" if name == "doctr-regions" else "page", **kw)
 
 
+def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_dir, mode,
+                    no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
+                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry):
+    """The Pipeline the CLI's options describe (shared by the page command and ``ndnp``)."""
+    from newspaper_ocr import Pipeline
+
+    # Build recognizer with mode
+    from newspaper_ocr.recognizers import RECOGNIZERS
+    import inspect
+    rec_cls = RECOGNIZERS.get(backend)
+    rec_kwargs = {}
+    params = inspect.signature(rec_cls.__init__).parameters
+    # --mode is line/region. Only Tesseract-style recognizers take it that
+    # way; GLM-OCR's own `mode` picks api/local, so leave its default alone.
+    if "mode" in params and params["mode"].default in ("line", "region"):
+        rec_kwargs["mode"] = mode
+    if model:
+        # Route model arg to the right param
+        if "model" in params:
+            rec_kwargs["model"] = model
+        elif "model_dir" in params:
+            rec_kwargs["model_dir"] = model
+
+    recognizer = rec_cls(**rec_kwargs)
+    return Pipeline(
+        detector=detector,
+        hole_fill_detector=hole_fill_detector,
+        recognizer=recognizer,
+        output=output,
+        model_cache_dir=model_dir,
+        layout_processing=not no_layout_processing,
+        text_cleaning=not no_text_cleaning,
+        spell_check=spell_check,
+        fallback=fallback,
+        fallback_threshold=fallback_threshold,
+        residual_ocr=False if no_residual else "auto",
+        short_read_check=False if no_short_read_check else "auto",
+        markup=markup,
+        foreign_scripts=foreign_scripts,
+        word_geometry=word_geometry,
+    )
+
+
 @click.command()
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
 @click.option("--backend", "-b", default="tesseract",
@@ -109,6 +152,8 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
       newspaper-ocr issue.pdf --outdir results/   # one file per page
       newspaper-ocr --files-from pdfs.txt --shard 3/50 --outdir out/ \\
           --skip-existing --log out/log-3.jsonl     # one task of a job array
+      newspaper-ocr ndnp BATCH_DIR --outdir NEW/   # re-OCR an NDNP batch
+                                                   # (newspaper-ocr ndnp --help)
 
     PDF inputs (needs newspaper-ocr[pdf]) are read page by page; with --outdir
     each page is saved as <stem>_p001.txt, <stem>_p002.txt, ...
@@ -129,51 +174,19 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
     if (skip_existing or log_path or input_root) and not outdir:
         raise click.UsageError("--skip-existing, --log and --input-root need --outdir.")
 
-    from newspaper_ocr import Pipeline
-
-    # Build recognizer with mode
-    from newspaper_ocr.recognizers import RECOGNIZERS
-    import inspect
-    rec_cls = RECOGNIZERS.get(backend)
-    rec_kwargs = {}
-    params = inspect.signature(rec_cls.__init__).parameters
-    # --mode is line/region. Only Tesseract-style recognizers take it that
-    # way; GLM-OCR's own `mode` picks api/local, so leave its default alone.
-    if "mode" in params and params["mode"].default in ("line", "region"):
-        rec_kwargs["mode"] = mode
-    if model:
-        # Route model arg to the right param
-        if "model" in params:
-            rec_kwargs["model"] = model
-        elif "model_dir" in params:
-            rec_kwargs["model_dir"] = model
-
-    recognizer = rec_cls(**rec_kwargs)
-
     formatter = output
     if output == "alto":
         # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
         # rendered at --dpi is at that resolution; scans are taken as 300 dpi.
         from newspaper_ocr.formatters.alto import AltoFormatter
         formatter = AltoFormatter(dpi=dpi)
-
-    pipe = Pipeline(
-        detector=detector,
-        hole_fill_detector=hole_fill_detector,
-        recognizer=recognizer,
-        output=formatter,
-        model_cache_dir=model_dir,
-        layout_processing=not no_layout_processing,
-        text_cleaning=not no_text_cleaning,
-        spell_check=spell_check,
-        fallback=fallback,
-        fallback_threshold=fallback_threshold,
-        residual_ocr=False if no_residual else "auto",
-        short_read_check=False if no_short_read_check else "auto",
-        markup=markup,
-        foreign_scripts=foreign_scripts,
-        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model),
-    )
+    pipe = _build_pipeline(
+        backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output=formatter,
+        model=model, model_dir=model_dir, mode=mode, no_layout_processing=no_layout_processing,
+        no_text_cleaning=no_text_cleaning, spell_check=spell_check, fallback=fallback,
+        fallback_threshold=fallback_threshold, no_residual=no_residual, no_short_read_check=no_short_read_check,
+        markup=markup, foreign_scripts=foreign_scripts,
+        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     if outdir:
         from newspaper_ocr.batch import run_batch
@@ -250,3 +263,86 @@ def _parse_pages(spec: str) -> list[int]:
         raise click.BadParameter(f"invalid page spec {spec!r}; use e.g. 1-3,7",
                                  param_hint="--pages")
     return numbers
+
+
+@click.command(name="ndnp")
+@click.argument("batch_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--outdir", required=True, type=click.Path(file_okay=False),
+              help="Where the new batch goes (each new ALTO at its old relative path)")
+@click.option("--backend", "-b", default="tesseract",
+              help="Recognition backend, as for the page command (glm-ocr reads best)")
+@click.option("--detector", "-d", default="auto", help="Layout detector, as for the page command")
+@click.option("--hole-fill-detector", default=None, help="Second detector filling inked holes")
+@click.option("--model", "-m", default=None, help="Custom recognizer model")
+@click.option("--model-dir", default=None, help="Model cache directory")
+@click.option("--mode", default="region", help="Recognition mode: line or region")
+@click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]))
+@click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
+              help="Scripts treated as invented text (cjk or none for papers printing other scripts)")
+@click.option("--word-geometry", default="doctr-regions", type=click.Choice(["doctr", "doctr-regions"]),
+              help="How word boxes are found (needs the [words] extra)")
+@click.option("--word-det-model", default=None, help="docTR detection model (name, directory or hf:repo)")
+@click.option("--word-reco-model", default=None, help="docTR recognition model (name, directory or hf:repo)")
+@click.option("--no-merge", is_flag=True,
+              help="Don't add the old ALTO's dictionary words that have nothing of ours nearby")
+@click.option("--copy-rest", is_flag=True,
+              help="Copy the rest of the batch too and update its BagIt manifests and METS PREMIS, "
+                   "so the output is a complete batch")
+@click.option("--skip-existing", is_flag=True, help="Leave pages whose new ALTO already exists")
+@click.option("--log", "log_path", default=None, type=click.Path(),
+              help="Append one JSON line per page (status, seconds, words, merged, dpi)")
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
+@click.option("--files-from", type=click.File("r"), default=None,
+              help="Only the page images listed in this file (one path per line)")
+@click.option("--dpi", type=float, default=None,
+              help="The scans' resolution, used only for an old ALTO that gives no page size")
+def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+         word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
+         files_from, dpi):
+    """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
+
+    Each page image (*.jp2) with an ALTO file beside it is read again; the new
+    ALTO keeps the old file's name, PHYSICAL_IMG_NR, units and page size
+    (the resolution comes from the image and the old page size), and the old
+    file's words we lack are added back. Pages without ALTO are skipped.
+
+      newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --backend glm-ocr --copy-rest
+
+    To reload into Open ONI: purge_batch, then load_batch.
+    """
+    from newspaper_ocr.ndnp import reocr_batch
+    pipe = _build_pipeline(
+        backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
+        model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
+        spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
+        markup=markup, foreign_scripts=foreign_scripts,
+        word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
+
+    def progress(rec):
+        line = f"{rec['status']:16} {rec['seconds']:7.1f}s {rec['source']}"
+        if rec.get("words") is not None:
+            line += f"  {rec['words']} words, {rec['merged']} merged"
+        if rec.get("error"):
+            line += f"  {rec['error']}"
+        click.echo(line, err=True)
+
+    summary = reocr_batch(pipe, batch_dir, outdir, merge=not no_merge, skip_existing=skip_existing,
+                          log_path=log_path, shard=_parse_shard(shard) if shard else None,
+                          copy_rest=copy_rest, on_page=progress, dpi=dpi,
+                          files=[ln.strip() for ln in files_from if ln.strip()] if files_from else None)
+    counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
+    click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'no pages'}; {summary.words} words written, "
+               f"{summary.merged} merged from the old ALTO", err=True)
+    for note in summary.notes:
+        click.echo(f"Note: {note}", err=True)
+    if summary.errors:
+        sys.exit(1)
+
+
+def entry():
+    """The ``newspaper-ocr`` command: ``newspaper-ocr ndnp ...`` re-OCRs a batch; anything else OCRs pages."""
+    # a page image literally named "ndnp" in the current folder is still a page
+    if len(sys.argv) > 1 and sys.argv[1] == "ndnp" and not Path("ndnp").is_file():
+        ndnp(args=sys.argv[2:], prog_name="newspaper-ocr ndnp")
+    else:
+        main()

@@ -56,7 +56,7 @@ all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonoc
 dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24", "rapidfuzz>=3.0", "wordfreq>=3.0", "lxml"]
 
 [project.scripts]
-newspaper-ocr = "newspaper_ocr.cli:main"
+newspaper-ocr = "newspaper_ocr.cli:entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

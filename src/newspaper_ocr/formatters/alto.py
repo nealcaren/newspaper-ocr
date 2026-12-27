@@ -48,7 +48,8 @@ class AltoFormatter(Formatter):
     """ALTO v2 (NDNP profile).
 
     *units* is ``"inch1200"`` (NDNP) or ``"pixel"``; *dpi* is the page image's
-    resolution, for inch1200.  *file_name* and *physical_img_nr* fill
+    resolution, for inch1200: one number, or ``(x, y)`` when they differ (a
+    file replacing another keeps its page size exactly).  *file_name* and *physical_img_nr* fill
     ``sourceImageInformation`` and ``Page/@PHYSICAL_IMG_NR`` (match the batch's
     when replacing a file).
     """
@@ -63,7 +64,8 @@ class AltoFormatter(Formatter):
             raise ValueError(f"physical_img_nr must be an integer (ALTO xs:int); got {physical_img_nr!r}") from None
         if not 0 <= physical_img_nr <= 2 ** 31 - 1:
             raise ValueError(f"physical_img_nr must be in 0..2147483647 (xs:int); got {physical_img_nr}")
-        if dpi <= 0:
+        dx, dy = dpi if isinstance(dpi, (tuple, list)) else (dpi, dpi)
+        if not (dx > 0 and dy > 0):
             raise ValueError("dpi must be positive")
         if not re.fullmatch(r"[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*", language or ""):
             raise ValueError(f"language must be a language tag (xs:language), e.g. 'eng'; got {language!r}")
@@ -76,9 +78,12 @@ class AltoFormatter(Formatter):
             ver = version("newspaper-ocr")
         except PackageNotFoundError:  # pragma: no cover
             ver = ""
-        k = 1200 / self.dpi if self.units == "inch1200" else 1.0
-        q = lambda v: str(max(0, int(round(v * k))))
-        span = lambda a, b: str(max(1, int(round(b * k)) - int(round(a * k))))   # extent from rounded ends
+        dx, dy = self.dpi if isinstance(self.dpi, (tuple, list)) else (self.dpi, self.dpi)
+        kx, ky = (1200 / dx, 1200 / dy) if self.units == "inch1200" else (1.0, 1.0)
+        qx = lambda v: str(max(0, int(round(v * kx))))
+        qy = lambda v: str(max(0, int(round(v * ky))))
+        spanx = lambda a, b: str(max(1, int(round(b * kx)) - int(round(a * kx))))   # extent from rounded ends
+        spany = lambda a, b: str(max(1, int(round(b * ky)) - int(round(a * ky))))
         W, H = layout.width or layout.image.size[0], layout.height or layout.image.size[1]
         settings = ("Word positions: WC is how each word's box was found: 1.0 a detected word that reads the same, "
                     "0.8 aligned between those, 0.5 placed on its printed line, 0.2 laid out in its region.")
@@ -93,9 +98,9 @@ class AltoFormatter(Formatter):
                f'<softwareName>newspaper-ocr</softwareName><softwareVersion>{escape(ver)}</softwareVersion>'
                '</processingSoftware></ocrProcessingStep></OCRProcessing></Description>',
                '<Styles><TextStyle ID="TS_10.0" FONTSIZE="10.0"/></Styles>',
-               f'<Layout><Page ID="PAGE.0" HEIGHT="{q(H)}" WIDTH="{q(W)}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
+               f'<Layout><Page ID="PAGE.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
                f'PROCESSING="OCR.0">',
-               f'<PrintSpace ID="PS.0" HEIGHT="{q(H)}" WIDTH="{q(W)}" HPOS="0" VPOS="0">']
+               f'<PrintSpace ID="PS.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" HPOS="0" VPOS="0">']
         cw = max(4.0, W / 600)
         lang = quoteattr(self.language)
         for bi, region in enumerate(layout.regions, 1):
@@ -104,27 +109,27 @@ class AltoFormatter(Formatter):
                 continue
             _pair_hyphens(lines)
             bx = _union([w.bbox for ln in lines for w in ln.words])
-            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{q(bx.x0)}" VPOS="{q(bx.y0)}" WIDTH="{span(bx.x0, bx.x1)}" '
-                       f'HEIGHT="{span(bx.y0, bx.y1)}" language={lang}>')
+            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{qx(bx.x0)}" VPOS="{qy(bx.y0)}" WIDTH="{spanx(bx.x0, bx.x1)}" '
+                       f'HEIGHT="{spany(bx.y0, bx.y1)}" language={lang}>')
             for li, ln in enumerate(lines):
                 lb = _union([w.bbox for w in ln.words])
-                out.append(f'<TextLine ID="TB.{bi}_{li}" HPOS="{q(lb.x0)}" VPOS="{q(lb.y0)}" '
-                           f'WIDTH="{span(lb.x0, lb.x1)}" HEIGHT="{span(lb.y0, lb.y1)}">')
+                out.append(f'<TextLine ID="TB.{bi}_{li}" HPOS="{qx(lb.x0)}" VPOS="{qy(lb.y0)}" '
+                           f'WIDTH="{spanx(lb.x0, lb.x1)}" HEIGHT="{spany(lb.y0, lb.y1)}">')
                 prev = None
                 for si, w in enumerate(ln.words):
                     b = w.bbox
-                    if prev is not None and int(round(b.x0 * k)) > int(round(prev.x1 * k)):
-                        out.append(f'<SP WIDTH="{span(prev.x1, b.x0)}" HPOS="{q(prev.x1)}" VPOS="{q(b.y0)}"/>')
+                    if prev is not None and int(round(b.x0 * kx)) > int(round(prev.x1 * kx)):
+                        out.append(f'<SP WIDTH="{spanx(prev.x1, b.x0)}" HPOS="{qx(prev.x1)}" VPOS="{qy(b.y0)}"/>')
                     hyp = w.hyphen == 1 and si == len(ln.words) - 1
                     x1 = b.x1
                     if hyp:                       # the printed hyphen: the end of the box
                         x1 = b.x1 - min(cw, (b.x1 - b.x0) / 3)
                     sub = f' SUBS_TYPE="HypPart{w.hyphen}" SUBS_CONTENT={quoteattr(w.full)}' if w.hyphen in (1, 2) else ""
-                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{span(b.y0, b.y1)}" '
-                               f'WIDTH="{span(b.x0, x1)}" HPOS="{q(b.x0)}" VPOS="{q(b.y0)}" '
+                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{spany(b.y0, b.y1)}" '
+                               f'WIDTH="{spanx(b.x0, x1)}" HPOS="{qx(b.x0)}" VPOS="{qy(b.y0)}" '
                                f'CONTENT={quoteattr(w.text)}{sub} WC="{min(1.0, max(0.0, w.confidence)):.2f}"/>')
                     if hyp:
-                        out.append(f'<HYP WIDTH="{span(x1, b.x1)}" HPOS="{q(x1)}" VPOS="{q(b.y0)}" CONTENT="-"/>')
+                        out.append(f'<HYP WIDTH="{spanx(x1, b.x1)}" HPOS="{qx(x1)}" VPOS="{qy(b.y0)}" CONTENT="-"/>')
                     prev = b
                 out.append('</TextLine>')
             out.append('</TextBlock>')
