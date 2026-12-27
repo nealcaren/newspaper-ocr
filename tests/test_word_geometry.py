@@ -1093,3 +1093,35 @@ def test_align_floor_never_exceeds_unlike():
         a = "".join(rnd.choice("abcet") for _ in range(rnd.randint(0, 9)))
         b = rnd.choice(words + [a, a[::-1]])
         assert wg._unlike_floor(a, b) <= wg._unlike(a, b)
+
+
+@needs_wordfreq
+def test_census_inside_takes_a_clean_read_of_garbled_small_type():
+    """A price panel the detector half garbled: a clean read with 40% of its tokens seen is added; an
+    invented one with 20% seen isn't."""
+    panel = "corn meal flour sugar butter cheese xqzt vvkr zzpq jjxw".split()  # 60% dictionary words
+    det = [w for w in _ad_page() if w.text in _MAIN]
+    for k, w in enumerate(panel):
+        x, y = 500 + (k % 2) * 90, 10 + (k // 2) * 30
+        det.append(DetWord(x, y, x + 80, y + 20, 0.9, w))
+    r = Region(bbox=BBox(0, 0, 700, 170), image=None, label="advertisement", text=" ".join(_MAIN), id="r0")
+    page = Image.new("RGB", (800, 300), "white")
+
+    class Clean(_Reader):
+        said = panel[:6] + "coffee candles bacon lard rice beans soap tea".split()   # 6 of 14 seen
+        def recognize(self, region):
+            region.text = " ".join(self.said)
+            return region
+    rec = []
+    out, stats = wg.census_repair(_layout([r]), det, Clean(det), page, inside_record=rec)
+    assert [x["stage"] for x in rec] == ["added on a clean read"] and stats["inside blocks added on a clean read"] == 1
+    assert rec[0]["support_share"] == round(6 / 14, 3) and rec[0]["dictionary_share"] == 0.6
+
+    class Invented(Clean):
+        said = panel[:3] + "window garden people letter summer river horse money church school road".split()
+    rec = []
+    wg.census_repair(_layout([r]), det, Invented(det), page, inside_record=rec)
+    assert [x["stage"] for x in rec] == ["read not supported by the detector"]
+    rec = []                                     # the detector read it cleanly too: no excuse for low support
+    wg.census_repair(_layout([r]), det, Clean(det), page, inside_record=rec, inside_options=dict(clean_read=1.01))
+    assert [x["stage"] for x in rec] == ["read not supported by the detector"]

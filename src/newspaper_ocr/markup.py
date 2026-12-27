@@ -125,8 +125,10 @@ _MATH_SPAN = re.compile(r"\\\((.*?)\\\)|\\\[(.*?)\\\]", re.DOTALL)
 _FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{([^{}]*)\}")
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
-# "N^{1/2}", "\frac12": fraction forms GLM-OCR writes inline.
-_SUPER_SLASH = re.compile(r"\^\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
+# "N^{1/2}", "_{1/4}", "\frac12": fraction forms GLM-OCR writes inline.
+_SUPER_SLASH = re.compile(r"[\^_]\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
+# "$ _{1/4} $": a span holding nothing but such a fraction, spaces and all (land descriptions: "s e $ _{1/4} $").
+_FRACTION_SPAN = re.compile(r"\s*[\^_]\s*\{\s*\d\s*/\s*\d+\s*\}\s*")
 _FRAC_BARE = re.compile(r"\\[dt]?frac\s*(\d)(\d)(?!\d)")
 # GLM-OCR wraps math in $...$; printed dollar signs are far commoner, so only a
 # span with a LaTeX command or a ^{ / _{ group in it (and no plain words) is math.
@@ -219,7 +221,7 @@ def _strip_dollar_latex(text: str) -> str:
         # A "$" right before a digit is the next price's sign ("$1\\frac12-$2"):
         # the span is a price range, not math.
         if (k < 0 or (0 <= nl < k) or k - j > 81 or text[k + 1:k + 2].isdigit()
-                or not _is_math(text[j + 1:k])):
+                or not (_is_math(text[j + 1:k]) or _FRACTION_SPAN.fullmatch(text[j + 1:k]))):
             out.append(text[i:j + 1])
             i = j + 1
             continue

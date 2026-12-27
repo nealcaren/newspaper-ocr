@@ -1228,8 +1228,12 @@ def census_repair(layout: PageLayout, detected: list[DetWord], recognizer, image
        becomes a new region just after the region when it isn't text those
        regions have either, 90% of its tokens are words the detector saw in the
        block (each counted once), it covers half the block, and nothing in it
-       repeats.  *inside_options* sets the thresholds (``support``, ``cover``,
-       ``min_dict``, ``dict_share``); *inside_record* gets one dict per region
+       repeats.  A read of 85%+ dictionary words (15+ points above the
+       detector's reads of the block) needs only 30% of its tokens seen and
+       45% of the block covered: small type the detector garbles, like a
+       price list.  *inside_options* sets the thresholds (``support``,
+       ``cover``, ``min_dict``, ``dict_share``, ``clean_read``,
+       ``clean_support``, ``clean_cover``); *inside_record* gets one dict per region
        skipped for too few detected or unclaimed words and per block
        considered, naming the test that stopped it.
 
@@ -1317,6 +1321,7 @@ def _dictionary_share(tokens: list[str]) -> tuple[int, float]:
 
 def _census_inside(regions: list[Region], detected: list[DetWord], read, stats, min_words: int,
                    support: float = 0.9, cover: float = 0.5, min_dict: int = 6, dict_share: float = 0.6,
+                   clean_read: float = 0.85, clean_support: float = 0.3, clean_cover: float = 0.45,
                    record: list | None = None) -> list[Region]:
     """Step 3 of :func:`census_repair`: blocks of detected words inside a region that its read left out.
 
@@ -1435,13 +1440,21 @@ def _census_inside(regions: list[Region], detected: list[DetWord], read, stats, 
             rep = _repeated_share(nt, 3)
             blk.update(support_share=round(matched / len(nt), 3), cover_share=round(matched / max(1, len(keys)), 3),
                        repeated_share=round(rep, 3))
-            if matched < support * len(nt) or matched < cover * len(keys) or rep > 0.1:
+            ok = matched >= support * len(nt) and matched >= cover * len(keys)
+            # a clean read of words the detector garbled (a price list in small type): the read is mostly
+            # dictionary words, clearly more than the detector's reads are, so a third of it matching them
+            # is enough
+            clean = (not ok and read_dict >= clean_read and read_dict >= share + 0.15
+                     and matched >= clean_support * len(nt) and matched >= clean_cover * len(keys))
+            if not (ok or clean) or rep > 0.1:
                 stats["inside reads refused"] += 1
                 note(**blk, stage="read not supported by the detector")
                 continue
             stats["inside blocks added"] += 1
             stats["words added"] += len(t.split())
-            note(**blk, stage="added")
+            if clean:
+                stats["inside blocks added on a clean read"] += 1
+            note(**blk, stage="added on a clean read" if clean else "added")
             out.append(Region(bbox=got_r.bbox, image=got_r.image, label=r.label, text=t, source="census",
                               id=census_id()))
     return out
