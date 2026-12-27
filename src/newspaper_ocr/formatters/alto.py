@@ -15,7 +15,10 @@ region's words are spread over its line boxes or, with none, in rows over the
 region (WC 0.2), so the file is valid and searchable but highlights are rough.
 
 Open ONI builds its search text from each ``String``'s ``CONTENT``, line by
-line in file order, and ignores ``SUBS_CONTENT``.
+line in file order, and ignores ``SUBS_CONTENT``.  It keys word positions by
+the whole ``CONTENT``, so words joined by a dash with no space
+(``Journal—Devoted``) are written as separate ``String`` elements, as ABBYY
+writes them.
 """
 from __future__ import annotations
 
@@ -50,11 +53,15 @@ class AltoFormatter(Formatter):
     *units* is ``"inch1200"`` (NDNP) or ``"pixel"``; *dpi* is the page image's
     resolution, for inch1200.  *file_name* and *physical_img_nr* fill
     ``sourceImageInformation`` and ``Page/@PHYSICAL_IMG_NR`` (match the batch's
-    when replacing a file).
+    when replacing a file).  *page_size*, ``(WIDTH, HEIGHT)`` in *units*, writes
+    the page at exactly that size, scaling across and down separately, in place
+    of *dpi*: for replacing a file whose page size isn't an exact multiple of
+    the image's.
     """
 
     def __init__(self, units: str = "inch1200", dpi: float = 300, file_name: str = "",
-                 physical_img_nr: int | str = 1, language: str = "eng", software: str = "newspaper-ocr"):
+                 physical_img_nr: int | str = 1, language: str = "eng", software: str = "newspaper-ocr",
+                 page_size: tuple[float, float] | None = None):
         if units not in ("inch1200", "pixel"):
             raise ValueError("units must be 'inch1200' or 'pixel'")
         try:
@@ -65,10 +72,13 @@ class AltoFormatter(Formatter):
             raise ValueError(f"physical_img_nr must be in 0..2147483647 (xs:int); got {physical_img_nr}")
         if dpi <= 0:
             raise ValueError("dpi must be positive")
+        if page_size is not None and not (len(page_size) == 2 and all(v > 0 for v in page_size)):
+            raise ValueError(f"page_size must be a positive (WIDTH, HEIGHT); got {page_size!r}")
         if not re.fullmatch(r"[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*", language or ""):
             raise ValueError(f"language must be a language tag (xs:language), e.g. 'eng'; got {language!r}")
         self.units, self.dpi, self.file_name = units, dpi, file_name
         self.physical_img_nr, self.language, self.software = physical_img_nr, language, software
+        self.page_size = page_size
 
     def format(self, layout: PageLayout) -> str:
         from importlib.metadata import PackageNotFoundError, version
@@ -76,10 +86,14 @@ class AltoFormatter(Formatter):
             ver = version("newspaper-ocr")
         except PackageNotFoundError:  # pragma: no cover
             ver = ""
-        k = 1200 / self.dpi if self.units == "inch1200" else 1.0
-        q = lambda v: str(max(0, int(round(v * k))))
-        span = lambda a, b: str(max(1, int(round(b * k)) - int(round(a * k))))   # extent from rounded ends
         W, H = layout.width or layout.image.size[0], layout.height or layout.image.size[1]
+        kx = ky = 1200 / self.dpi if self.units == "inch1200" else 1.0
+        if self.page_size is not None:
+            kx, ky = self.page_size[0] / W, self.page_size[1] / H
+        qx = lambda v: str(max(0, int(round(v * kx))))
+        qy = lambda v: str(max(0, int(round(v * ky))))
+        sx = lambda a, b: str(max(1, int(round(b * kx)) - int(round(a * kx))))   # extent from rounded ends
+        sy = lambda a, b: str(max(1, int(round(b * ky)) - int(round(a * ky))))
         settings = ("Word positions: WC is how each word's box was found: 1.0 a detected word that reads the same, "
                     "0.8 aligned between those, 0.5 placed on its printed line, 0.2 laid out in its region.")
         out = ['<?xml version="1.0" encoding="UTF-8"?>',
@@ -93,43 +107,67 @@ class AltoFormatter(Formatter):
                f'<softwareName>newspaper-ocr</softwareName><softwareVersion>{escape(ver)}</softwareVersion>'
                '</processingSoftware></ocrProcessingStep></OCRProcessing></Description>',
                '<Styles><TextStyle ID="TS_10.0" FONTSIZE="10.0"/></Styles>',
-               f'<Layout><Page ID="PAGE.0" HEIGHT="{q(H)}" WIDTH="{q(W)}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
+               f'<Layout><Page ID="PAGE.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
                f'PROCESSING="OCR.0">',
-               f'<PrintSpace ID="PS.0" HEIGHT="{q(H)}" WIDTH="{q(W)}" HPOS="0" VPOS="0">']
+               f'<PrintSpace ID="PS.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" HPOS="0" VPOS="0">']
         cw = max(4.0, W / 600)
         lang = quoteattr(self.language)
         for bi, region in enumerate(layout.regions, 1):
             lines = [ln for ln in region_lines(region, cw) if ln.words]
             if not lines:
                 continue
+            lines = [replace(ln, words=[p for w in ln.words for p in _split_dashes(w)]) for ln in lines]
             _pair_hyphens(lines)
             bx = _union([w.bbox for ln in lines for w in ln.words])
-            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{q(bx.x0)}" VPOS="{q(bx.y0)}" WIDTH="{span(bx.x0, bx.x1)}" '
-                       f'HEIGHT="{span(bx.y0, bx.y1)}" language={lang}>')
+            out.append(f'<TextBlock ID="TB.{bi}" HPOS="{qx(bx.x0)}" VPOS="{qy(bx.y0)}" WIDTH="{sx(bx.x0, bx.x1)}" '
+                       f'HEIGHT="{sy(bx.y0, bx.y1)}" language={lang}>')
             for li, ln in enumerate(lines):
                 lb = _union([w.bbox for w in ln.words])
-                out.append(f'<TextLine ID="TB.{bi}_{li}" HPOS="{q(lb.x0)}" VPOS="{q(lb.y0)}" '
-                           f'WIDTH="{span(lb.x0, lb.x1)}" HEIGHT="{span(lb.y0, lb.y1)}">')
+                out.append(f'<TextLine ID="TB.{bi}_{li}" HPOS="{qx(lb.x0)}" VPOS="{qy(lb.y0)}" '
+                           f'WIDTH="{sx(lb.x0, lb.x1)}" HEIGHT="{sy(lb.y0, lb.y1)}">')
                 prev = None
                 for si, w in enumerate(ln.words):
                     b = w.bbox
-                    if prev is not None and int(round(b.x0 * k)) > int(round(prev.x1 * k)):
-                        out.append(f'<SP WIDTH="{span(prev.x1, b.x0)}" HPOS="{q(prev.x1)}" VPOS="{q(b.y0)}"/>')
+                    if prev is not None and int(round(b.x0 * kx)) > int(round(prev.x1 * kx)):
+                        out.append(f'<SP WIDTH="{sx(prev.x1, b.x0)}" HPOS="{qx(prev.x1)}" VPOS="{qy(b.y0)}"/>')
                     hyp = w.hyphen == 1 and si == len(ln.words) - 1
                     x1 = b.x1
                     if hyp:                       # the printed hyphen: the end of the box
                         x1 = b.x1 - min(cw, (b.x1 - b.x0) / 3)
                     sub = f' SUBS_TYPE="HypPart{w.hyphen}" SUBS_CONTENT={quoteattr(w.full)}' if w.hyphen in (1, 2) else ""
-                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{span(b.y0, b.y1)}" '
-                               f'WIDTH="{span(b.x0, x1)}" HPOS="{q(b.x0)}" VPOS="{q(b.y0)}" '
+                    out.append(f'<String ID="TB.{bi}_{li}_{si}" STYLEREFS="TS_10.0" HEIGHT="{sy(b.y0, b.y1)}" '
+                               f'WIDTH="{sx(b.x0, x1)}" HPOS="{qx(b.x0)}" VPOS="{qy(b.y0)}" '
                                f'CONTENT={quoteattr(w.text)}{sub} WC="{min(1.0, max(0.0, w.confidence)):.2f}"/>')
                     if hyp:
-                        out.append(f'<HYP WIDTH="{span(x1, b.x1)}" HPOS="{q(x1)}" VPOS="{q(b.y0)}" CONTENT="-"/>')
+                        out.append(f'<HYP WIDTH="{sx(x1, b.x1)}" HPOS="{qx(x1)}" VPOS="{qy(b.y0)}" CONTENT="-"/>')
                     prev = b
                 out.append('</TextLine>')
             out.append('</TextBlock>')
         out.append('</PrintSpace></Page></Layout></alto>')
         return "\n".join(out) + "\n"
+
+
+#: A dash joining two words with no space: em dash, en dash, or two or more hyphens.
+_JOINING_DASH = re.compile(r"(?<=\S)(?:\u2014|\u2013|-{2,})+(?=\S)")
+
+
+def _split_dashes(w: Word) -> list[Word]:
+    """``Journal—Devoted`` as ``Journal—`` and ``Devoted``, the box divided by
+    characters.  Open ONI keys word positions by the whole ``CONTENT`` (less
+    end punctuation), so a joined pair would be found and highlighted by
+    neither word; ABBYY splits them too.  Line-end hyphenation is left alone."""
+    if w.hyphen in (1, 2) or not _JOINING_DASH.search(w.text):
+        return [w]
+    cuts = [m.end() for m in _JOINING_DASH.finditer(w.text)] + [len(w.text)]
+    b, n = w.bbox, len(w.text)
+    out, start = [], 0
+    for end in cuts:
+        piece = w.text[start:end]
+        if piece.strip():
+            out.append(replace(w, text=piece, bbox=BBox(b.x0 + (b.x1 - b.x0) * start / n, b.y0,
+                                                         b.x0 + (b.x1 - b.x0) * end / n, b.y1)))
+        start = end
+    return out
 
 
 def _union(boxes: list[BBox]) -> BBox:

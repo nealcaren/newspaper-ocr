@@ -154,6 +154,18 @@ def test_reocr_writes_a_drop_in_replacement(tmp_path):
     assert pipe.seen == [PAGE_PX, PAGE_PX]
 
 
+def test_reocr_keeps_a_page_size_that_is_not_a_multiple_of_the_image(tmp_path):
+    # ABBYY's page sizes are not always pixels x 4 (ncu_adam 0009: 29588 x 36464 for 7397 x 9116 px)
+    bag = _make_bag(tmp_path / "bag")
+    (bag / ISSUE / "0008.xml").write_text(_old_alto(width=2398, height=3203))
+    records = []
+    ndnp.run_reocr(FakePipe(), bag, tmp_path / "out", merge=False, on_page=records.append)
+    xml = (tmp_path / "out" / ISSUE / "0008.xml").read_text()
+    assert '<Page ID="PAGE.0" HEIGHT="3203" WIDTH="2398"' in xml
+    new = re.search(r'<String [^>]*CONTENT="New"[^>]*/>', xml).group(0)
+    assert 'HPOS="240"' in new and 'VPOS="400"' in new            # 60 x 2398/600 = 239.8, 100 x 3203/800 = 400.4
+
+
 def test_reocr_without_merge(tmp_path):
     bag = _make_bag(tmp_path / "bag")
     ndnp.run_reocr(FakePipe(), bag, tmp_path / "out", merge=False)

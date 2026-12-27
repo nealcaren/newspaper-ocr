@@ -1042,10 +1042,12 @@ same path under `--outdir`:
 
 - with the old file's `PHYSICAL_IMG_NR` (NDNP's reel sequence number),
   `fileName` and `TextBlock` language;
-- at the old file's page size: the dpi is worked out from the old `Page`
-  `WIDTH` and `HEIGHT` and the image (`inch1200` or `mm10`; pixel files stay
-  pixel). A page whose image is a different shape from its old ALTO (more than
-  1% apart across and down) is logged as an error and not written, rather than
+- at the old file's exact page size, scaling across and down from the old
+  `Page` `WIDTH` and `HEIGHT` and the image (ABBYY's sizes are not always the
+  image's pixels times 4, and Open ONI places highlights as a share of the
+  page size). `mm10` files are written in `inch1200`; pixel files stay pixel.
+  A page whose image is a different shape from its old ALTO (more than 1%
+  apart across and down) is logged as an error and not written, rather than
   written with every box in the wrong place. `--dpi` is used only for an old
   file with no page size;
 - with the old file's missing dictionary words merged in (`--no-merge` to
@@ -1077,7 +1079,10 @@ in Python as `newspaper_ocr.ndnp.run_reocr`, `finish_batch` and `verify_bag`
 
 Open ONI builds search text from `CONTENT` line by line and ignores
 `SUBS_CONTENT`, so on those sites a word broken across lines is found by
-neither half, whoever made the file.
+neither half, whoever made the file.  It also keys word positions by the whole
+`CONTENT` less its end punctuation, so the formatter writes words joined by a
+dash with no space (`Journal—Devoted`, `Monarchy--A`) as separate `String`
+elements, as ABBYY does; otherwise neither word would be highlighted.
 
 ### JSON schema
 

@@ -53,6 +53,33 @@ def test_pixel_units():
     assert 'HEIGHT="800" WIDTH="600"' in xml
 
 
+def test_page_size_scales_each_axis():
+    xml = AltoFormatter(page_size=(2398, 3203)).format(_page())
+    _valid(xml)
+    assert 'HEIGHT="3203" WIDTH="2398"' in xml
+    assert re.search(r'CONTENT="North"[^>]*/>', xml)
+    north = re.search(r'<String [^>]*CONTENT="North"[^>]*/>', xml).group(0)
+    assert 'HPOS="0"' in north and 'VPOS="40"' in north and 'WIDTH="240"' in north   # 10 x 3203/800 = 40.04
+    with pytest.raises(ValueError):
+        AltoFormatter(page_size=(0, 10))
+
+
+def test_words_joined_by_a_dash_are_split():
+    w = lambda x0, x1, t, **k: Word(BBox(x0, 10, x1, 30), t, 1.0, "anchor", **k)
+    line = Line(BBox(0, 10, 400, 30), None, "", words=[
+        w(0, 150, "Journal\u2014Devoted"), w(160, 260, "well-known"), w(270, 380, "Monarchy--A")])
+    r = Region(bbox=BBox(0, 0, 400, 40), image=None, label="plain_text",
+               text="Journal\u2014Devoted well-known Monarchy--A", lines=[line])
+    xml = AltoFormatter(units="pixel").format(PageLayout(image=None, regions=[r], width=400, height=100))
+    _valid(xml)
+    strings = re.findall(r'<String [^>]*/>', xml)
+    contents = [re.search(r'CONTENT="([^"]*)"', s).group(1) for s in strings]
+    assert contents == ["Journal\u2014", "Devoted", "well-known", "Monarchy--", "A"]
+    # 'Journal—' is 8 of the 15 characters: 0-80 px of 0-150
+    assert 'WIDTH="80" HPOS="0"' in strings[0] and 'WIDTH="70" HPOS="80"' in strings[1]
+    assert "<SP " not in xml.split("Devoted")[0]           # no space between the halves
+
+
 def test_region_without_words_is_still_written():
     xml = AltoFormatter().format(_page())
     contents = re.findall(r'CONTENT="([^"]*)"', xml)

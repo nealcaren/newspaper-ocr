@@ -14,9 +14,10 @@ the same relative path under *outdir*:
 
 * The new file takes the old one's ``PHYSICAL_IMG_NR``, ``fileName`` and text
   language, so it replaces the old file one for one.
-* Its scale comes from the old file and the image: ``dpi = image pixels * 1200 /
-  Page WIDTH`` for ``inch1200`` files, checked against the height.  A page whose
-  image and old ALTO disagree by more than 1% is skipped, not written with every
+* It has the old file's page size: its scale comes from the old ``Page``
+  WIDTH and HEIGHT and the image (``inch1200 / pixels`` across and down; for
+  ``mm10`` files, written as ``inch1200``, the mean dpi).  A page whose image and
+  old ALTO disagree in shape by more than 1% is skipped, not written with every
   word in the wrong place.
 * By default the old file's dictionary words that the new OCR has nothing near
   are kept (:func:`newspaper_ocr.alto_merge.fill_from_existing`), so no word
@@ -202,8 +203,11 @@ def reocr_page(pipe, page: BatchPage, output: Path, *, merge: bool = True,
         if fallback_dpi is None:
             raise
         units, dpi, dpi_source = "inch1200", float(fallback_dpi), "option"
+    # Same unit as the old file: write its exact page size (ABBYY's isn't always pixels x 4).
+    page_size = (old.width, old.height) if dpi_source == "alto" and old.unit == units else None
     formatter = AltoFormatter(units=units, dpi=dpi or 300, file_name=old.file_name or page.image.name,
-                              physical_img_nr=_physical_img_nr(old, page), language=old.language)
+                              physical_img_nr=_physical_img_nr(old, page), language=old.language,
+                              page_size=page_size)
     layout = pipe.analyze(image)
     xml = formatter.format(layout)
     words = xml.count("<String ")
