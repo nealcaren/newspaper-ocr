@@ -33,7 +33,9 @@ class Profile:
     prompt: str = "Text Recognition:"
     scale: int | str = 1                        # or "auto": 2 when the page's words are under upscale_below_px tall
     upscale_below_px: float = 17
-    measure_regions: int = 3                    # "auto": the page's text height from docTR on its largest regions
+    measure_regions: int = 1                    # "auto": text height from docTR detection on the largest regions
+    measure_per: str = "issue"                  # "issue": once per folder (a page's parent path), or "page"
+    measure_method: str = "detection"           # word boxes with width >= 1.5x height (no recognizer)
     band: int = 1000
     overlap: int = 60
     small: int = 250
@@ -55,6 +57,8 @@ class Profile:
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
         import math
+        if self.measure_per not in ("issue", "page"):
+            raise ValueError(f'measure_per must be "issue" or "page"; got {self.measure_per!r}')
         if isinstance(self.measure_regions, bool) or not isinstance(self.measure_regions, int) or self.measure_regions < 1:
             raise ValueError(f"measure_regions must be a whole number >= 1; got {self.measure_regions!r}")
         if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
