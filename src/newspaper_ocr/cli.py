@@ -352,11 +352,13 @@ def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_
 @click.option("--shard", default=None, help="Only shard I of N files, as I/N (0-based)")
 @click.option("--skip-existing", is_flag=True, help="Leave files already in the output folder")
 def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
-    """Clean finished ALTO files: drop text that overlapping blocks repeat, list suspect lines.
+    """Clean finished ALTO files: drop the model's messages and repeated text, list suspect lines.
 
     Works on files newspaper-ocr wrote, without the page images, a model or a
-    GPU. The files under SRC are not changed, and suspect lines stay in the
-    text: they are only listed in the log.
+    GPU. What goes is what the model wrote about the image ("The image provided
+    is too blurry ...") and text that overlapping blocks repeat; the log has
+    every passage. The files under SRC are not changed, and suspect lines stay
+    in the text: they are only listed in the log.
 
       newspaper-ocr check-alto site/ --outdir site-clean/ --log checks.jsonl
     """
@@ -369,8 +371,8 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
             t = check_files(files, src, outdir, min_run=min_run or SUSPECT_RUN, skip_existing=skip_existing, log=log)
         except ValueError as e:
             raise click.BadParameter(str(e), param_hint="--outdir")
-    click.echo(f"{t['pages']} pages written, {t['skipped']} skipped, {t['errors']} errors; {t['repeated']} repeated "
-               f"words removed, {t['words']} words kept, {t['suspects']} suspect passages", err=True)
+    click.echo(f"{t['pages']} pages written, {t['skipped']} skipped, {t['errors']} errors; {t['messages']} words of "
+               f"model messages and {t['repeated']} repeated words removed, {t['words']} words kept, {t['suspects']} suspect passages", err=True)
     if t["errors"]:
         sys.exit(1)
 

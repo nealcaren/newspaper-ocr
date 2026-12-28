@@ -67,6 +67,13 @@ def _key(sentence: str) -> tuple[str, bool]:
 _KNOWN = frozenset(_key(s) for s in REFUSALS)
 
 
+def known_messages() -> dict:
+    """The listed sentences for a word-by-word search: ``keys`` as :func:`_key`
+    gives them, the first three words of each (``heads``) and the ``longest``."""
+    words = [k.split() for k, _ in _KNOWN]
+    return dict(keys=_KNOWN, heads={tuple(w[:3]) for w in words}, longest=max(map(len, words)))
+
+
 def _sentences(line: str) -> list[tuple[str, str]]:
     """(sentence, the whitespace after it) for each sentence of *line*."""
     parts = _BREAK.split(line)                    # sentence, gap, sentence, gap, ...
