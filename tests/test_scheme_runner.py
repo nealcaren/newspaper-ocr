@@ -268,7 +268,7 @@ def test_name_clashes_across_shards_and_types(tmp_path):
 
 
 def test_auto_scale(tmp_path, monkeypatch):
-    p = P.get("newsprint-2026", scale="auto")
+    p = P.get("newsprint-2026", scale="auto", measure_per="page")    # two pages of one folder, measured apart
     assert p.scale_for([15, 15, 16]) == 2 and p.scale_for([19, 18, 20]) == 1 and p.scale_for([]) == 1
     assert P.get("newsprint-2026").scale_for([10]) == 1
     with pytest.raises(ValueError):
@@ -310,9 +310,9 @@ def test_auto_scale_median_and_errors(tmp_path, monkeypatch):
             if Flaky.n == 1:
                 raise RuntimeError("detector failed")         # (out-of-memory errors are retried)
             return super().__call__(image, regions, outside)
-    monkeypatch.setattr(runner, "_MEASURE", Flaky())                  # measured at layout: a failure is a layout error
+    monkeypatch.setattr(runner, "_MEASURE", Flaky())                  # a failed measurement: height unknown, and the
     s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=Server(concurrency=2), words=Words())
-    assert s.counts == {"error": 1, "ok": 1}                           # one page lost, the run goes on
+    assert s.counts == {"ok": 2}                                       # GPU side measures that page before reading
     doc = json.loads((tmp_path / "o" / "0001.json").read_text())
     s = runner.run(pages[:1], tmp_path / "o2", P.get("newsprint-2026"), workers=0, detector=Det(),
                    reader=Server(concurrency=2), words=None)
@@ -822,3 +822,44 @@ def test_limit_threads_sets_loaded_pools():
             "print(torch.get_num_threads(), os.environ['OMP_NUM_THREADS'])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.stdout.split()[-2:] == ["1", "1"], out.stderr[-500:]   # in its own process: nothing leaks here
+
+
+def test_cheap_measurement_detection_and_per_issue(tmp_path, monkeypatch):
+    import numpy as np
+
+    class Det2:                                                      # a docTR detection predictor stand-in
+        calls = 0
+
+        def __call__(self, images):
+            Det2.calls += 1
+            assert images[0].shape == (1024, 1024, 3)                # a white-padded square window
+            # two word boxes 60x15 px and one 10x15 px (too narrow: not a 3+ char word), relative to the window
+            return [{"words": np.array([[0, 0, 60 / 1024, 15 / 1024, .9], [0.1, 0.1, 0.1 + 60 / 1024, 0.1 + 15 / 1024, .9],
+                                        [0.2, 0.2, 0.2 + 10 / 1024, 0.2 + 15 / 1024, .9]])}]
+    assert runner._box_height([(60, 15), (60, 15), (10, 15)]) == 15
+    pages = _pages(tmp_path, 4)                                       # one folder: one issue
+    monkeypatch.setattr(runner, "_MEASURE", Det2())
+    got = list(runner._layout_pages(pages, P.get("newsprint-2026", scale="auto"), 0, Det(),
+                                    __import__("threading").Event()))
+    assert [round(p.text_height) for p in got] == [15] * 4 and Det2.calls == 1   # measured once for the issue
+    Det2.calls = 0
+    list(runner._layout_pages(pages, P.get("newsprint-2026", scale="auto", measure_per="page"), 0, Det(),
+                              __import__("threading").Event()))
+    assert Det2.calls == 4
+    with pytest.raises(ValueError):
+        P.get("newsprint-2026", measure_per="decade")
+
+
+def test_measurement_uses_detection_only_and_failures_leave_height_unknown(tmp_path, monkeypatch):
+    import inspect
+    assert "detection_predictor" in inspect.getsource(runner._new_measurer)        # the recognizer isn't loaded
+    pages = _pages(tmp_path, 2)
+
+    class Broken:
+        def __call__(self, images):
+            raise RuntimeError("detector broke")
+    monkeypatch.setattr(runner, "_MEASURE", Broken())
+    got = list(runner._layout_pages(pages, P.get("newsprint-2026", scale="auto"), 0, Det(),
+                                    __import__("threading").Event()))
+    assert all(p.error is None and p.text_height is None for p in got)            # not errors: unknown heights
+    assert runner._issue_key(None, "page.jpg") is None and runner._issue_key(None, "a/b/p.jpg") == "a/b"

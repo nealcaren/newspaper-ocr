@@ -43,9 +43,13 @@ _MEASURE = None
 
 
 #: Rough memory per process (GB), for the --layout-only guard: a layout worker (AS YOLO), a measurement worker
-#: (docTR on the CPU; as-reocr saw ~3 GB).
-LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 1.0, 3.0
+#: (docTR on the CPU).
+LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 1.6, 3.0         # as-reocr: 15 layout + 2 measure workers peaked at 30.7 GB
 _THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+#: Side of the square window of a region docTR detection measures (page px, not resized).
+MEASURE_WINDOW = 1024
 
 
 def _measure_boxes(articles, k: int):
@@ -60,12 +64,67 @@ def _median_height(found):
     return float(statistics.median(hs)) if hs else None
 
 
-def measure_height(image, articles, words, k: int = 3):
-    """A page's text height for ``scale="auto"``: the median height of the words of 3+ characters docTR finds in its
-    *k* largest article and ad regions (a few hundred words: enough for a median, a fraction of the page's cost), or
-    None when it finds none."""
+def _box_height(sizes):
+    """The median height of detected word boxes at least 1.5 times as wide as tall (words of ~3+ characters:
+    detection alone has no text to count)."""
+    import statistics
+    hs = [h for w, h in sizes if h > 0 and w >= 1.5 * h]
+    return float(statistics.median(hs)) if hs else None
+
+
+def _detected_sizes(detector, image, boxes, size: int = MEASURE_WINDOW):
+    """(width, height) in page px of the words docTR detection finds in a window of up to *size* px square at the
+    top left of each box, pasted on white so its coordinates are in the window's px."""
+    import numpy as np
+    from PIL import Image
+    out = []
+    for b in boxes:
+        x0, y0 = int(b[0]), int(b[1])
+        crop = image.crop((x0, y0, min(int(b[2]), x0 + size), min(int(b[3]), y0 + size)))
+        canvas = Image.new("RGB", (size, size), "white")
+        canvas.paste(crop, (0, 0))
+        found = detector([np.asarray(canvas)])[0]
+        words = found["words"] if isinstance(found, dict) else found
+        for w in words:
+            out.append(((w[2] - w[0]) * size, (w[3] - w[1]) * size))
+    return out
+
+
+def measure_height(image, articles, measurer, k: int = 1):
+    """A page's text height for ``scale="auto"``: the median height of the word boxes (1.5x as wide as tall)
+    docTR detection finds in a window of its *k* largest article and ad regions, or None when it finds none.
+    *measurer* is a docTR detection predictor, or a word detector (``words(image, regions=...)``: its words of 3+
+    characters)."""
     boxes = _measure_boxes(articles, k)
-    return _median_height(words(image, regions=boxes, outside=False)) if boxes else None
+    if not boxes:
+        return None
+    if _is_words(measurer):
+        return _median_height(measurer(image, regions=boxes, outside=False))
+    return _box_height(_detected_sizes(measurer, image, boxes))
+
+
+def _is_words(m) -> bool:
+    """A word detector (called with regions=), not a docTR detection predictor."""
+    import inspect
+    try:
+        return "regions" in inspect.signature(m.__call__).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _new_measurer(profile: Profile):
+    """docTR's detection model alone (the profile's det_arch), for measuring text height on the CPU."""
+    from doctr.models import detection_predictor
+    from newspaper_ocr.word_geometry import load_doctr_model
+    model = load_doctr_model(profile.det_arch, "detection")
+    return detection_predictor(arch=model, pretrained=True, assume_straight_pages=True)
+
+
+def _issue_key(source, rel=None):
+    """The folder a page is in (its issue, in Chronicling America and Dangerous Press layouts), or None for a page
+    with no folder of its own (measured by itself)."""
+    parent = str(Path(rel if rel is not None else str(source)).parent)
+    return None if parent in ("", ".") else parent
 
 
 def _limit_threads(n: int):
@@ -96,23 +155,21 @@ def _init_layout():
     _limit_threads(1)
 
 
-def _new_measurer(profile: Profile):
-    from newspaper_ocr.word_geometry import DoctrWords
-    return DoctrWords(device="cpu", det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope="regions",
-                      gpu_prep=False, reco_amp=False)
-
-
-def _init_measure(profile: Profile, threads: int):
+def _init_measure(profile: Profile, threads: int = 1):
     """A measurement worker: its thread count set before torch loads, and its docTR model loaded once."""
     global _MEASURE
     _limit_threads(threads)
-    _MEASURE = ((profile.det_arch, profile.reco_arch), _new_measurer(profile))
+    _MEASURE = ((profile.det_arch,), _new_measurer(profile))
 
 
 def _measure_task(source, boxes, profile: Profile):
     """A page's text height (NaN: measured, no words) in a measurement worker."""
-    words = _MEASURE[1] if isinstance(_MEASURE, tuple) else _MEASURE
-    h = _median_height(words(load_page(source, profile), regions=boxes, outside=False)) if boxes else None
+    m = _MEASURE[1] if isinstance(_MEASURE, tuple) else _MEASURE
+    img = load_page(source, profile)
+    if _is_words(m):
+        h = _median_height(m(img, regions=boxes, outside=False)) if boxes else None
+    else:
+        h = _box_height(_detected_sizes(m, img, boxes)) if boxes else None
     return float("nan") if h is None else h
 
 
@@ -168,27 +225,39 @@ class Prepared:
     text_height: float | None = None  # median height of its words (3+ characters), measured at layout ("auto")
 
 
-def _measure_here(p, profile: Profile):
+def _measure_here(p, profile: Profile, per_issue: dict):
     """Measure a page's text height in this process (``workers=0``), with a cached CPU docTR model (or one set
     as ``runner._MEASURE``)."""
     global _MEASURE
     if p.error or profile.scale != "auto":
         return p
-    key = (profile.det_arch, profile.reco_arch)
+    issue = _issue_key(p.source, p.rel) if profile.measure_per == "issue" else None
+    if issue is not None and issue in per_issue:
+        p.text_height = per_issue[issue]
+        return p
+    key = (profile.det_arch,)
     cached = _MEASURE                                      # read once: another call may replace it meanwhile
     try:
         if cached is not None and not isinstance(cached, tuple):
-            words = cached
+            m = cached
         elif cached is not None and cached[0] == key:
-            words = cached[1]
+            m = cached[1]
         else:
-            words = _new_measurer(profile)
-            _MEASURE = (key, words)
+            m = _new_measurer(profile)
+            _MEASURE = (key, m)
         boxes = _measure_boxes(p.articles, profile.measure_regions)
-        h = _median_height(words(load_page(p.source, profile), regions=boxes, outside=False)) if boxes else None
+        h = None
+        if boxes:
+            img = load_page(p.source, profile)
+            h = (_median_height(m(img, regions=boxes, outside=False)) if _is_words(m)
+                 else _box_height(_detected_sizes(m, img, boxes)))
         p.text_height = float("nan") if h is None else h
-    except Exception as e:  # noqa: BLE001
-        p.error = f"measure: {type(e).__name__}: {e}"
+        if issue is not None and boxes:
+            per_issue[issue] = p.text_height
+            while len(per_issue) > 256:
+                per_issue.pop(next(iter(per_issue)))
+    except Exception:  # noqa: BLE001 - unknown height: the GPU side measures the page before reading instead
+        p.text_height = None
     return p
 
 
@@ -320,7 +389,7 @@ def _cut_crops(p, profile: Profile):
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac")
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
-MEASURE_SETTINGS = ("measure_regions", "det_arch", "reco_arch")
+MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
 
 def _page_rel(source, input_root) -> str:
@@ -466,10 +535,11 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
     page's text height is then measured: in this process, or in *measure_workers* processes of their own, so the
     CPU docTR model's memory (~3 GB) doesn't scale with *workers*."""
     measuring = fn is None and profile.scale == "auto"
+    per_issue = {}                                         # issue folder -> its height (or its measurement)
     if workers == 0:
         for s in sources:
             p = fn(s, profile) if fn is not None else prepare(s, profile, detector)
-            yield _measure_here(p, profile) if measuring else p
+            yield _measure_here(p, profile, per_issue) if measuring else p
         return
     import multiprocessing
     from collections import deque
@@ -479,7 +549,7 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
     spawn = multiprocessing.get_context("spawn")
     pool = ProcessPoolExecutor(workers, mp_context=spawn, initializer=_init_layout)
     mpool = (ProcessPoolExecutor(max(1, measure_workers), mp_context=spawn, initializer=_init_measure,
-                                 initargs=(profile, 2)) if measuring else None)
+                                 initargs=(profile, 1)) if measuring else None)
     lay, mea, finished = deque(), deque(), False          # pages in layout; pages being measured (in order)
 
     def wait(fut):                                         # its result, unless the run stopped first
@@ -500,13 +570,24 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
         fut = None
         if measuring and not p.error:
             try:
+                issue = _issue_key(p.source, p.rel) if profile.measure_per == "issue" else None
                 boxes = _measure_boxes(p.articles, profile.measure_regions)
-                if boxes:
+                prior = per_issue.get(issue) if issue is not None else None
+                if prior is not None and prior.done() and prior.exception() is not None:
+                    del per_issue[issue]                   # that page's measurement failed: measure this one
+                    prior = None
+                if prior is not None:
+                    fut = prior                            # measured (or being measured) on an earlier page
+                elif boxes:
                     fut = mpool.submit(_measure_task, p.source, boxes, profile)
+                    if issue is not None:
+                        per_issue[issue] = fut
+                        while len(per_issue) > 256:
+                            per_issue.pop(next(iter(per_issue)))
                 else:
                     p.text_height = float("nan")
-            except Exception as e:  # noqa: BLE001 - one bad page (or a broken pool) must not end the run here
-                p.error = f"measure: {type(e).__name__}: {e}"
+            except Exception:  # noqa: BLE001 - unknown height: the GPU side measures the page before reading
+                p.text_height = None
         mea.append((p, fut))
         return True
 
@@ -518,8 +599,11 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
                 if not ok:
                     return None
                 p.text_height = h
-            except Exception as e:  # noqa: BLE001 - one bad page must not end the run
-                p.error = f"measure: {type(e).__name__}: {e}"
+            except Exception:  # noqa: BLE001 - unknown height: the GPU side measures before reading instead
+                p.text_height = None
+                for k, v in list(per_issue.items()):       # and the issue's next page measures afresh
+                    if v is f:
+                        del per_issue[k]
         return p
 
     try:
