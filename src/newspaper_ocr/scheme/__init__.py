@@ -9,4 +9,5 @@ with the settings as-reocr measured:
   optional crop enlargement, and the implausible-text test.
 - :mod:`.articles`: the layout (AS YOLO, boxes kept), American Stories article grouping, and crops with an article's
   own headlines masked.
+- :mod:`.outputs`: a read page's site JSON, viewer word boxes and ALTO, with docTR word positions and quality flags.
 """
