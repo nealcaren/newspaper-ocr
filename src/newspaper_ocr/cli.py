@@ -380,9 +380,12 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--outdir", required=True, type=click.Path(file_okay=False), help="Where the page files go")
 @click.option("--profile", "profile_name", default="newsprint-2026", help="Named settings (newsprint-2026)")
 @click.option("--server", default="http://localhost:8000/v1", help="The OCR server's OpenAI-compatible base URL")
-@click.option("--scale", type=int, default=None, help="Enlarge crops this many times (overrides the profile; DP: 2)")
+@click.option("--scale", default=None,
+              help='Enlarge crops this many times, or "auto" (2x when the page\'s words are under 17 px; overrides '
+                   'the profile)')
 @click.option("--duplicates", type=click.Choice(["loc", "detected", "off"]), default=None,
-              help="Census for removing text read twice (overrides the profile)")
+              help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image), "
+                   "off, or detected (docTR words; experimental, removes some real text)")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
@@ -403,6 +406,11 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
       newspaper-ocr scheme pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
     """
     from newspaper_ocr.scheme import profile as P
+    if scale is not None and scale != "auto":
+        try:
+            scale = int(scale)
+        except ValueError:
+            raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
     over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency).items() if v is not None}
     prof = P.get(profile_name, **over)
     if print_vllm_command:

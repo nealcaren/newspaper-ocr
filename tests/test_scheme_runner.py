@@ -264,3 +264,53 @@ def test_name_clashes_across_shards_and_types(tmp_path):
     with pytest.raises(ValueError):                                   # the clash is in another shard: still refused
         runner.run([tmp_path / "page.png", d / "page.png"], tmp_path / "o", P.get("newsprint-2026"), shard=(0, 2),
                    workers=0, detector=Det(), reader=Server(concurrency=2), words=None)
+
+
+def test_auto_scale(tmp_path):
+    p = P.get("newsprint-2026", scale="auto")
+    assert p.scale_for([15, 15, 16]) == 2 and p.scale_for([19, 18, 20]) == 1 and p.scale_for([]) == 1
+    assert P.get("newsprint-2026").scale_for([10]) == 1
+    with pytest.raises(ValueError):
+        P.get("newsprint-2026", scale="big")
+    pages = _pages(tmp_path, 2)
+
+    class Small(Words):                                               # 15-px words on page 0, 20-px on page 1
+        def __call__(self, image, regions=None, outside=False):
+            h = 15 if image.getpixel((5, 5))[0] > 128 else 20
+            return [DetWord(30 + 45 * i, 100, 70 + 45 * i, 100 + h, 0.9, t) for i, t in enumerate(BODY.split())]
+    im = Image.open(pages[1]).convert("RGB")
+    ImageDraw.Draw(im).rectangle((0, 0, 10, 10), fill="black")
+    im.save(pages[1])
+    server = Server(concurrency=2)
+    log = tmp_path / "log.jsonl"
+    with pytest.raises(ValueError):
+        runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
+    s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=Small(), log_path=log)
+    assert s.counts == {"ok": 2}
+    assert [json.loads(x)["scale"] for x in log.read_text().splitlines()] == [2, 1]
+    assert (1168, 128) in server.sizes and (584, 64) in server.sizes  # page 0's crops enlarged, page 1's not
+    doc = json.loads((tmp_path / "o" / "0000.json").read_text())
+    assert doc["pipeline"]["crop_scale"] == 2 and "auto (2x on this page)" in (tmp_path / "o" / "0000.alto.xml").read_text()
+    assert json.loads((tmp_path / "o" / "0000.words.json").read_text())["regions"][1]["lines"]   # words reused
+
+
+def test_auto_scale_median_and_errors(tmp_path):
+    p = P.get("newsprint-2026", scale="auto")
+    assert p.scale_for([16, 17]) == 2                                  # the median, 16.5
+    pages = _pages(tmp_path, 2)
+
+    class Flaky(Words):
+        n = 0
+
+        def __call__(self, image, regions=None, outside=False):
+            Flaky.n += 1
+            if Flaky.n == 1:
+                raise RuntimeError("CUDA out of memory")
+            return super().__call__(image, regions, outside)
+    s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=Server(concurrency=2), words=Flaky())
+    assert s.counts == {"error": 1, "ok": 1}                           # one page lost, the run goes on
+    doc = json.loads((tmp_path / "o" / "0001.json").read_text())
+    s = runner.run(pages[:1], tmp_path / "o2", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=None)
+    assert "crop_scale" not in json.loads((tmp_path / "o2" / "0000.json").read_text())["pipeline"]
+    assert doc["pipeline"]["crop_scale"] == 2                         # Words are 15 px tall

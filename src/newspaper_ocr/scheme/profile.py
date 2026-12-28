@@ -30,7 +30,8 @@ class Profile:
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
     prompt: str = "Text Recognition:"
-    scale: int = 1
+    scale: int | str = 1                        # or "auto": 2 when the page's words are under upscale_below_px tall
+    upscale_below_px: float = 17
     band: int = 1000
     overlap: int = 60
     small: int = 250
@@ -41,10 +42,29 @@ class Profile:
     max_num_seqs: int = 512
     gpu_memory_utilization: float = 0.85
     # after reading
-    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO), "detected" (docTR words) or "off"
+    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
+                                                # (docTR words: experimental, precision 0.37 against LoC's runs)
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
+
+    def __post_init__(self):
+        if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
+                                         and self.scale >= 1)):
+            raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
+
+    def scale_for(self, word_heights) -> int:
+        """The crop enlargement for a page: the profile's *scale*, or with ``"auto"`` 2 when the median height of the
+        page's detected words (3+ characters) is under *upscale_below_px*, else 1.
+
+        Provisional, from one collection on each side: Dangerous Press words are ~15 px (p90 20) and 2x crops gain
+        2.6 points of type F1 for 24% more reading time; E15's 1865-1890 Chronicling America words are ~19 px (p10 18)
+        and 2x gains 0.2 points of LoC dictionary words found for 2.2x the time.  17 px is the midpoint."""
+        if self.scale != "auto":
+            return self.scale
+        import statistics
+        hs = list(word_heights)
+        return 2 if hs and statistics.median(hs) < self.upscale_below_px else 1
 
     def with_(self, **kw) -> "Profile":
         """The profile with some values changed (recorded as such: see :meth:`settings`)."""
@@ -66,11 +86,12 @@ class Profile:
                     word_model=f"docTR {self.det_arch} + {self.reco_arch.split('@')[0].removeprefix('hf:')}",
                     settings=self.settings())
 
-    def alto_settings(self) -> str:
-        """One line for ALTO's ``processingStepSettings``."""
+    def alto_settings(self, scale: int | None = None) -> str:
+        """One line for ALTO's ``processingStepSettings`` (*scale*: the page's, with ``"auto"``)."""
         s = self.settings()
         changed = ", ".join(f"{k}={v}" for k, v in s["changed"].items())
-        return (f"Profile {self.name} ({self.version}): crops scaled {self.scale}x, {self.band}-px bands, "
+        used = f"{self.scale}x" if self.scale != "auto" else f"auto ({scale}x on this page)" if scale else "auto"
+        return (f"Profile {self.name} ({self.version}): crops scaled {used}, {self.band}-px bands, "
                 f"{self.small}-px strip re-reads, reply capped by crop area" + (f"; changed: {changed}" if changed else ""))
 
     def vllm_command(self, port: int = 8000) -> str:

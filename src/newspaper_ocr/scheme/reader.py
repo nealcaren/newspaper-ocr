@@ -146,19 +146,20 @@ class ServerReader:
             text = to_plain(text).strip()
         return text
 
-    def max_tokens_for(self, jpeg: bytes) -> int:
+    def max_tokens_for(self, jpeg: bytes, scale: int | None = None) -> int:
         """The reply cap for a crop: 1 token per 40 px of it as served (an enlarged crop counts its px before
         enlargement), 96 to 4096."""
         try:
             w, h = Image.open(io.BytesIO(jpeg)).size
         except Exception:  # noqa: BLE001
             return MAX_TOKENS
-        return max(MIN_TOKENS, min(MAX_TOKENS, w * h // (PX_PER_TOKEN * self.scale * self.scale)))
+        k = self.scale if scale is None else scale
+        return max(MIN_TOKENS, min(MAX_TOKENS, w * h // (PX_PER_TOKEN * k * k)))
 
-    def read(self, jpeg: bytes) -> tuple[str, str | None]:
+    def read(self, jpeg: bytes, scale: int | None = None) -> tuple[str, str | None]:
         """One crop -> (raw text, finish_reason), with the reply cap; a read that hits it without running away is
         read again at 4096 (a failed retry keeps the capped read)."""
-        cap = self.max_tokens_for(jpeg)
+        cap = self.max_tokens_for(jpeg, scale)
         text, finish = self._request(jpeg, cap)
         if finish == "length" and cap < MAX_TOKENS and not rep.is_runaway(self.clean(text), hit_limit=True):
             t2, f2 = self._request(jpeg, MAX_TOKENS)
@@ -168,17 +169,18 @@ class ServerReader:
 
     # --- bands and strips ----------------------------------------------------------------------------------------
 
-    def spans(self, crop: bytes) -> list:
+    def spans(self, crop: bytes, scale: int | None = None) -> list:
         """The bands a crop is read in, as (y0, y1) of it (enlarged px when *scale* > 1), or [None]: all of it."""
-        h = Image.open(io.BytesIO(crop)).height * self.scale
+        h = Image.open(io.BytesIO(crop)).height * (self.scale if scale is None else scale)
         return list(chunk_spans(h, self.band, self.overlap)) if h > self.band else [None]
 
-    def band_jpeg(self, crop: bytes, span) -> bytes:
+    def band_jpeg(self, crop: bytes, span, scale: int | None = None) -> bytes:
         """The JPEG read for a band of *crop* (all of it with span None): enlarged when *scale* > 1 (grey, Lanczos,
         quality 90); otherwise the crop itself, or the band re-encoded at quality 92."""
-        if self.scale > 1:
+        k = self.scale if scale is None else scale
+        if k > 1:
             im = Image.open(io.BytesIO(crop)).convert("L")
-            im = im.resize((im.width * self.scale, im.height * self.scale), Image.LANCZOS)
+            im = im.resize((im.width * k, im.height * k), Image.LANCZOS)
             return _jpeg(im if span is None else im.crop((0, span[0], im.width, span[1])), 90)
         if span is None:
             return crop
@@ -189,13 +191,13 @@ class ServerReader:
         """The JPEGs a crop is read as."""
         return [self.band_jpeg(crop, s) for s in self.spans(crop)]
 
-    def _read_band(self, crop: bytes, span):
-        return self.read(self.band_jpeg(crop, span))
+    def _read_band(self, crop: bytes, span, scale):
+        return self.read(self.band_jpeg(crop, span, scale), scale)
 
-    def _reread_band(self, crop: bytes, span):
-        return self.strip_reread(self.band_jpeg(crop, span))
+    def _reread_band(self, crop: bytes, span, scale):
+        return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
 
-    def strip_reread(self, jpeg: bytes):
+    def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
         away and was cut), "length" (a strip hit the token limit), "error" (a strip's read failed) or "empty"; None
         when the band is too short to split."""
@@ -204,7 +206,7 @@ class ServerReader:
             return None
         parts, status = [], "ok"
         for y0, y1 in chunk_spans(img.height, self.small, self.small_overlap):
-            t, f = self.read(_jpeg(img.crop((0, y0, img.width, y1)), 92))
+            t, f = self.read(_jpeg(img.crop((0, y0, img.width, y1)), 92), scale)
             if f and f.startswith("error"):
                 return "", "error"
             t = self.clean(t)
@@ -218,23 +220,26 @@ class ServerReader:
 
     # --- many regions --------------------------------------------------------------------------------------------
 
-    def read_all(self, crops: list[bytes], executor: ThreadPoolExecutor | None = None) -> list[Read]:
+    def read_all(self, crops: list[bytes], executor: ThreadPoolExecutor | None = None,
+                 scales: list[int] | None = None) -> list[Read]:
         """Read every crop (regions of any number of pages), *concurrency* requests in flight: one :class:`Read`
         each, in order.  Bands are cut (and enlarged) in the request threads, so only the crops are held.  Raises
         :class:`ServerFailing` when more than *max_error_share* of the requests failed (a dead server's empty reads
-        must not pass for done).  An *executor* passed in must not be one whose threads are calling this."""
+        must not pass for done).  An *executor* passed in must not be one whose threads are calling this.
+        *scales* gives each crop its own enlargement (default: the reader's *scale* for all)."""
         own = executor is None
         ex = executor or ThreadPoolExecutor(self.concurrency)
         try:
             keys, futs, kept = [], [], {}
             nbands = []
             for i, c in enumerate(crops):
-                spans = self.spans(c)
+                k = self.scale if scales is None else int(scales[i])
+                spans = self.spans(c, k)
                 nbands.append(len(spans))
                 for j, span in enumerate(spans):
                     keys.append((i, j))
-                    futs.append(ex.submit(self._read_band, c, span))
-                    kept[i, j] = (c, span)
+                    futs.append(ex.submit(self._read_band, c, span, k))
+                    kept[i, j] = (c, span, k)
             texts, flags, retry = {}, [[] for _ in crops], {}
             for k, f in zip(keys, futs):
                 text, finish = f.result()
