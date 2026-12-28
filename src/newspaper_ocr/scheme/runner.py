@@ -6,8 +6,8 @@ few hundred requests in flight across many pages so the GPU never waits on one p
 
 1. **Layout and crops** (CPU, *workers* processes): AS YOLO with boxes kept, American Stories articles, one grey crop
    per region with the article's own headlines masked (:mod:`.articles`).
-2. **Reading** (the server): the crops of *pages_per_batch* pages at once (:mod:`.reader`), while the previous batch's
-   files are written.
+2. **Reading** (the server): each page's crops are sent as soon as it is laid out, up to *pages_in_flight* pages at
+   once, so the server's queue stays full (:mod:`.reader`); docTR work runs in its own threads meanwhile.
 3. **Duplicates**: with ``duplicates="loc"``, text read twice through overlapping boxes is removed against the LoC
    ALTO beside the image (``<stem>.xml``), where there is one (:mod:`.duplicates`).
 4. **Files** (:mod:`.outputs`): ``<stem>.json`` (site page JSON, written last: a page is done when it exists),
@@ -33,6 +33,7 @@ from newspaper_ocr.scheme import articles as A
 from newspaper_ocr.scheme.profile import Profile
 
 _DETECTOR = None
+_SUMMARY = threading.Lock()
 
 
 @dataclass
@@ -133,17 +134,31 @@ class Summary:
 
 
 def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1", *, input_root=None,
-        skip_existing: bool = False, log_path=None, shard: tuple[int, int] | None = None, pages_per_batch: int = 32,
-        workers: int = 4, words="auto", reader=None, detector=None, on_page=None, image_source: str = "") -> Summary:
+        skip_existing: bool = False, log_path=None, shard: tuple[int, int] | None = None, pages_in_flight: int = 64,
+        workers: int = 4, words="auto", reader=None, detector=None, on_page=None, image_source: str = "",
+        gpu_threads: int = 2, pages_per_batch: int | None = None) -> Summary:
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
     models; None: no word positions).  *reader* defaults to a :class:`~.reader.ServerReader` at *url* with the
     profile's settings.  With ``workers=0`` layout runs in this process (with *detector*, if given).
     *image_source* is prefixed to each page's path for the site JSON's ``image_source`` (e.g. ``hf://user/repo/``).
+
+    Pages stream: up to *pages_in_flight* pages are between layout and written files at once; a page's crops are
+    sent the moment its layout (and, with ``scale="auto"``, its word detection) is done, and the page is finished
+    when its own crops are back, so the server's queue stays full.  docTR work (word detection for the scale, word
+    placement and the files) runs in *gpu_threads* threads, the scale's first.  The run stops (raising
+    :class:`~.reader.ServerFailing`) when over the reader's ``max_error_share`` of the last 500 regions' reads failed
+    (from 20 on); a page none of whose reads succeeded gets no files.
+    Log records come in the order pages finish.  (*pages_per_batch* is the old name of *pages_in_flight*.)
     """
+    import itertools
+    import queue
+    from collections import deque
     from newspaper_ocr.batch import shard_inputs
-    from newspaper_ocr.scheme.reader import ServerReader
+    from newspaper_ocr.scheme.reader import ServerFailing, ServerReader
+    if pages_per_batch is not None:
+        pages_in_flight = 2 * pages_per_batch
     t_start = time.monotonic()
     outdir = Path(outdir)
     root = Path(input_root) if input_root is not None else None
@@ -168,13 +183,18 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     if words == "auto":
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)
+    if sources and words is not None and hasattr(words, "_load"):
+        words._load()                                      # loaded once, before several threads use it
     if log_path:
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     log = open(log_path, "a", encoding="utf-8") if log_path else None
     lock = threading.Lock()
+    closed = [False]
 
     def record(rec):
         with lock:
+            if closed[0]:                                  # a page finishing after the run stopped
+                return
             summary.counts[rec["status"]] += 1
             if log:
                 log.write(json.dumps(rec) + "\n")
@@ -187,138 +207,225 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
             for s in sources:
                 yield prepare(s, profile, detector)
             return
-        # a bounded window of pages in layout: finished pages hold their crops until they're read
-        from collections import deque
-        window = max(2 * pages_per_batch, 2 * workers)
-        pool = ProcessPoolExecutor(workers)
+        # a bounded window of pages in layout ahead of the pages in flight
+        import multiprocessing
+        from concurrent.futures import TimeoutError as Waiting
+        window = max(2 * workers, 8)
+        # spawned, not forked: this process has CUDA and threads by now
+        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
         futs, finished = deque(), False
+
+        def next_done():                                   # the next page in order, unless the run stopped
+            while True:
+                try:
+                    p = futs[0].result(timeout=0.5)
+                except Waiting:
+                    if futs[0].done():                     # done meanwhile, or the page's own TimeoutError
+                        p = futs[0].result()
+                    elif stop.is_set():
+                        return None
+                    else:
+                        continue
+                futs.popleft()
+                return p
         try:
             for s in sources:
                 futs.append(pool.submit(prepare, s, profile))
                 if len(futs) >= window:
-                    yield futs.popleft().result()
+                    p = next_done()
+                    if p is None:
+                        return
+                    yield p
             while futs:
-                yield futs.popleft().result()
+                p = next_done()
+                if p is None:
+                    return
+                yield p
             finished = True
         finally:                                           # stopped early: don't wait for the pages still in layout
             pool.shutdown(wait=finished, cancel_futures=True)
 
-    def batches():
-        cur = []
-        for p in prepared_pages():
+    slots = threading.Semaphore(pages_in_flight)
+    cond = threading.Condition()
+    in_flight = [0]
+    stop, failure = threading.Event(), []
+    recent = deque(maxlen=500)                             # the last regions' reads: failed or not
+    tasks = queue.PriorityQueue()                          # docTR work: (priority, n, kind, page, reads)
+    order = itertools.count()
+    ex = ThreadPoolExecutor(max(1, reader.concurrency))    # the requests
+    pages = ThreadPoolExecutor(pages_in_flight)            # a thread per page waiting on its reads
+
+    def leave():
+        slots.release()
+        with cond:
+            in_flight[0] -= 1
+            cond.notify_all()
+
+    def fatal(e):
+        failure.append(e)
+        stop.set()
+
+    def read_page(p):
+        handed = False                                     # passed on to a gpu thread, which then leaves for it
+        try:
+            try:
+                reads = reader.read_all([c.jpeg for c in p.crops], ex, [p.scale] * len(p.crops) if auto else None,
+                                        max_error_share=1.0)
+            except Exception as e:  # noqa: BLE001
+                record(dict(source=str(p.source), status="error", stage="read", error=f"{type(e).__name__}: {e}"))
+                return
+            with lock:                                     # region by region: a crossing isn't averaged away
+                for r in reads:
+                    recent.append(r.failed)
+                    if len(recent) >= 20 and sum(recent) > reader.max_error_share * len(recent):
+                        fatal(ServerFailing(f"{sum(recent)} of the last {len(recent)} regions' reads failed "
+                                            f"(> {reader.max_error_share:.0%})"))
+                        return
+            if reads and all(r.failed for r in reads):     # nothing read: no files (a rerun reads it again)
+                record(dict(source=str(p.source), status="error", stage="read", error="every read failed"))
+                return
+            tasks.put((1, next(order), "finish", p, reads))
+            handed = True
+        except BaseException as e:  # noqa: BLE001 - a broken log or callback: stop, don't hang
+            fatal(e)
+        finally:
+            if not handed:
+                leave()
+
+    def gpu_worker():
+        while True:
+            _, _, kind, p, reads = tasks.get()
+            if kind == "quit":
+                return
+            handed = False
+            try:
+                if stop.is_set():
+                    continue
+                if kind == "scale":
+                    try:                                   # the page's words, before reading: their height sets it
+                        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+                        p.words = words(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
+                        p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+                    except Exception as e:  # noqa: BLE001 - one bad page must not end the run
+                        record(dict(source=str(p.source), status="error", stage="words",
+                                    error=f"{type(e).__name__}: {e}"))
+                        continue
+                    pages.submit(read_page, p)
+                    handed = True
+                else:
+                    _finish_page(p, reads, profile, outdir, root, words, record, summary, image_source)
+            except BaseException as e:  # noqa: BLE001 - this thread must keep going, and the run must not hang
+                fatal(e)
+            finally:
+                if not handed:
+                    leave()
+
+    gpus = [threading.Thread(target=gpu_worker, daemon=True) for _ in range(max(1, gpu_threads))]
+    for t in gpus:
+        t.start()
+    gen = prepared_pages()
+
+    def shut(wait: bool):
+        for _ in gpus:
+            tasks.put((9, next(order), "quit", None, None))
+        if wait:
+            for t in gpus:
+                t.join()
+        pages.shutdown(wait=wait, cancel_futures=not wait)
+        ex.shutdown(wait=wait, cancel_futures=not wait)
+        with lock:
+            closed[0] = True
+            if log:
+                log.close()
+
+    try:
+        for p in gen:
+            while not slots.acquire(timeout=0.5):
+                if stop.is_set():
+                    break
+            if stop.is_set():
+                break
+            with cond:
+                in_flight[0] += 1
             if p.error:
                 record(dict(source=str(p.source), status="error", stage="layout", error=p.error,
                             seconds=round(p.seconds, 2)))
-                continue
-            cur.append(p)
-            if len(cur) >= pages_per_batch:
-                yield cur
-                cur = []
-        if cur:
-            yield cur
-
-    ex, one = ThreadPoolExecutor(max(1, reader.concurrency)), ThreadPoolExecutor(1)
-    gen = batches()
-    try:
-        pending = None                                     # (batch, future of its reads)
-        for batch in gen:
-            kept = []
-            for p in batch:
-                if not auto:
-                    p.scale = profile.scale
-                    kept.append(p)
-                    continue
-                try:                                       # the page's words, before reading: their height sets it
-                    boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-                    p.words = words(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
-                    p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
-                    kept.append(p)
-                except Exception as e:  # noqa: BLE001 - one bad page must not end the run
-                    record(dict(source=str(p.source), status="error", stage="words", error=f"{type(e).__name__}: {e}"))
-            batch = kept
-            if not batch:
-                continue
-            crops = [c.jpeg for p in batch for c in p.crops]
-            fut = (one.submit(reader.read_all, crops, ex, [p.scale for p in batch for _ in p.crops]) if auto
-                   else one.submit(reader.read_all, crops, ex))
-            if pending is not None:
-                _finish(*pending, profile, outdir, root, words, record, summary, image_source)
-            pending = (batch, fut)
-        if pending is not None:
-            _finish(*pending, profile, outdir, root, words, record, summary, image_source)
+                leave()
+            elif auto:
+                tasks.put((0, next(order), "scale", p, None))
+            else:
+                p.scale = profile.scale
+                pages.submit(read_page, p)
+        with cond:
+            while in_flight[0] and not stop.is_set():
+                cond.wait(0.5)
+        if failure:
+            raise failure[0]
     except BaseException:
         # a dead server (ServerFailing) or an interrupt: stop now, without waiting for queued reads or layout
         # (requests already sent finish in their threads, within the reader's timeout)
-        one.shutdown(wait=False, cancel_futures=True)
-        ex.shutdown(wait=False, cancel_futures=True)
+        stop.set()
         gen.close()
-        if log:
-            log.close()
+        shut(wait=False)
         raise
-    one.shutdown()
-    ex.shutdown()
-    if log:
-        log.close()
+    shut(wait=True)
     summary.seconds = time.monotonic() - t_start
     return summary
 
 
-def _finish(batch, fut, profile, outdir, root, words, record, summary, image_source=""):
-    auto = profile.scale == "auto"
-    """A read batch's pages: duplicates, word positions and files (the batch's reads raise if the server failed)."""
-    from PIL import Image
+def _finish_page(p, mine, profile, outdir, root, words, record, summary, image_source=""):
+    """A read page: duplicates, word positions and files."""
     from newspaper_ocr.scheme.duplicates import alto_census, remove_duplicates
     from newspaper_ocr.scheme.outputs import page_outputs
-    reads = fut.result()
-    k = 0
-    for p in batch:
-        t0 = time.monotonic()
-        mine = reads[k:k + len(p.crops)]
-        k += len(p.crops)
-        stem = out_stem(p.source, outdir, root)
-        try:
-            by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
-            dup = 0
-            img = load_page(p.source, profile)
-            page_words = words
-            if p.words is not None:                        # found before reading: the regions' words, reused
-                def page_words(image, regions=None, outside=False, _w=p.words):
-                    # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
-                    return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
-                                                 and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
-            census = None
-            if profile.duplicates == "loc" and (alto := _loc_alto(p.source)) is not None:
-                census = alto_census(alto.read_bytes(), *p.size)
-            elif profile.duplicates == "detected" and words is not None:
-                from newspaper_ocr.scheme.duplicates import detected_census
-                boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-                census = detected_census(page_words(img, regions=boxes, outside=False))
-            if census:
-                texts, found = remove_duplicates(p.articles, {kk: r.text for kk, r in by_key.items()}, census)
-                for kk, r in by_key.items():
-                    r.text = texts[kk]
-                dup = sum(x["tokens"] for x in found["runs"])
-            rel = Path(stem).relative_to(outdir).as_posix()
-            page_path = p.source.name if root is None else Path(p.source).resolve().relative_to(root.resolve()).as_posix()
-            out = page_outputs(img, p.articles, by_key, page_words,
-                               article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
-                               page_path=page_path, image_source=image_source + page_path if image_source else "",
-                               pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
-                               file_name=p.source.name,
-                               alto_settings=profile.alto_settings(p.scale))
-            _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
-            _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
-            _write(_out(stem, ".alto.xml"), out["alto"])
-            _write(_out(stem, ".json"), json.dumps(out["json"], ensure_ascii=False))
-            regs = out["json"]["regions"]
+    auto = profile.scale == "auto"
+    t0 = time.monotonic()
+    stem = out_stem(p.source, outdir, root)
+    try:
+        by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
+        dup = 0
+        img = load_page(p.source, profile)
+        page_words = words
+        if p.words is not None:                        # found before reading: the regions' words, reused
+            def page_words(image, regions=None, outside=False, _w=p.words):
+                # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
+                return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
+                                             and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
+        census = None
+        if profile.duplicates == "loc" and (alto := _loc_alto(p.source)) is not None:
+            census = alto_census(alto.read_bytes(), *p.size)
+        elif profile.duplicates == "detected" and words is not None:
+            from newspaper_ocr.scheme.duplicates import detected_census
+            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+            census = detected_census(page_words(img, regions=boxes, outside=False))
+        if census:
+            texts, found = remove_duplicates(p.articles, {kk: r.text for kk, r in by_key.items()}, census)
+            for kk, r in by_key.items():
+                r.text = texts[kk]
+            dup = sum(x["tokens"] for x in found["runs"])
+        rel = Path(stem).relative_to(outdir).as_posix()
+        page_path = p.source.name if root is None else Path(p.source).resolve().relative_to(root.resolve()).as_posix()
+        out = page_outputs(img, p.articles, by_key, page_words,
+                           article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
+                           page_path=page_path, image_source=image_source + page_path if image_source else "",
+                           pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
+                           file_name=p.source.name,
+                           alto_settings=profile.alto_settings(p.scale))
+        _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
+        _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
+        _write(_out(stem, ".alto.xml"), out["alto"])
+        _write(_out(stem, ".json"), json.dumps(out["json"], ensure_ascii=False))
+        regs = out["json"]["regions"]
+        with _SUMMARY:                                  # pages finish in several threads
             summary.regions += len(regs)
             summary.dup_tokens += dup
-            flags = Counter(f for r in regs for f in r.get("flags", []))
-            record(dict(source=str(p.source), output=str(_out(stem, ".json")), status="ok",
-                        seconds=round(p.seconds + time.monotonic() - t0, 2), regions=len(regs),
-                        articles=len(p.articles), words=sum(out["sources"].values()), dup_tokens=dup, scale=p.scale,
-                        errors=sum(r["status"] == "error" for r in regs),
-                        implausible=sum(r["status"] == "implausible" for r in regs), flags=dict(flags)))
-        except Exception as e:  # noqa: BLE001
-            record(dict(source=str(p.source), status="error", stage="outputs", error=f"{type(e).__name__}: {e}",
-                        traceback="".join(traceback.format_exception(type(e), e, e.__traceback__))[-2000:]))
+        flags = Counter(f for r in regs for f in r.get("flags", []))
+        rec = dict(source=str(p.source), output=str(_out(stem, ".json")), status="ok",
+                   seconds=round(p.seconds + time.monotonic() - t0, 2), regions=len(regs),
+                   articles=len(p.articles), words=sum(out["sources"].values()), dup_tokens=dup, scale=p.scale,
+                   errors=sum(r["status"] == "error" for r in regs),
+                   implausible=sum(r["status"] == "implausible" for r in regs), flags=dict(flags))
+    except Exception as e:  # noqa: BLE001
+        record(dict(source=str(p.source), status="error", stage="outputs", error=f"{type(e).__name__}: {e}",
+                    traceback="".join(traceback.format_exception(type(e), e, e.__traceback__))[-2000:]))
+        return
+    record(rec)                                         # outside the try: a broken log or callback stops the run

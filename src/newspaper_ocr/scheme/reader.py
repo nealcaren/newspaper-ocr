@@ -221,7 +221,7 @@ class ServerReader:
     # --- many regions --------------------------------------------------------------------------------------------
 
     def read_all(self, crops: list[bytes], executor: ThreadPoolExecutor | None = None,
-                 scales: list[int] | None = None) -> list[Read]:
+                 scales: list[int] | None = None, max_error_share: float | None = None) -> list[Read]:
         """Read every crop (regions of any number of pages), *concurrency* requests in flight: one :class:`Read`
         each, in order.  Bands are cut (and enlarged) in the request threads, so only the crops are held.  Raises
         :class:`ServerFailing` when more than *max_error_share* of the requests failed (a dead server's empty reads
@@ -264,9 +264,10 @@ class ServerReader:
                 flags[k[0]].append(f"repetition:{k[1]}" if status == "loop" else f"reread:{k[1]}")
                 if status == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
+            share = self.max_error_share if max_error_share is None else max_error_share
             n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
-            if n_err > self.max_error_share * max(1, len(keys)):
-                raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {self.max_error_share:.0%})")
+            if n_err > share * max(1, len(keys)):
+                raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
             return [Read(merge_chunk_texts([texts[i, j] for j in range(nbands[i])]), flags[i])
                     for i in range(len(crops))]
         finally:
