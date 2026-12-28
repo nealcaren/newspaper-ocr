@@ -390,6 +390,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image), "
                    "off, or detected (docTR words; experimental, removes some real text)")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
+@click.option("--pad-frac", type=float, default=None,
+              help="Pad above and below a box at most this share of its height (0.5 keeps a one-line heading's crop "
+                   "off the body line under it; overrides the profile)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -431,7 +434,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
+def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, pad_frac, input_root, files_from, shard,
            skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
@@ -447,7 +450,8 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
             scale = int(scale)
         except ValueError:
             raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
-    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency).items() if v is not None}
+    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency,
+                                  pad_frac=pad_frac).items() if v is not None}
     prof = P.get(profile_name, **over)
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory))

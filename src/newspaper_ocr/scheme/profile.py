@@ -26,6 +26,7 @@ class Profile:
     mask: bool = True
     reach: float = 150
     pad: int = 12
+    pad_frac: float | None = None               # pad above/below at most this share of a box's height (test: 0.5)
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
@@ -52,6 +53,10 @@ class Profile:
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
+        import math
+        if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
+                                              and self.pad_frac >= 0):
+            raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
 
     def scale_for(self, word_heights) -> int:
         """The crop enlargement for a page: the profile's *scale*, or with ``"auto"`` 2 when the median height of the
