@@ -693,3 +693,22 @@ def test_out_of_memory_in_two_threads_at_once():
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert out == {"a": ["a"], "b": ["b"]} and _t.monotonic() - t0 < 10     # no 30-s standoff
+
+
+def test_pad_frac_profile_and_cli(tmp_path):
+    p = P.get("newsprint-2026", pad_frac=0.5)
+    for bad in (-0.1, float("nan"), float("inf"), "half"):
+        with pytest.raises(ValueError):
+            P.get("newsprint-2026", pad_frac=bad)
+    assert P.get("newsprint-2026").pad_frac is None and p.settings()["changed"] == {"pad_frac": 0.5}
+    pages = _pages(tmp_path, 1)
+    server = Server(concurrency=2)
+    runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
+    assert (584, 64) in server.sizes                                  # 40 px tall: half is over 12, so 12 px stays
+    doc = json.loads((tmp_path / "o" / "0000.json").read_text())
+    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": 0.5}
+    pytest.importorskip("pyarrow")
+    shard = tmp_path / "c.parquet"
+    runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
+    with pytest.raises(ValueError):                                   # crops cut with the flat pad: refused
+        runner.run([], tmp_path / "x", p, crops=[shard], reader=server, words=None)

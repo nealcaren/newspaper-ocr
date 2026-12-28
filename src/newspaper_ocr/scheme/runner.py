@@ -110,7 +110,7 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach)
-        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask)
+        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
         for c in crops:
             c.region = None
         src = source if isinstance(source, PageRef) else Path(source)
@@ -209,7 +209,7 @@ def _cut_crops(p, profile: Profile):
     from newspaper_ocr.scheme.articles import crops as cut
     t0 = time.monotonic()
     try:
-        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask)
+        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
         for x in c:
             x.region = None
         p.crops = c
@@ -220,7 +220,7 @@ def _cut_crops(p, profile: Profile):
 
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
-LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad")
+LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac")
 
 
 def _page_rel(source, input_root) -> str:

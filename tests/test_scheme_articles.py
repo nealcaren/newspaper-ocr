@@ -69,3 +69,13 @@ def test_layout_uses_the_given_detector_and_keep():
     import inspect
     assert 'overlaps="keep"' in inspect.getsource(A.layout)         # the default processor keeps the boxes
     assert LayoutProcessor(overlaps="keep")
+
+
+def test_proportional_vertical_pad():
+    page = Image.new("RGB", (700, 400), "white")
+    head = _r("headline", 100, 100, 400, 116)                       # a 16-px one-line heading
+    flat = Image.open(io.BytesIO(A.crops(page, [[head]])[0].jpeg))
+    prop = Image.open(io.BytesIO(A.crops(page, [[head]], pad_frac=0.5)[0].jpeg))
+    assert flat.size == (324, 40) and prop.size == (324, 32)         # 12 px above and below -> 8; sides stay 12
+    big = _r("article", 100, 100, 400, 300)
+    assert Image.open(io.BytesIO(A.crops(page, [[big]], pad_frac=0.5)[0].jpeg)).size == (324, 224)   # tall: 12 px

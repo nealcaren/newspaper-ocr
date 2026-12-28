@@ -48,12 +48,16 @@ PX_PER_TOKEN = 40
 IMPLAUSIBLE_CHARS_PER_PX = 0.03
 
 
-def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90) -> bytes:
+def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90,
+              pad_frac: float | None = None) -> bytes:
     """A region's crop as read: *box* (x0, y0, x1, y1) with *pad* px of page around it (inside the page), grey,
-    JPEG.  Boxes in *mask* (page px) are whited out in it (an article's own headlines inside its article box)."""
+    JPEG.  Boxes in *mask* (page px) are whited out in it (an article's own headlines inside its article box).
+    With *pad_frac*, the pad above and below is at most that share of the box's height (a 16-px one-line heading
+    gets 8 px, not 12, so the body line under it stays out of its crop); the pad at the sides stays *pad*."""
     from PIL import ImageDraw
-    bx = (max(0, int(box[0]) - pad), max(0, int(box[1]) - pad),
-          min(page.width, int(box[2]) + pad), min(page.height, int(box[3]) + pad))
+    py = pad if pad_frac is None else min(pad, round(pad_frac * (int(box[3]) - int(box[1]))))
+    bx = (max(0, int(box[0]) - pad), max(0, int(box[1]) - py),
+          min(page.width, int(box[2]) + pad), min(page.height, int(box[3]) + py))
     c = page.crop(bx).convert("L")
     if mask:
         draw = ImageDraw.Draw(c)
