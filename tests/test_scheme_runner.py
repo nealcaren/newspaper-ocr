@@ -366,3 +366,24 @@ def test_a_broken_callback_stops_the_run_instead_of_hanging(tmp_path):
         runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
                    reader=Server(concurrency=2), words=None, on_page=boom)
     assert _t.monotonic() - t0 < 10
+
+
+def test_stage_times_and_finish_processes(tmp_path):
+    pages = _pages(tmp_path, 3)
+    log = tmp_path / "log.jsonl"
+    runner.run(pages, tmp_path / "o", P.get("newsprint-2026", scale="auto"), workers=0, detector=Det(),
+               reader=Server(concurrency=2), words=Words(), log_path=log)
+    rec = json.loads(log.read_text().splitlines()[0])
+    for k in ("layout_s", "detect_wait_s", "detect_s", "read_wait_s", "read_s", "finish_wait_s", "finish_s"):
+        assert rec[k] >= 0, k
+    assert rec["requests_in_flight"] >= 0
+    # placement and files in a (spawned) process: the same files
+    log2 = tmp_path / "log2.jsonl"
+    s = runner.run(pages, tmp_path / "o2", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=Words(), log_path=log2, finish_workers=1)
+    assert s.counts == {"ok": 3} and s.regions == 6
+    runner.run(pages, tmp_path / "o3", P.get("newsprint-2026"), workers=0, detector=Det(), reader=Server(concurrency=2),
+               words=Words())                                         # the same in threads
+    a = json.loads((tmp_path / "o3" / "0000.words.json").read_text())
+    b = json.loads((tmp_path / "o2" / "0000.words.json").read_text())
+    assert a == b and "detect_s" not in json.loads(log2.read_text().splitlines()[0])
