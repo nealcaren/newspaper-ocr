@@ -1,0 +1,111 @@
+"""The scheme's server reader (newspaper_ocr.scheme.reader): bands, the reply cap, strip re-reads, enlargement."""
+import io
+
+from PIL import Image
+
+from newspaper_ocr.scheme import reader as R
+
+LOOP = "the same words again " * 40
+
+
+def _crop(w, h):
+    buf = io.BytesIO()
+    Image.new("L", (w, h), 255).save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+class Fake(R.ServerReader):
+    """A server that answers by the image's size: *answer(w, h, max_tokens)* -> (text, finish)."""
+
+    def __init__(self, answer, **kw):
+        super().__init__(**kw)
+        self.answer, self.calls = answer, []
+
+    def _post(self, body):
+        url = body["messages"][0]["content"][0]["image_url"]["url"]
+        import base64
+        w, h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).size
+        self.calls.append((w, h, body["max_tokens"]))
+        text, finish = self.answer(w, h, body["max_tokens"])
+        if text is None:
+            raise OSError("server down")
+        return {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
+
+
+def test_reply_cap_by_area_and_retry():
+    r = Fake(lambda w, h, m: ("short text", "stop"))
+    assert r.max_tokens_for(_crop(100, 100)) == 250                  # 10,000 px / 40
+    assert r.max_tokens_for(_crop(20, 20)) == 96                     # floor
+    assert r.max_tokens_for(_crop(1000, 1000)) == 4096               # ceiling
+    assert R.ServerReader(scale=2).max_tokens_for(_crop(200, 200)) == 250   # px as served, before enlargement
+    # a read that hits the cap without looping is read again at 4096
+    r = Fake(lambda w, h, m: ("a long honest list of prices and goods", "length" if m < 4096 else "stop"))
+    out = r.read_all([_crop(100, 100)])
+    assert out[0].text == "a long honest list of prices and goods" and out[0].flags == []
+    assert [c[2] for c in r.calls] == [250, 4096]
+    # a loop at the cap isn't retried at 4096
+    r = Fake(lambda w, h, m: (LOOP, "length"))
+    r.read_all([_crop(100, 100)])
+    assert [c[2] for c in r.calls] == [250]
+
+
+def test_bands_and_fence():
+    r = Fake(lambda w, h, m: (f"```markdown\nband {h}\n```", "stop"))
+    out = r.read_all([_crop(200, 900), _crop(200, 2000)])
+    assert out[0].text == "band 900"
+    assert len([c for c in r.calls if c[1] < 2000]) == 1 + 3          # 2000 px: three 1000-px bands, 60 px overlap
+    assert all(c[1] <= 1000 for c in r.calls)
+
+
+def test_looping_band_is_reread_in_strips():
+    # the whole band loops; its 250-px strips read cleanly
+    r = Fake(lambda w, h, m: (LOOP, "stop") if h > 250 else (f"strip of {h}", "stop"))
+    out = r.read_all([_crop(300, 600)])
+    assert out[0].flags == ["reread:0"] and "strip of" in out[0].text and "same words" not in out[0].text
+    # a strip that still loops is cut and flagged
+    r = Fake(lambda w, h, m: (LOOP, "stop"))
+    out = r.read_all([_crop(300, 600)])
+    assert out[0].flags == ["repetition:0"] and len(out[0].text) < len(LOOP)
+    # too short to split: the first read, cut
+    r = Fake(lambda w, h, m: (LOOP, "stop"))
+    out = r.read_all([_crop(300, 200)])
+    assert out[0].flags == ["repetition:0"] and 0 < len(out[0].text) < len(LOOP)
+
+
+def test_errors_and_truncation():
+    import pytest
+    r = Fake(lambda w, h, m: (None, None))
+    with pytest.raises(R.ServerFailing):                             # a dead server: no batch of empty reads
+        r.read_all([_crop(100, 100)])
+    assert len(r.calls) == 2                                         # one retry
+    r = Fake(lambda w, h, m: (None, None) if w == 77 else ("fine", "stop"))
+    out = r.read_all([_crop(77, 100)] + [_crop(100, 100)] * 20)      # 1 failure in 21: under 5%
+    assert out[0].failed and out[0].text == "" and out[1].text == "fine"
+    r = Fake(lambda w, h, m: ("cut off mid", "length"))
+    out = r.read_all([_crop(1000, 900)])                             # cap already 4096: nothing to retry
+    assert out[0].flags == ["truncated:0"]
+
+
+def test_enlarged_crops():
+    r = Fake(lambda w, h, m: ("text", "stop"), scale=2)
+    r.read_all([_crop(100, 300), _crop(100, 700)])
+    assert sorted(c[:2] for c in r.calls) == [(200, 460), (200, 600), (200, 1000)]
+    # enlarged twice; 700 px -> 1400 enlarged px, read in bands of enlarged px (1000, then 460 with the overlap)
+
+
+def test_sizes_are_checked():
+    import pytest
+    for kw in (dict(band=0), dict(small=30), dict(scale=1.5)):
+        with pytest.raises(ValueError):
+            R.ServerReader(**kw)
+
+
+def test_crop_and_implausible():
+    page = Image.new("RGB", (500, 400), "black")
+    c = Image.open(io.BytesIO(R.crop_jpeg(page, (100, 100, 200, 150), mask=[(90, 90, 150, 130)])))
+    assert c.size == (124, 74) and c.mode == "L"                     # 12 px of page each side
+    assert c.getpixel((5, 5)) > 200 and c.getpixel((100, 60)) < 50    # masked corner white, the rest as on the page
+    assert R.crop_jpeg(page, (0, 0, 10, 10)) and Image.open(io.BytesIO(R.crop_jpeg(page, (0, 0, 10, 10)))).size == (22, 22)
+    assert R.implausible("x" * 30, (0, 0, 5, 5))                      # 30 chars on 29x29 px (0.036/px): invented
+    assert not R.implausible("x" * 19, (0, 0, 1, 1))                  # under 20 characters: kept
+    assert not R.implausible("a real paragraph of text " * 4, (0, 0, 400, 100))
