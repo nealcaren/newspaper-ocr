@@ -877,7 +877,22 @@ docTR catches up.
 - docTR: 6–8
 - placement and files: 3–4
 
-So give a GPU job about 32 CPUs, or run layout as its own CPU job. Each page's log record has its seconds per stage
+So give an all-in-one GPU job about 32 CPUs, or split layout out. Clusters and clouds rarely have 32 CPUs per GPU
+(Longleaf L40S nodes have 8, Azure's A100 VMs about 12 cores), so large runs split it, as as-reocr production did:
+
+```bash
+# CPU jobs (cheap, many): layout and crops, one shard per task
+newspaper-ocr scheme --files-from pages.txt --input-root pages/ --shard 7/400 --workers 8 \
+    --layout-only --crops-out crops/shard_0007.parquet
+# GPU jobs: read and finish from the shards (the page images must be reachable: --input-root rebases them)
+newspaper-ocr scheme --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
+    --doctr-workers 4 --doctr-gpu-fraction 0.05 --skip-existing --log out/log-7.jsonl
+```
+
+A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`). With layout split out, a GPU job needs roughly one core per docTR process
+plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
+measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
 wait.
 
