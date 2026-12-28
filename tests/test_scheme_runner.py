@@ -387,3 +387,50 @@ def test_stage_times_and_finish_processes(tmp_path):
     a = json.loads((tmp_path / "o3" / "0000.words.json").read_text())
     b = json.loads((tmp_path / "o2" / "0000.words.json").read_text())
     assert a == b and "detect_s" not in json.loads(log2.read_text().splitlines()[0])
+
+
+def test_doctr_processes(tmp_path):
+    pages = _pages(tmp_path, 4)
+    log = tmp_path / "log.jsonl"
+    # each docTR process gets its own copy of the word detector; pages finish whole there, the same files
+    s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=Words(), log_path=log, doctr_workers=2)
+    assert s.counts == {"ok": 4} and s.regions == 8
+    runner.run(pages, tmp_path / "t", P.get("newsprint-2026"), workers=0, detector=Det(), reader=Server(concurrency=2),
+               words=Words())
+    assert json.loads((tmp_path / "o" / "0000.words.json").read_text()) == \
+        json.loads((tmp_path / "t" / "0000.words.json").read_text())
+    rec = json.loads(log.read_text().splitlines()[0])
+    assert rec["finish_s"] >= 0 and rec["finish_wait_s"] >= 0
+    # with auto scale: detection before reading in its own process
+    s = runner.run(pages, tmp_path / "a", P.get("newsprint-2026", scale="auto"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=Words(), doctr_workers=1, detect_workers=1)
+    assert s.counts == {"ok": 4}
+    assert json.loads((tmp_path / "a" / "0000.json").read_text())["pipeline"]["crop_scale"] == 2
+    with pytest.raises(ValueError):
+        runner.run(pages, tmp_path / "x", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=Words(), doctr_workers=1, finish_workers=1)
+
+
+def test_finishing_backlog_does_not_block_reading(tmp_path):
+    import threading
+    pages = _pages(tmp_path, 6)
+    gate = threading.Event()
+    read = []
+
+    class SlowWords(Words):                                           # finishing is stuck until all 6 pages are read
+        def __call__(self, image, regions=None, outside=False):
+            if not gate.wait(10):                                     # reading stopped behind finishing: fail
+                raise RuntimeError("finishing blocked reading")
+            return super().__call__(image, regions, outside)
+
+    class Counting(Server):
+        def _post(self, body):
+            out = super()._post(body)
+            read.append(1)
+            if len(read) == 12:                                       # 6 pages x 2 regions read
+                gate.set()
+            return out
+    s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Counting(concurrency=4), words=SlowWords(), pages_in_flight=2, gpu_threads=1)
+    assert s.counts == {"ok": 6} and gate.is_set()                    # reading went on past 2 pages in flight

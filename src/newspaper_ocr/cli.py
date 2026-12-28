@@ -402,6 +402,13 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--gpu-threads", type=int, default=2, help="Threads for docTR work (word detection, placement, files)")
 @click.option("--finish-workers", type=int, default=0,
               help="Processes for word placement and files (their Python work off this process; docTR stays here)")
+@click.option("--doctr-workers", type=int, default=0,
+              help="docTR processes, each with its own model, finishing pages whole (detection, placement, files); "
+                   "about 4 per L40S beside vLLM, each capped by --doctr-gpu-fraction")
+@click.option("--detect-workers", type=int, default=1,
+              help="With --doctr-workers and --scale auto: docTR processes detecting words before reading")
+@click.option("--finish-queue", type=int, default=256,
+              help="Read pages waiting to be finished, at most (beyond --pages-in-flight being read)")
 @click.option("--doctr-gpu-fraction", type=float, default=None,
               help="Cap docTR's share of the GPU's memory (sharing it with vLLM: about 0.2, vLLM at 0.7)")
 @click.option("--vllm-memory", type=float, default=None,
@@ -410,8 +417,8 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
-           skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_gpu_fraction,
-           vllm_memory, no_words,
+           skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
+           detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
@@ -433,7 +440,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         import os
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
         workers = max(1, cpus - 4)
-    if doctr_gpu_fraction is not None:
+    if doctr_gpu_fraction is not None and not doctr_workers:      # docTR in this process
         import torch
         if torch.cuda.is_available():
             torch.cuda.set_per_process_memory_fraction(doctr_gpu_fraction)
@@ -450,7 +457,8 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
 
     summary = run(pages, outdir, prof, server, input_root=input_root, skip_existing=skip_existing, log_path=log_path,
                   shard=_parse_shard(shard) if shard else None, pages_in_flight=pages_in_flight, workers=workers,
-                  gpu_threads=gpu_threads, finish_workers=finish_workers,
+                  gpu_threads=gpu_threads, finish_workers=finish_workers, doctr_workers=doctr_workers,
+                  detect_workers=detect_workers, finish_queue=finish_queue, doctr_gpu_fraction=doctr_gpu_fraction,
                   words=None if no_words else "auto", on_page=progress, image_source=image_source)
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "
