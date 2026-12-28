@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -512,3 +513,80 @@ def test_split_keeps_rel_paths_and_checks(tmp_path):
     with pytest.raises(RuntimeError):
         runner.write_crops([bad], tmp_path / "b.parquet", P.get("newsprint-2026"), workers=0, detector=Det())
     assert not (tmp_path / "b.parquet").exists()
+
+
+def _image_shard(tmp_path, n=3, name="src.parquet"):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    rows = []
+    for i in range(n):
+        im = Image.new("RGB", (600, 400), "white")
+        ImageDraw.Draw(im).rectangle((30, 100, 300, 115), fill="black")
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=90)
+        rows.append({"key": f"k{i}", "image": {"bytes": buf.getvalue(), "path": f"muskogee-cimeter/1904/1904-05-0{i + 1}/page_01.jpg"}})
+    t = pa.Table.from_pylist(rows, schema=pa.schema([("key", pa.string()), ("image", pa.struct(
+        [("bytes", pa.binary()), ("path", pa.string())]))]))
+    p = tmp_path / name
+    pq.write_table(t, p)
+    return p
+
+
+def test_dangerous_press_parquet_pages(tmp_path):
+    src = _image_shard(tmp_path)
+    out = tmp_path / "site"
+    log = tmp_path / "log.jsonl"
+    s = runner.run([], out, P.get("newsprint-2026", scale=2, duplicates="off"), parquet=[src], workers=0, detector=Det(),
+                   reader=Server(scale=2, concurrency=2), words=Words(), alto_suffix=".xml", log_path=log,
+                   image_source="hf://NealCaren/newspaper-pages/")
+    assert s.counts == {"ok": 3}
+    stem = out / "muskogee-cimeter" / "1904" / "1904-05-01" / "page_01"
+    doc = json.loads(stem.with_suffix(".json").read_text())
+    assert doc["page_path"] == "muskogee-cimeter/1904/1904-05-01/page_01.jpg"
+    assert doc["image_source"] == "hf://NealCaren/newspaper-pages/muskogee-cimeter/1904/1904-05-01/page_01.jpg"
+    assert (stem.parent / "page_01.words.json").exists() and (stem.parent / "page_01.xml").exists()
+    assert "<fileName>page_01.jpg</fileName>" in (stem.parent / "page_01.xml").read_text()
+    assert not list(out.rglob("*.alto.xml"))
+    assert json.loads(log.read_text().splitlines()[0])["source"].startswith("muskogee-cimeter/")
+    s = runner.run([], out, P.get("newsprint-2026", scale=2, duplicates="off"), parquet=[src], workers=0, detector=Det(),
+                   reader=Server(scale=2, concurrency=2), words=Words(), alto_suffix=".xml", skip_existing=True)
+    assert s.counts == {"skipped": 3}
+
+
+def test_parquet_split_and_doctr_processes(tmp_path):
+    src = _image_shard(tmp_path)
+    shard = tmp_path / "crops.parquet"
+    prof = P.get("newsprint-2026", duplicates="off")
+    assert runner.write_crops([], shard, prof, parquet=[src], workers=0, detector=Det()) == {"ok": 3}
+    # the GPU half needs no image files: the shard carries them
+    s = runner.run([], tmp_path / "a", prof, crops=[shard], reader=Server(concurrency=2), words=Words(),
+                   alto_suffix=".xml")
+    s2 = runner.run([], tmp_path / "b", prof, parquet=[src], workers=0, detector=Det(), reader=Server(concurrency=2),
+                    words=Words(), alto_suffix=".xml", doctr_workers=1)
+    assert s.counts == {"ok": 3} == s2.counts
+    rel = Path("muskogee-cimeter/1904/1904-05-02/page_01.words.json")
+    assert (tmp_path / "a" / rel).read_text() == (tmp_path / "b" / rel).read_text()
+
+
+def test_unsafe_paths_and_own_alto(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    t = pa.Table.from_pylist([{"image": {"bytes": b"x", "path": "../../etc/page.jpg"}}],
+                             schema=pa.schema([("image", pa.struct([("bytes", pa.binary()), ("path", pa.string())]))]))
+    pq.write_table(t, tmp_path / "evil.parquet")
+    with pytest.raises(ValueError):
+        runner.run([], tmp_path / "o", P.get("newsprint-2026"), parquet=[tmp_path / "evil.parquet"], workers=0,
+                   detector=Det(), reader=Server(concurrency=2), words=None)
+    pages = _pages(tmp_path, 1)
+    pages[0].with_suffix(".xml").write_text("<alto/>")                # LoC's ALTO beside the image
+    with pytest.raises(ValueError):
+        runner.run(pages, pages[0].parent, P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=None, alto_suffix=".xml")
+    assert pages[0].with_suffix(".xml").read_text() == "<alto/>"
+
+
+def test_rel_stem_stays_inside(tmp_path):
+    for bad in ("../x.jpg", "/x.jpg", "..jpg", ".", "a/../../b.jpg", ""):
+        with pytest.raises(ValueError):
+            runner._rel_stem(bad, tmp_path / "out")
+    assert runner._rel_stem("a/b/page_01.jpg", tmp_path / "out") == str(tmp_path / "out" / "a" / "b" / "page_01")

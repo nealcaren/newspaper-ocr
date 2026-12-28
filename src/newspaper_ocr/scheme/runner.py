@@ -39,6 +39,41 @@ from newspaper_ocr.scheme import articles as A
 from newspaper_ocr.scheme.profile import Profile
 
 _DETECTOR = None
+
+
+@dataclass(frozen=True)
+class PageRef:
+    """A page image held in memory (a row of a Hugging Face image dataset): its path in the dataset (``rel``,
+    which names its outputs and is its ``page_path``) and its bytes."""
+    rel: str
+    data: bytes = field(repr=False)
+
+    @property
+    def name(self) -> str:
+        return self.rel.rsplit("/", 1)[-1]
+
+    def __str__(self) -> str:
+        return self.rel
+
+
+def parquet_rels(paths, column: str = "image") -> list[str]:
+    """The ``rel`` (``<column>.path``) of every page in parquet image shards (only that field is read)."""
+    import pyarrow.parquet as pq
+    out = []
+    for p in paths:
+        out += [r["path"] for r in pq.read_table(p, columns=[f"{column}.path"]).to_pylist()]
+    return out
+
+
+def parquet_pages(paths, wanted=None, column: str = "image"):
+    """PageRefs from parquet image shards (``<column>`` a struct of ``bytes`` and ``path``), streamed in small
+    batches; only those whose path is in *wanted* (all with None)."""
+    import pyarrow.parquet as pq
+    for p in paths:
+        for batch in pq.ParquetFile(p).iter_batches(batch_size=8, columns=[column]):
+            for r in batch.column(0).to_pylist():
+                if r and (wanted is None or r["path"] in wanted):
+                    yield PageRef(r["path"], r["bytes"])
 _SUMMARY = threading.Lock()
 
 
@@ -70,6 +105,7 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
                 _DETECTOR = AsYoloDetector(skip_lines=True, providers=["CPUExecutionProvider"])
             detector = _DETECTOR
         img = load_page(source, profile)
+        rel = source.rel if isinstance(source, PageRef) else None
         regions = A.layout(img, detector)
         for g in regions:                                  # not sent back between processes
             g.image = None
@@ -77,16 +113,20 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask)
         for c in crops:
             c.region = None
-        return Prepared(Path(source), img.size, arts, crops, time.monotonic() - t0)
+        src = source if isinstance(source, PageRef) else Path(source)
+        return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
-        return Prepared(Path(source), (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}")
+        src = source if isinstance(source, PageRef) else Path(source)
+        return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
+                        rel=source.rel if isinstance(source, PageRef) else None)
 
 
 def load_page(source, profile: Profile):
     """A page image in RGB: a JPEG 2000 at the profile's ``jp2_reduce`` (LoC's JP2s at reduce 1, ~3,850 px tall, are
     the size as-reocr read the 1865-1890 pages at); other images as they are.  Every output is in this image's px."""
+    import io
     from PIL import Image
-    with Image.open(source) as im:
+    with Image.open(io.BytesIO(source.data) if isinstance(source, PageRef) else source) as im:
         if im.format == "JPEG2000" and profile.jp2_reduce:
             im.reduce = profile.jp2_reduce
         return im.convert("RGB")
@@ -97,18 +137,22 @@ LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad")
 
 
 def _page_rel(source, input_root) -> str:
+    if isinstance(source, PageRef):
+        return source.rel
     return (Path(source).resolve().relative_to(Path(input_root).resolve()).as_posix() if input_root is not None
             else Path(source).name)
 
 
 def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None, workers: int = 4,
-                detector=None, on_page=None, max_error_share: float = 0.02) -> Counter:
+                detector=None, on_page=None, max_error_share: float = 0.02, parquet=None) -> Counter:
     """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
     ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
     ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
     Written to a temporary file and renamed when complete; an existing *dest* is left alone; with more than
     *max_error_share* of its pages failed it isn't written (RuntimeError), so a rerun tries again.  Output names are
-    checked over all of *sources* before sharding.  Returns page counts."""
+    checked over all of *sources* before sharding.  With *parquet* (image shards, see :func:`run`) the pages come from
+    those files instead, streamed (*shard* picks among them), and each row carries its page image.  Returns page
+    counts."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     from newspaper_ocr.batch import shard_inputs
@@ -117,13 +161,20 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
     if dest.exists():
         counts["skipped"] += 1
         return counts
-    sources = list(sources)
-    _check_names(sources, Path("."), input_root)          # over every page: the GPU side names files by these
-    sources = [Path(s) for s in shard_inputs(sources, shard)]
+    if parquet is not None:
+        parquet = [Path(x) for x in parquet]
+        clash = _clashes([_rel_stem(r, ".") for r in parquet_rels(parquet)])
+        if clash:
+            raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})")
+        sources = parquet_pages([Path(x) for x in shard_inputs([str(x) for x in parquet], shard)])
+    else:
+        sources = list(sources)
+        _check_names(sources, Path("."), input_root)      # over every page: the GPU side names files by these
+        sources = [s if isinstance(s, PageRef) else Path(s) for s in shard_inputs(sources, shard)]
     crop_t = pa.struct([("article", pa.int32()), ("box", pa.int32()), ("kind", pa.string()), ("jpeg", pa.binary())])
     schema = pa.schema([("source", pa.string()), ("rel", pa.string()), ("width", pa.int32()), ("height", pa.int32()),
                         ("layout_s", pa.float32()), ("error", pa.string()), ("regions", pa.string()),
-                        ("crops", pa.list_(crop_t))],
+                        ("crops", pa.list_(crop_t)), ("image", pa.binary())],
                        metadata={"profile": json.dumps({"name": profile.name, "version": profile.version,
                                                         **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}})})
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -135,7 +186,9 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                              height=p.size[1], layout_s=p.seconds, error=p.error,
                              regions=json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
                                                  for a in p.articles]),
-                             crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops]))
+                             crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops],
+                             # a page held in memory travels with its crops: the GPU side has no file to open
+                             image=p.source.data if isinstance(p.source, PageRef) else None))
             counts["error" if p.error else "ok"] += 1
             if on_page:
                 on_page(dict(source=str(p.source), status="error" if p.error else "ok", seconds=round(p.seconds, 2),
@@ -167,7 +220,10 @@ def _shard_pages(paths, profile: Profile, input_root=None):
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
         for batch in pf.iter_batches(batch_size=16):
             for r in batch.to_pylist():
-                src = Path(input_root) / r["rel"] if input_root is not None else Path(r["source"])
+                if r.get("image"):
+                    src = PageRef(r["rel"], r["image"])
+                else:
+                    src = Path(input_root) / r["rel"] if input_root is not None else Path(r["source"])
                 arts = [[Region(bbox=BBox(*g[1:]), image=None, label=g[0]) for g in a] for a in json.loads(r["regions"])]
                 crops = [Crop(c["article"], c["box"], None, c["kind"], c["jpeg"]) for c in r["crops"] or []]
                 yield Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
@@ -181,13 +237,24 @@ def _shard_sources(paths, input_root=None) -> list:
     for path in paths:
         t = pq.read_table(path, columns=["source", "rel"]).to_pylist()
         out += [(Path(input_root) / r["rel"] if input_root is not None else Path(r["source"]), r["rel"]) for r in t]
+        # (a page whose image is in the shard is opened from there: this path is then only its name)
     return out
 
 
 def _rel_stem(rel: str, outdir) -> str:
-    """The output path of a page from a crop shard: its path below the layout's input root, without the extension."""
+    """The output path of a page from a crop shard or an image dataset: its path below the layout's input root (or
+    in the dataset), without the extension.  A path that would leave *outdir* (absolute, or with ``..``) is refused."""
+    from pathlib import PurePosixPath
+    pr = PurePosixPath(rel)
+    if not rel or pr.is_absolute() or ".." in pr.parts or "\\" in rel or pr.name in ("", ".") or not pr.parts:
+        raise ValueError(f"page path {rel!r} would leave the output folder")
     r = Path(rel)
-    return str(Path(outdir) / r.parent / r.name[: len(r.name) - len(r.suffix)])
+    name = r.name[: len(r.name) - len(r.suffix)]
+    stem = Path(outdir) / r.parent / name
+    base = Path(outdir).resolve()
+    if name in ("", ".", "..") or base not in stem.resolve().parents:     # "..jpg" and the like
+        raise ValueError(f"page path {rel!r} would leave the output folder")
+    return str(stem)
 
 
 def _layout_pages(sources, profile, workers, detector, stop):
@@ -235,19 +302,35 @@ def _layout_pages(sources, profile, workers, detector, stop):
         pool.shutdown(wait=finished, cancel_futures=True)
 
 
-def out_stem(source: Path, outdir: Path, input_root: Path | None) -> str:
+def out_stem(source, outdir: Path, input_root: Path | None) -> str:
     """The output path of a page, without extension: its path below *input_root* (or its name) without the image's
     extension (only the last one: page.001.jp2 -> page.001)."""
+    if isinstance(source, PageRef):
+        return _rel_stem(source.rel, outdir)
     rel = Path(source).resolve().relative_to(Path(input_root).resolve()) if input_root is not None else Path(Path(source).name)
     return str(Path(outdir) / rel.parent / rel.name[: len(rel.name) - len(rel.suffix)])
 
 
-def _check_names(sources, outdir, root) -> None:
-    """Refuse pages whose files would overwrite each other's: the same name (in the same folder below *root*), or one
-    page's stem plus ``.words``/``.alto`` being another's (``page.png`` and ``page.words.png``)."""
-    stems = Counter(out_stem(s, outdir, root) for s in sources)
-    clash = [st for st, n in stems.items() if n > 1]
-    clash += [st for st in stems if st + ".words" in stems or st + ".alto" in stems]
+OUT_SUFFIXES = (".json", ".words.json")
+
+
+def _clashes(stems, alto_suffix: str = ".alto.xml") -> list:
+    """Output files two pages would both write (``page.png`` and ``page.words.png`` both make ``page.words.json``)."""
+    made = Counter(st + suf for st in stems for suf in OUT_SUFFIXES + (alto_suffix,))
+    return [f for f, n in made.items() if n > 1]
+
+
+def _check_names(sources, outdir, root, alto_suffix: str = ".alto.xml") -> None:
+    """Refuse pages whose files would overwrite each other's, or an input's own ALTO (``--alto-suffix .xml`` with the
+    output beside the images would replace LoC's)."""
+    stems = [out_stem(s, outdir, root) for s in sources]
+    for s, st in zip(sources, stems):
+        if not isinstance(s, PageRef):
+            mine = Path(st + alto_suffix).resolve()
+            if mine.parent == Path(s).resolve().parent and mine.exists() and mine.stem == Path(s).stem:
+                raise ValueError(f"{mine} exists beside its page image: writing ALTO there would replace it "
+                                 "(another --outdir or --alto-suffix)")
+    clash = _clashes(stems, alto_suffix)
     if clash:
         raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})"
                          + ("; give --input-root" if root is None else ""))
@@ -288,8 +371,9 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         skip_existing: bool = False, log_path=None, shard: tuple[int, int] | None = None, pages_in_flight: int = 64,
         workers: int = 4, words="auto", reader=None, detector=None, on_page=None, image_source: str = "",
         gpu_threads: int = 2, pages_per_batch: int | None = None, finish_workers: int = 0,
-        doctr_workers: int = 0, detect_workers: int = 1, finish_queue: int = 256,
-        doctr_gpu_fraction: float | None = None, crops=None) -> Summary:
+        doctr_workers: int = 0, detect_workers: int = 1, finish_queue: int = 128,
+        doctr_gpu_fraction: float | None = None, crops=None, parquet=None,
+        alto_suffix: str = ".alto.xml") -> Summary:
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
@@ -312,6 +396,10 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     ``scale="auto"`` *detect_workers* more processes detect pages' words before reading.  A page holds one of
     *pages_in_flight* slots while it is read, and then one of *finish_queue* while it waits to be finished, so pages
     waiting for docTR don't stop new pages being read.  (*pages_per_batch* is the old name of *pages_in_flight*.)
+
+    *parquet* reads pages from Hugging Face image shards instead of files (a struct column ``image`` of ``bytes`` and
+    ``path``; the path names the outputs and is the ``page_path``); *shard* then picks among the files.
+    *alto_suffix* names the ALTO files (``.xml`` for the Dangerous Press site).
     """
     import itertools
     import queue
@@ -323,21 +411,31 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     t_start = time.monotonic()
     outdir = Path(outdir)
     root = Path(input_root) if input_root is not None else None
-    mine = None                                            # crop-shard pages: [(image path, rel)]
-    if crops is not None:                                  # pages laid out already, in crop shards
+    mine = None                                            # crop-shard or parquet pages: [(image path or None, rel)]
+    if parquet is not None:                                # pages held in parquet image shards
+        parquet = [Path(x) for x in parquet]
+        clash = _clashes([_rel_stem(r, outdir) for r in parquet_rels(parquet)], alto_suffix)
+        if clash:
+            raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})")
+        parquet = [Path(x) for x in shard_inputs([str(x) for x in parquet], shard)]
+        mine = [(None, r) for r in parquet_rels(parquet)]
+        sources = [r for _, r in mine]
+    elif crops is not None:                                  # pages laid out already, in crop shards
         crops = list(crops)
         every = _shard_sources([Path(c) for c in crops], root)
-        stems = Counter(_rel_stem(rel, outdir) for _, rel in every)     # over every shard given, before sharding
-        clash = [st for st, n in stems.items() if n > 1] + [st for st in stems if st + ".words" in stems
-                                                            or st + ".alto" in stems]
+        clash = _clashes([_rel_stem(rel, outdir) for _, rel in every], alto_suffix)   # every shard, before sharding
         if clash:
             raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})")
         crops = [Path(c) for c in shard_inputs([str(c) for c in crops], shard)]
         mine = _shard_sources(crops, root)
         sources = [src for src, _ in mine]
+        for src, rel in mine:                              # never over a page image's own ALTO
+            out = Path(_rel_stem(rel, outdir) + alto_suffix).resolve()
+            if out.exists() and out.parent == src.resolve().parent and out.stem == src.stem:
+                raise ValueError(f"{out} exists beside its page image: writing ALTO there would replace it")
     else:
         sources = list(sources)
-        _check_names(sources, outdir, root)                # over every page, not just this shard's
+        _check_names(sources, outdir, root, alto_suffix)   # over every page, not just this shard's
         sources = [Path(s) for s in shard_inputs(sources, shard)]
     if profile.duplicates == "detected" and words is None:
         raise ValueError('duplicates="detected" needs the word detector (not --no-words)')
@@ -348,7 +446,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     if skip_existing and mine is not None:                 # shard pages: by their rel (their output names)
         left = [(src, rel) for src, rel in mine if not _out(_rel_stem(rel, outdir), ".json").exists()]
         summary.counts["skipped"] += len(mine) - len(left)
-        mine, sources = left, [src for src, _ in left]
+        mine, sources = left, [src if src is not None else rel for src, rel in left]
     elif skip_existing:
         todo = [s for s in sources if not _out(out_stem(s, outdir, root), ".json").exists()]
         summary.counts["skipped"] += len(sources) - len(todo)
@@ -385,6 +483,10 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     todo = {rel for _, rel in mine} if mine is not None else None
 
     def prepared_pages():
+        if parquet is not None:
+            if todo:
+                yield from _layout_pages(parquet_pages(parquet, todo), profile, workers, detector, stop)
+            return
         if crops is not None:                              # skip_existing applies to shard pages too
             if not todo:
                 return
@@ -462,7 +564,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 for c in p.crops:
                     c.jpeg = b""
                 p.times["finish_queued"] = time.monotonic()
-                fut = doctr_pool.submit(_finish_with_words, p, reads, profile, outdir, root, image_source)
+                fut = doctr_pool.submit(_finish_with_words, p, reads, profile, outdir, root, image_source,
+                                        alto_suffix)
                 fut.add_done_callback(lambda f, p=p: _done_remote(f, p))
             else:
                 tasks.put((1, next(order), "finish", p, reads))
@@ -557,12 +660,13 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                             continue
                     for c in p.crops:
                         c.jpeg = b""                       # read already: not sent to the process
-                    fut = finish_pool.submit(_finish_page, p, reads, profile, outdir, root, None, image_source)
+                    fut = finish_pool.submit(_finish_page, p, reads, profile, outdir, root, None, image_source,
+                                             alto_suffix)
                     fut.add_done_callback(lambda f, p=p: _done_remote(f, p))
                     handed = True
                 else:
                     p.times["finish_start"] = time.monotonic()
-                    take(_finish_page(p, reads, profile, outdir, root, words, image_source))
+                    take(_finish_page(p, reads, profile, outdir, root, words, image_source, alto_suffix))
             except BaseException as e:  # noqa: BLE001 - this thread must keep going, and the run must not hang
                 fatal(e)
             finally:
@@ -657,7 +761,7 @@ def _detect_words(source, boxes, profile: Profile):
     return _WORDS(load_page(source, profile), regions=boxes, outside=False) if boxes else []
 
 
-def _finish_with_words(p, reads, profile, outdir, root, image_source=""):
+def _finish_with_words(p, reads, profile, outdir, root, image_source="", alto_suffix=".alto.xml"):
     """A read page finished whole in a docTR process: its words (over all its regions, unless detected already),
     then :func:`_finish_page`."""
     p.times["finish_start"] = time.monotonic()
@@ -668,10 +772,10 @@ def _finish_with_words(p, reads, profile, outdir, root, image_source=""):
         except Exception as e:  # noqa: BLE001
             return dict(source=str(p.source), status="error", stage="outputs", error=f"{type(e).__name__}: {e}",
                         **_stage_times(p.times, p.seconds, time.monotonic()))
-    return _finish_page(p, reads, profile, outdir, root, None, image_source)
+    return _finish_page(p, reads, profile, outdir, root, None, image_source, alto_suffix)
 
 
-def _finish_page(p, mine, profile, outdir, root, words, image_source=""):
+def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):
     """A read page: duplicates, word positions and files; returns its log record (``_regions``: for the summary).
     Runs in a gpu thread, or in a process (then *words* is None and the page's words come detected, in p.words)."""
     from newspaper_ocr.scheme.duplicates import alto_census, remove_duplicates
@@ -691,7 +795,8 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source=""):
                 return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                              and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
         census = None
-        if profile.duplicates == "loc" and (alto := _loc_alto(p.source)) is not None:
+        if (profile.duplicates == "loc" and not isinstance(p.source, PageRef)
+                and (alto := _loc_alto(p.source)) is not None):
             census = alto_census(alto.read_bytes(), *p.size)
         elif profile.duplicates == "detected" and page_words is not None:
             from newspaper_ocr.scheme.duplicates import detected_census
@@ -713,7 +818,7 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source=""):
                            alto_settings=profile.alto_settings(p.scale))
         _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
         _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
-        _write(_out(stem, ".alto.xml"), out["alto"])
+        _write(_out(stem, alto_suffix), out["alto"])
         _write(_out(stem, ".json"), json.dumps(out["json"], ensure_ascii=False))
         regs = out["json"]["regions"]
         flags = Counter(f for r in regs for f in r.get("flags", []))
