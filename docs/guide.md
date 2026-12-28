@@ -1082,7 +1082,18 @@ newspaper-ocr check-alto site/ --outdir site-clean/ --log checks.jsonl      # --
 
 It takes every `page_*.xml` under the folder (`--pattern` for other names), writes the cleaned file at the same place
 under `--outdir`, and adds a line per page to the log. The files it reads are never changed. In Python:
-`page_checks.remove_repeats(xml)` and `page_checks.suspect_lines(xml, issue_date)`.
+`page_checks.remove_messages(xml)`, `page_checks.remove_repeats(xml)` and `page_checks.suspect_lines(xml, issue_date)`.
+
+**The model's messages are removed.** Given a blank or blurred crop, a model may write about the image ("The image
+provided is too blurry to accurately recognize any text.") instead of reading it. A sentence goes when it is one of those
+listed in `refusal_sentences.py`, word for word, and at most one in five of its words was detected on the page (`WC`
+1.00). In a block with such a sentence, others that go on about the image ("It appears to be a page from a book or a
+report.") go too if none of their words was detected. Everything that goes is in the log's `messages`: the page, the
+`TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
+(823 blocks, about 31,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
+of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions
+of a picture alone ("The image shows two people walking") are left, because a caption could say that; from 12 words up
+they are normally listed as suspects.
 
 **Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
 Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more. The

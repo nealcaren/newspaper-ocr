@@ -1,9 +1,12 @@
-"""Checks on finished ALTO files: remove repeated text, flag lines that may be invented.
+"""Checks on finished ALTO files: remove the model's messages and repeated text, flag lines that may be invented.
 
 Both work on the files :class:`~newspaper_ocr.formatters.alto.AltoFormatter`
 wrote, with no image, model or GPU, so a finished run can be cleaned without
 reading a page again.
 
+* :func:`remove_messages` -- what the model wrote about the image instead of
+  reading it ("The image provided is too blurry to accurately recognize any
+  text.") goes.
 * :func:`remove_repeats` -- where two ``TextBlock`` boxes overlap and one
   repeats the other's words, one copy goes.  The format of the file does not
   change: everything kept is written as it was, and only the boxes of a line or
@@ -19,6 +22,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from xml.sax.saxutils import unescape
+
+from newspaper_ocr.refusal_filter import known_messages, normalize
 
 Box = tuple[int, int, int, int]
 
@@ -270,6 +275,110 @@ def _write_block(b: _Block) -> str:
     return "\n".join([_set(b.tag, _union(boxes))] + lines + ["</TextBlock>"]) + "\n" if lines else ""
 
 
+def _rewrite(xml: str, blocks: list[_Block]) -> str:
+    """*xml* without the tokens marked gone; blocks that lost nothing stay byte for byte."""
+    out, at = [], 0
+    for b in blocks:
+        if any(t.gone for t in b.tokens):
+            out += [xml[at:b.span[0]], _write_block(b)]
+            at = b.span[1]
+    return "".join(out) + xml[at:]
+
+
+# How the model goes on once it has written a message ("It appears to be a grayscale photograph of ...").
+_MORE = re.compile(r"(it appears (to be|this|that)|due to the |"
+                   r"(the|this) (image|text|document|content|background)( of the (image|text)| content| provided)? "
+                   r"(is|are|appears?|seems?|should|contains?|shows?|has|does|cannot) |"
+                   r"therefore |there (is|are) no |without clear |however the (text|image) |if there is )")
+_STOP = re.compile(r"[.!?:][\"'”’)\]*]*$")
+
+
+def _messages(b: _Block, known: dict) -> list[tuple[int, int]]:
+    """Where *b* holds the model's messages: (first, last + 1) token of each."""
+    toks = b.tokens
+    text = [t.words[0].full or t.words[0].text for t in toks]
+    norm = [normalize(s).split() for s in text]
+    ends = [bool(_STOP.search(t.words[-1].text)) for t in toks]
+
+    def starts(i):
+        return i == 0 or toks[i].line != toks[i - 1].line or ends[i - 1] or not norm[i - 1]
+
+    def unsure(i, j):              # the detector did not find these words on the page
+        ws = [w for t in toks[i:j] for w in t.words if normalize(w.text)]
+        return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
+
+    found, i = [], 0
+    while i < len(toks):
+        hit = 0
+        # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence
+        if norm[i] and (starts(i) or text[i].lstrip("*([\"'“")[:1].isupper()):
+            words: list[str] = []
+            for j in range(i, len(toks)):
+                words += norm[j]
+                if len(words) == 3 or (len(words) > 3 and len(words) - len(norm[j]) < 3):
+                    if tuple(words[:3]) not in known["heads"]:
+                        break
+                if len(words) > known["longest"]:
+                    break
+                # a line's end is one of a sentence unless the next line goes on ("... pattern / that could be ...")
+                last = j + 1 == len(toks) or toks[j + 1].line != toks[j].line and not text[j + 1][:1].islower()
+                if (ends[j] or last) and (" ".join(words), text[j].endswith(":")) in known["keys"] and unsure(i, j + 1):
+                    hit = j + 1
+        if hit:
+            found.append((i, hit))
+        i = hit or i + 1
+    if not found:
+        return []
+    # the sentences around a message that go on about the image
+    taken = {k for i, j in found for k in range(i, j)}
+    i = 0
+    while i < len(toks):
+        if i in taken or not norm[i] or not starts(i) or text[i].lstrip("*([\"'“")[:1].islower():
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(toks) and not ends[j] and j + 1 not in taken:
+            j += 1
+        if ends[j] and _MORE.match(" ".join(w for n in norm[i:j + 1] for w in n) + " ") and not any(
+                w.wc >= 0.995 for t in toks[i:j + 1] for w in t.words):
+            found.append((i, j + 1))
+            taken |= set(range(i, j + 1))
+            i = j
+        i += 1
+    # nothing but rules, bullets and list numbers left: they came with the message
+    if all(i in taken or re.fullmatch(r"[-–—*•_.|/]+|\d{1,2}[.)]", text[i]) and toks[i].words[0].wc < 0.995
+           for i in range(len(toks))):
+        return [(0, len(toks))]
+    return sorted(found)
+
+
+def remove_messages(xml: str) -> tuple[str, list[dict]]:
+    """*xml* without the sentences a model wrote about the image instead of reading it.
+
+    A sentence goes when it is one :mod:`~newspaper_ocr.refusal_sentences`
+    lists, word for word, and the word detector did not find its words on the
+    page.  In a block that holds one, a further sentence that goes on about the
+    image ("It appears to be a grayscale photograph of ...") goes too if no
+    word of it was detected, and so does a list number or rule when nothing
+    else is left.  Returns the new text and one record per block: ``block``,
+    ``lines``, ``words``, ``whole`` and the ``text`` that went, a passage each.
+    """
+    blocks, log = _parse(xml), []
+    known = known_messages()
+    for b in blocks:
+        spans = _messages(b, known)
+        if not spans:
+            continue
+        for i, j in spans:
+            for t in b.tokens[i:j]:
+                t.gone = True
+        cut = [t for t in b.tokens if t.gone]
+        log.append(dict(block=b.id, lines=list(dict.fromkeys(b.lines[t.line].id for t in cut)), words=len(cut),
+                        whole=len(cut) == len(b.tokens),
+                        text=[" ".join(t.words[0].full or t.words[0].text for t in b.tokens[i:j]) for i, j in spans]))
+    return (_rewrite(xml, blocks), log) if log else (xml, [])
+
+
 def remove_repeats(xml: str) -> tuple[str, list[dict]]:
     """*xml* (an ALTO file's text) with text that overlapping blocks repeat written once.
 
@@ -305,14 +414,7 @@ def remove_repeats(xml: str) -> tuple[str, list[dict]]:
         log.append(dict(block=loser.id, kept_in=keeper.id, words=len(toks),
                         whole=all(t.gone for t in loser.tokens),
                         text=" ".join(w.full or w.text for t in toks for w in t.words[:1])))
-    if not log:
-        return xml, []
-    out, at = [], 0
-    for b in blocks:
-        if any(t.gone for t in b.tokens):
-            out += [xml[at:b.span[0]], _write_block(b)]
-            at = b.span[1]
-    return "".join(out) + xml[at:], log
+    return (_rewrite(xml, blocks), log) if log else (xml, [])
 
 
 #: A run of at least this many words with no detector match is reported.
@@ -385,8 +487,9 @@ def check_files(files, src, outdir, *, min_run: int = SUSPECT_RUN, skip_existing
     """Check ALTO *files* under *src*, writing the cleaned ones at the same places under *outdir*.
 
     *log* is a text file object for one JSON line per page: ``file``,
-    ``words``, ``repeats`` (from :func:`remove_repeats`) and ``suspects`` (from
-    :func:`suspect_lines`, on the cleaned text).  The issue date is taken from
+    ``words``, ``messages`` (from :func:`remove_messages`), ``repeats`` (from
+    :func:`remove_repeats`) and ``suspects`` (from :func:`suspect_lines`, on the
+    cleaned text).  The issue date is taken from
     the path (``.../1918-06-22/page_01.xml``).  A file that can't be checked is
     logged with ``error`` and not written.  Returns the totals.
     """
@@ -396,7 +499,7 @@ def check_files(files, src, outdir, *, min_run: int = SUSPECT_RUN, skip_existing
     src, outdir = Path(src).resolve(), Path(outdir).resolve()
     if outdir == src or src in outdir.parents:
         raise ValueError("outdir must be outside the folder being checked")
-    tot = dict(pages=0, words=0, repeated=0, suspects=0, errors=0, skipped=0)
+    tot = dict(pages=0, words=0, messages=0, repeated=0, suspects=0, errors=0, skipped=0)
     for f in files:
         rel = Path(f).resolve().relative_to(src)
         to = outdir / rel
@@ -407,10 +510,11 @@ def check_files(files, src, outdir, *, min_run: int = SUSPECT_RUN, skip_existing
             xml = Path(f).read_bytes().decode("utf-8")
             if "<alto" not in xml or "</alto>" not in xml:
                 raise ValueError("not a whole ALTO file")
-            clean, repeats = remove_repeats(xml)
+            clean, messages = remove_messages(xml)
+            clean, repeats = remove_repeats(clean)
             date = re.findall(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)", rel.as_posix())
-            rec = dict(file=rel.as_posix(), words=len(re.findall(r"<String\b", clean)), repeats=repeats,
-                       suspects=suspect_lines(clean, date[-1] if date else None, min_run))
+            rec = dict(file=rel.as_posix(), words=len(re.findall(r"<String\b", clean)), messages=messages,
+                       repeats=repeats, suspects=suspect_lines(clean, date[-1] if date else None, min_run))
         except (ValueError, KeyError, OSError) as e:
             tot["errors"] += 1
             rec = dict(file=rel.as_posix(), error=f"{type(e).__name__}: {e}")
@@ -420,6 +524,7 @@ def check_files(files, src, outdir, *, min_run: int = SUSPECT_RUN, skip_existing
             tmp.write_bytes(clean.encode("utf-8"))
             tot["pages"] += 1
             tot["words"] += rec["words"]
+            tot["messages"] += sum(r["words"] for r in messages)
             tot["repeated"] += sum(r["words"] for r in repeats)
             tot["suspects"] += len(rec["suspects"])
         if log is not None:                          # the record first: a page that is written is always logged

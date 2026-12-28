@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 from newspaper_ocr.formatters.alto import AltoFormatter
 from newspaper_ocr.models import BBox, Line, PageLayout, Region, Word
-from newspaper_ocr.page_checks import check_files, remove_repeats, suspect_lines
+from newspaper_ocr.page_checks import check_files, remove_messages, remove_repeats, suspect_lines
 
 COLUMN = ["the council met on monday evening", "and heard reports from every ward",
           "the mayor said that new lamps", "would be placed along main street",
@@ -153,3 +153,73 @@ def test_cleaned_file_is_valid_alto():
     schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures/alto-v2.0.xsd")))
     clean, _ = remove_repeats(_alto(_region(COLUMN, 100, 100), _region(COLUMN[4:] + ["and more to come"], 100, 220)))
     schema.assertValid(etree.fromstring(clean.encode()))
+
+
+# --- the model's messages ---------------------------------------------------------
+
+BLURRY = "The image provided is too blurry to accurately recognize any text."
+PIXELS = "It appears to be a blank or heavily pixelated document."
+
+
+def test_block_that_is_only_a_message_goes():
+    xml = _alto(_region(COLUMN, 100, 100), _region([f"{BLURRY} {PIXELS} ---"], 500, 100, wc=0.2))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": " ".join(COLUMN)}
+    assert log == [dict(block="TB.2", lines=["TB.2_0"], words=22, whole=True, text=[f"{BLURRY} {PIXELS} ---"])]
+    assert remove_messages(clean) == (clean, [])
+
+
+def test_message_wrapped_over_lines_goes_and_the_print_around_it_stays():
+    w = BLURRY.split()
+    rows = ["THE WEEKLY NEWS " + " ".join(w[:4]), " ".join(w[4:]), "Flour is two dollars."]
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 0.2 if k < 2 else 1.0))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "THE WEEKLY NEWS Flour is two dollars."}
+    assert log[0]["text"] == [BLURRY] and log[0]["lines"] == ["TB.1_0", "TB.1_1"] and not log[0]["whole"]
+
+
+def test_what_follows_a_message_goes_only_if_nothing_of_it_was_detected():
+    more = "It appears to be a page from a book or a report."
+    gone = _alto(_region([BLURRY, more], 100, 100, wc=0.2))
+    assert _blocks(remove_messages(gone)[0]) == {}
+    kept = _alto(_region([BLURRY, more], 100, 100, wc=lambda k, i: 1.0 if (k, i) == (1, 5) else 0.2))
+    assert _blocks(remove_messages(kept)[0]) == {"TB.1": more}
+    alone = _alto(_region([more], 100, 100, wc=0.2))                  # without a message it is not touched
+    assert remove_messages(alone) == (alone, [])
+
+
+def test_sentence_the_detector_found_on_the_page_stays():
+    xml = _alto(_region([BLURRY], 100, 100, wc=1.0))
+    assert remove_messages(xml) == (xml, [])
+
+
+@pytest.mark.parametrize("text", [
+    "The image of God is in every man.",
+    "\"I'm sorry, but I can't read aloud tonight,\" said Arline.",
+    "It appears to be a bunch of nothing, elegantly trimmed.",
+    "The document is an excellent one and reflects credit upon its authors.",
+    "The image shows a building surrounded by trees.",
+    "he said that The image provided is too blurry for us",
+])
+def test_newspaper_prose_is_not_a_message(text):
+    xml = _alto(_region([text], 100, 100, wc=0.2))
+    assert remove_messages(xml) == (xml, [])
+
+
+def test_sentence_that_goes_on_past_a_listed_one_is_not_cut_in_half():
+    xml = _alto(_region(["The image provided is too blurry to accurately recognize any text",
+                         "in the lower half, but the rest is plain."], 100, 100, wc=0.2))
+    assert remove_messages(xml) == (xml, [])
+
+
+def test_check_files_logs_messages_with_their_page(tmp_path):
+    page = tmp_path / "site/paper/1920/1920-05-01/page_02.xml"
+    page.parent.mkdir(parents=True)
+    page.write_text(_alto(_region(COLUMN, 100, 100), _region([BLURRY], 500, 100, wc=0.2)), encoding="utf-8")
+    with open(tmp_path / "log", "w+") as log:
+        tot = check_files([page], tmp_path / "site", tmp_path / "out", log=log)
+        log.seek(0)
+        rec = json.loads(log.read())
+    assert tot["messages"] == 11 and rec["file"] == "paper/1920/1920-05-01/page_02.xml"
+    assert [(m["block"], m["text"]) for m in rec["messages"]] == [("TB.2", [BLURRY])]
+    assert BLURRY.split()[2] not in (tmp_path / "out/paper/1920/1920-05-01/page_02.xml").read_text()
