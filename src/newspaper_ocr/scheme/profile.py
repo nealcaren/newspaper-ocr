@@ -26,16 +26,16 @@ class Profile:
     mask: bool = True
     reach: float = 150
     pad: int = 12
-    pad_frac: float | None = 0.5                # pad above/below at most this share of a box's height; None: flat
+    pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
     prompt: str = "Text Recognition:"
     scale: int | str = 1                        # or "auto": 2 when the page's words are under upscale_below_px tall
     upscale_below_px: float = 17
-    measure_regions: int = 1                    # "auto": text height from docTR detection on the largest regions
+    measure_regions: int = 3                    # "auto": text height from docTR detection on the largest articles
     measure_per: str = "issue"                  # "issue": once per folder (a page's parent path), or "page"
-    measure_method: str = "detection"           # word boxes with width >= 1.5x height (no recognizer)
+    measure_method: str = "detection:articles"  # article regions only; word boxes >= 1.5x as wide as tall
     band: int = 1000
     overlap: int = 60
     small: int = 250
@@ -117,8 +117,11 @@ class Profile:
 
 PROFILES = {
     # 2026-12-29: pad_frac 0.5 (DP 47 silver pages: type F1 0.8290 -> 0.8292, headlines doubling a neighbour's line
-    # 12.0% -> 8.5%); text heights for "auto" measured at layout
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-29"),
+    # 12.0% -> 8.5%); text heights for "auto" measured at layout.
+    # 2026-12-29b: pad_frac off again: on chicago-defender-003 (447 pages) tight pads cut datelines mid-line and GLM
+    # finished them with invented years ("March 21, 2014"): 31 dates later than the issue against 10.  Heights for
+    # "auto" from docTR detection on the 3 largest articles, once per issue.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-29b"),
 }
 
 

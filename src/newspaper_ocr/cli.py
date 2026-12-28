@@ -391,9 +391,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "off, or detected (docTR words; experimental, removes some real text)")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
 @click.option("--pad-frac", default=None,
-              help="Pad above and below a box at most this share of its height (newsprint-2026: 0.5, which keeps a "
-                   "one-line heading's crop off the body line under it); 'none' for the flat 12-px pad (crop shards "
-                   "made before 2026-12-29)")
+              help="Pad above and below a box at most this share of its height (keeps a one-line heading's crop off the "
+                   "body line under it, but cut datelines get invented years: off in newsprint-2026); 'none' for "
+                   "the flat 12-px pad")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -489,15 +489,19 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
     if layout_only:
         if not crops_out or bool(pages) == bool(from_parquet):
             raise click.UsageError("--layout-only needs --crops-out and either page images or --from-parquet.")
+        stats = {}
         try:
             counts = write_crops(pages, crops_out, prof, input_root=input_root,
                                  shard=_parse_shard(shard) if shard else None, workers=workers,
                                  parquet=list(from_parquet) or None, crop_images=not no_crop_images,
-                                 measure_workers=measure_workers)
+                                 measure_workers=measure_workers, stats=stats)
         except RuntimeError as e:
             click.echo(f"Layout failed: {e}", err=True)
             sys.exit(1)
-        click.echo(f"Layout done: " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())), err=True)
+        click.echo(f"Layout done: " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+                   + (f"; waited {stats.get('wait_layout_s', 0):.0f}s for layout, "
+                      f"{stats.get('wait_measure_s', 0):.0f}s for {stats.get('measurements', 0)} measurements"
+                      if stats else ""), err=True)
         return
     if not outdir:
         raise click.UsageError("--outdir is needed (except with --layout-only).")
