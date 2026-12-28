@@ -854,7 +854,7 @@ newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --
 ```
 
 Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
-`--concurrency`). `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
+`--concurrency`). `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR on the page's 3 largest regions (`measure_regions`). It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
 pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs less 4). Pages stream:
 - each page's crops go to the server as soon as its layout is done
 - up to `--pages-in-flight` pages (64) are on their way at once, with 384 requests in flight
@@ -866,8 +866,8 @@ With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--prin
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
 contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
 `--doctr-gpu-fraction 0.07` of the GPU's memory (0.05, about 2.2 GB on an L40S, is too little for a big page's batch), the way as-reocr ran it. Each process finishes pages whole:
-word detection, placement and files. With `--scale auto`, `--detect-workers` more processes detect words before
-reading.
+word detection, placement and files. With `--scale auto`, pages' text heights come from layout; `--detect-workers` more processes detect words before
+reading only for crop shards made without heights.
 
 A page waiting for docTR moves out of `--pages-in-flight` into `--finish-queue` (128), so reading keeps going while
 docTR catches up.

@@ -267,7 +267,7 @@ def test_name_clashes_across_shards_and_types(tmp_path):
                    workers=0, detector=Det(), reader=Server(concurrency=2), words=None)
 
 
-def test_auto_scale(tmp_path):
+def test_auto_scale(tmp_path, monkeypatch):
     p = P.get("newsprint-2026", scale="auto")
     assert p.scale_for([15, 15, 16]) == 2 and p.scale_for([19, 18, 20]) == 1 and p.scale_for([]) == 1
     assert P.get("newsprint-2026").scale_for([10]) == 1
@@ -284,6 +284,7 @@ def test_auto_scale(tmp_path):
     im.save(pages[1])
     server = Server(concurrency=2)
     log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(runner, "_MEASURE", Small())                  # the layout's measurement
     with pytest.raises(ValueError):
         runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
     s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=Small(), log_path=log)
@@ -296,7 +297,7 @@ def test_auto_scale(tmp_path):
     assert json.loads((tmp_path / "o" / "0000.words.json").read_text())["regions"][1]["lines"]   # words reused
 
 
-def test_auto_scale_median_and_errors(tmp_path):
+def test_auto_scale_median_and_errors(tmp_path, monkeypatch):
     p = P.get("newsprint-2026", scale="auto")
     assert p.scale_for([16, 17]) == 2                                  # the median, 16.5
     pages = _pages(tmp_path, 2)
@@ -309,7 +310,8 @@ def test_auto_scale_median_and_errors(tmp_path):
             if Flaky.n == 1:
                 raise RuntimeError("detector failed")         # (out-of-memory errors are retried)
             return super().__call__(image, regions, outside)
-    s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=Server(concurrency=2), words=Flaky())
+    monkeypatch.setattr(runner, "_MEASURE", Flaky())                  # measured at layout: a failure is a layout error
+    s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=Server(concurrency=2), words=Words())
     assert s.counts == {"error": 1, "ok": 1}                           # one page lost, the run goes on
     doc = json.loads((tmp_path / "o" / "0001.json").read_text())
     s = runner.run(pages[:1], tmp_path / "o2", P.get("newsprint-2026"), workers=0, detector=Det(),
@@ -369,13 +371,14 @@ def test_a_broken_callback_stops_the_run_instead_of_hanging(tmp_path):
     assert _t.monotonic() - t0 < 10
 
 
-def test_stage_times_and_finish_processes(tmp_path):
+def test_stage_times_and_finish_processes(tmp_path, monkeypatch):
     pages = _pages(tmp_path, 3)
     log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(runner, "_MEASURE", Words())
     runner.run(pages, tmp_path / "o", P.get("newsprint-2026", scale="auto"), workers=0, detector=Det(),
                reader=Server(concurrency=2), words=Words(), log_path=log)
     rec = json.loads(log.read_text().splitlines()[0])
-    for k in ("layout_s", "detect_wait_s", "detect_s", "read_wait_s", "read_s", "finish_wait_s", "finish_s"):
+    for k in ("layout_s", "read_wait_s", "read_s", "finish_wait_s", "finish_s"):   # (no detection before reading)
         assert rec[k] >= 0, k
     assert rec["requests_in_flight"] >= 0
     # placement and files in a (spawned) process: the same files
@@ -390,7 +393,7 @@ def test_stage_times_and_finish_processes(tmp_path):
     assert a == b and "detect_s" not in json.loads(log2.read_text().splitlines()[0])
 
 
-def test_doctr_processes(tmp_path):
+def test_doctr_processes(tmp_path, monkeypatch):
     pages = _pages(tmp_path, 4)
     log = tmp_path / "log.jsonl"
     # each docTR process gets its own copy of the word detector; pages finish whole there, the same files
@@ -403,7 +406,8 @@ def test_doctr_processes(tmp_path):
         json.loads((tmp_path / "t" / "0000.words.json").read_text())
     rec = json.loads(log.read_text().splitlines()[0])
     assert rec["finish_s"] >= 0 and rec["finish_wait_s"] >= 0
-    # with auto scale: detection before reading in its own process
+    # with auto scale: measured at layout, then read; docTR processes place the words
+    monkeypatch.setattr(runner, "_MEASURE", Words())
     s = runner.run(pages, tmp_path / "a", P.get("newsprint-2026", scale="auto"), workers=0, detector=Det(),
                    reader=Server(concurrency=2), words=Words(), doctr_workers=1, detect_workers=1)
     assert s.counts == {"ok": 4}
@@ -696,19 +700,91 @@ def test_out_of_memory_in_two_threads_at_once():
 
 
 def test_pad_frac_profile_and_cli(tmp_path):
-    p = P.get("newsprint-2026", pad_frac=0.5)
+    p = P.get("newsprint-2026", pad_frac=None)
     for bad in (-0.1, float("nan"), float("inf"), "half"):
         with pytest.raises(ValueError):
             P.get("newsprint-2026", pad_frac=bad)
-    assert P.get("newsprint-2026").pad_frac is None and p.settings()["changed"] == {"pad_frac": 0.5}
+    assert P.get("newsprint-2026").pad_frac == 0.5 and p.settings()["changed"] == {"pad_frac": None}
     pages = _pages(tmp_path, 1)
     server = Server(concurrency=2)
     runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
     assert (584, 64) in server.sizes                                  # 40 px tall: half is over 12, so 12 px stays
     doc = json.loads((tmp_path / "o" / "0000.json").read_text())
-    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": 0.5}
+    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": None}
     pytest.importorskip("pyarrow")
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
-    with pytest.raises(ValueError):                                   # crops cut with the flat pad: refused
+    with pytest.raises(ValueError):                                   # crops cut with another pad: refused
         runner.run([], tmp_path / "x", p, crops=[shard], reader=server, words=None)
+
+
+def test_auto_scale_measured_at_layout(tmp_path, monkeypatch):
+    pages = _pages(tmp_path, 2)
+
+    class Small(Words):                                               # 15-px words: 2x
+        def __call__(self, image, regions=None, outside=False):
+            return [DetWord(30 + 45 * i, 100, 70 + 45 * i, 115, 0.9, t) for i, t in enumerate(BODY.split())]
+
+    class Never(Words):                                               # the GPU side must not be asked before reading
+        def __call__(self, image, regions=None, outside=False):
+            raise AssertionError("pre-read detection on the GPU side")
+    monkeypatch.setattr(runner, "_MEASURE", Small())
+    prof = P.get("newsprint-2026", scale="auto")
+    server = Server(concurrency=2)
+    log = tmp_path / "log.jsonl"
+
+    class Placing(Words):
+        n = 0
+
+        def __call__(self, image, regions=None, outside=False):     # placement after reading is fine
+            return super().__call__(image, regions, outside)
+    s = runner.run(pages, tmp_path / "o", prof, workers=0, detector=Det(), reader=server, words=Placing(), log_path=log)
+    assert s.counts == {"ok": 2} and (1168, 128) in server.sizes      # read 2x, from the layout's measurement
+    assert all("detect_s" not in json.loads(x) for x in log.read_text().splitlines())
+    # crop shards carry the height
+    pytest.importorskip("pyarrow")
+    shard = tmp_path / "c.parquet"
+    runner.write_crops(pages, shard, prof, workers=0, detector=Det())
+    server2 = Server(concurrency=2)
+    s = runner.run([], tmp_path / "o2", prof, crops=[shard], reader=server2, words=Placing())
+    assert s.counts == {"ok": 2} and (1168, 128) in server2.sizes
+    assert runner.measure_height(None, [], Small()) is None
+
+
+def test_auto_scale_on_shards_without_heights(tmp_path):
+    pytest.importorskip("pyarrow")
+    pages = _pages(tmp_path, 2)
+    shard = tmp_path / "old.parquet"
+    runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())   # scale 1: no heights
+    server = Server(concurrency=2)
+    log = tmp_path / "log.jsonl"
+    s = runner.run([], tmp_path / "o", P.get("newsprint-2026", scale="auto"), crops=[shard], reader=server,
+                   words=Words(), log_path=log)
+    assert s.counts == {"ok": 2} and (1168, 128) in server.sizes      # detected on the GPU side, as before
+    assert all("detect_s" in json.loads(x) for x in log.read_text().splitlines())
+
+
+def test_heights_measured_otherwise_are_not_reused(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    pages = _pages(tmp_path, 1)
+    monkeypatch.setattr(runner, "_MEASURE", Words())
+    shard = tmp_path / "c.parquet"
+    runner.write_crops(pages, shard, P.get("newsprint-2026", scale="auto"), workers=0, detector=Det())
+    same = list(runner._shard_pages([shard], P.get("newsprint-2026", scale="auto")))
+    other = list(runner._shard_pages([shard], P.get("newsprint-2026", scale="auto", measure_regions=5)))
+    assert same[0].text_height == 15 and other[0].text_height is None
+
+
+def test_pad_frac_none_on_cli_and_measure_regions(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
+    seen = {}
+    monkeypatch.setattr(runner, "run", lambda pages, outdir, prof, server, **kw: seen.update(prof=prof) or runner.Summary())
+    pages = _pages(tmp_path, 1)
+    res = CliRunner().invoke(cli.scheme, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "none"])
+    assert res.exit_code == 0, res.output and seen["prof"].pad_frac is None
+    assert seen["prof"].pad_frac is None
+    assert CliRunner().invoke(cli.scheme, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "x"]).exit_code != 0
+    for bad in (0, -1, 2.5, True):
+        with pytest.raises(ValueError):
+            P.get("newsprint-2026", measure_regions=bad)

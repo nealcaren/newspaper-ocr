@@ -39,6 +39,21 @@ from newspaper_ocr.scheme import articles as A
 from newspaper_ocr.scheme.profile import Profile
 
 _DETECTOR = None
+_MEASURE = None
+
+
+def measure_height(image, articles, words, k: int = 3):
+    """A page's text height for ``scale="auto"``: the median height of the words of 3+ characters docTR finds in its
+    *k* largest article and ad regions (a few hundred words: enough for a median, a fraction of the page's cost), or
+    None when it finds none."""
+    import statistics
+    regs = sorted((g for a in articles for g in a if g.label in ("article", "cartoon_or_advertisement")),
+                  key=lambda g: -(g.bbox.x1 - g.bbox.x0) * (g.bbox.y1 - g.bbox.y0))[:k]
+    if not regs:
+        return None
+    found = words(image, regions=[(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for g in regs], outside=False)
+    hs = [d.y1 - d.y0 for d in found if len(d.text) >= 3]
+    return float(statistics.median(hs)) if hs else None
 
 
 @dataclass(frozen=True)
@@ -90,9 +105,10 @@ class Prepared:
     words: list | None = None         # its detected words, when they were needed before reading (scale "auto")
     times: dict = field(default_factory=dict)   # stage timings for the log (monotonic marks, then seconds)
     rel: str | None = None            # its path below the layout's input root (pages from crop shards)
+    text_height: float | None = None  # median height of its words (3+ characters), measured at layout ("auto")
 
 
-def prepare(source, profile: Profile, detector=None) -> Prepared:
+def prepare(source, profile: Profile, detector=None, measurer=None) -> Prepared:
     """Layout, articles and crops for one page (in a worker process: the detector is loaded once per process)."""
     global _DETECTOR
     from PIL import Image
@@ -111,10 +127,31 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
+        height = None
+        if profile.scale == "auto":                        # measured here, on the CPU: no pass on the GPU before reading
+            global _MEASURE
+            if measurer is None:
+                key = (profile.det_arch, profile.reco_arch)
+                cached = _MEASURE                          # read once: another call may replace it meanwhile
+                if cached is not None and not isinstance(cached, tuple):
+                    measurer = cached                      # one set directly (tests)
+                elif cached is not None and cached[0] == key:
+                    measurer = cached[1]
+                else:
+                    import multiprocessing
+                    import torch
+                    if multiprocessing.current_process().name != "MainProcess":
+                        torch.set_num_threads(1)           # one of several layout processes (not the caller's)
+                    from newspaper_ocr.word_geometry import DoctrWords
+                    measurer = DoctrWords(device="cpu", det_arch=profile.det_arch, reco_arch=profile.reco_arch,
+                                          scope="regions", gpu_prep=False, reco_amp=False)
+                    _MEASURE = (key, measurer)
+            height = measure_height(img, arts, measurer, profile.measure_regions)
+            height = float("nan") if height is None else height     # measured, nothing found: scale 1
         for c in crops:
             c.region = None
         src = source if isinstance(source, PageRef) else Path(source)
-        return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
+        return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel, text_height=height)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
         src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
@@ -221,6 +258,8 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac")
+#: Profile settings behind a measured text height: heights measured otherwise are measured again.
+MEASURE_SETTINGS = ("measure_regions", "det_arch", "reco_arch")
 
 
 def _page_rel(source, input_root) -> str:
@@ -263,10 +302,12 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
     crop_t = pa.struct([("article", pa.int32()), ("box", pa.int32()), ("kind", pa.string()), ("jpeg", pa.binary())])
     schema = pa.schema([("source", pa.string()), ("rel", pa.string()), ("width", pa.int32()), ("height", pa.int32()),
                         ("layout_s", pa.float32()), ("error", pa.string()), ("regions", pa.string()),
-                        ("crops", pa.list_(crop_t)), ("image", pa.binary())],
+                        ("crops", pa.list_(crop_t)), ("image", pa.binary()), ("text_height", pa.float64())],
                        metadata={"profile": json.dumps({"name": profile.name, "version": profile.version,
                                                         **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}}),
-                                 "crops": "yes" if crop_images else "no"})
+                                 "crops": "yes" if crop_images else "no",
+                                 # how the pages' text heights were measured (scale "auto")
+                                 "measure": json.dumps({k: getattr(profile, k) for k in MEASURE_SETTINGS})})
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + f".part{os.getpid()}")
     rows = []
@@ -279,7 +320,8 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                              crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops]
                              if crop_images else [],
                              # a page held in memory travels with its crops: the GPU side has no file to open
-                             image=p.source.data if isinstance(p.source, PageRef) else None))
+                             image=p.source.data if isinstance(p.source, PageRef) else None,
+                             text_height=p.text_height))
             counts["error" if p.error else "ok"] += 1
             if on_page:
                 on_page(dict(source=str(p.source), status="error" if p.error else "ok", seconds=round(p.seconds, 2),
@@ -307,6 +349,8 @@ def _shard_pages(paths, profile: Profile, input_root=None):
         pf = pq.ParquetFile(path)
         meta = json.loads((pf.schema_arrow.metadata or {}).get(b"profile", b"{}"))
         needs_cut = (pf.schema_arrow.metadata or {}).get(b"crops") == b"no"
+        how = json.loads((pf.schema_arrow.metadata or {}).get(b"measure", b"{}"))
+        heights_ok = all(how.get(k) == getattr(profile, k) for k in MEASURE_SETTINGS)
         diff = {k: (meta.get(k), getattr(profile, k)) for k in LAYOUT_SETTINGS if meta.get(k) != getattr(profile, k)}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
@@ -319,7 +363,7 @@ def _shard_pages(paths, profile: Profile, input_root=None):
                 arts = [[Region(bbox=BBox(*g[1:]), image=None, label=g[0]) for g in a] for a in json.loads(r["regions"])]
                 crops = [Crop(c["article"], c["box"], None, c["kind"], c["jpeg"]) for c in r["crops"] or []]
                 p = Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
-                             rel=r["rel"])
+                             rel=r["rel"], text_height=r.get("text_height") if heights_ok else None)
                 p.times["_cut"] = needs_cut and not r["error"]
                 yield p
 
@@ -807,7 +851,11 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 record(dict(source=str(p.source), status="error", stage="layout", error=p.error,
                             seconds=round(p.seconds, 2)))
                 leave(p)
-            elif auto and detect_pool is not None:
+            elif auto and p.text_height is not None:      # measured at layout: no docTR pass before reading
+                h = p.text_height
+                p.scale = profile.scale_for([] if h != h else [h])     # NaN: measured, no words found
+                pages.submit(read_page, p)
+            elif auto and detect_pool is not None:        # (crop shards from before heights were measured)
                 p.times["detect_start"] = time.monotonic()
                 boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
                 fut = detect_pool.submit(_detect_words, p.source, boxes, profile)
@@ -888,7 +936,11 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
         dup = 0
         img = load_page(p.source, profile)
         page_words = words
-        if p.words is not None:                        # found before reading: the regions' words, reused
+        if p.words is None and words is not None and profile.duplicates == "detected":
+            # the census needs every region's words: found once here and reused for placement
+            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+            p.words = words(img, regions=boxes, outside=False) if boxes else []
+        if p.words is not None:                        # found already: the regions' words, reused
             def page_words(image, regions=None, outside=False, _w=p.words):
                 # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
                 return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3

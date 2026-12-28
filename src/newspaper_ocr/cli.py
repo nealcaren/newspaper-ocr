@@ -390,9 +390,10 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image), "
                    "off, or detected (docTR words; experimental, removes some real text)")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
-@click.option("--pad-frac", type=float, default=None,
-              help="Pad above and below a box at most this share of its height (0.5 keeps a one-line heading's crop "
-                   "off the body line under it; overrides the profile)")
+@click.option("--pad-frac", default=None,
+              help="Pad above and below a box at most this share of its height (newsprint-2026: 0.5, which keeps a "
+                   "one-line heading's crop off the body line under it); 'none' for the flat 12-px pad (crop shards "
+                   "made before 2026-12-29)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -450,8 +451,15 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
             scale = int(scale)
         except ValueError:
             raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
-    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency,
-                                  pad_frac=pad_frac).items() if v is not None}
+    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency).items() if v is not None}
+    if pad_frac is not None:
+        if pad_frac.lower() in ("none", "flat"):
+            over["pad_frac"] = None
+        else:
+            try:
+                over["pad_frac"] = float(pad_frac)
+            except ValueError:
+                raise click.BadParameter('a number or "none"', param_hint="--pad-frac") from None
     prof = P.get(profile_name, **over)
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory))
