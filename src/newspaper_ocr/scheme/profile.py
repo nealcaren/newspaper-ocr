@@ -26,13 +26,14 @@ class Profile:
     mask: bool = True
     reach: float = 150
     pad: int = 12
-    pad_frac: float | None = None               # pad above/below at most this share of a box's height (test: 0.5)
+    pad_frac: float | None = 0.5                # pad above/below at most this share of a box's height; None: flat
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
     prompt: str = "Text Recognition:"
     scale: int | str = 1                        # or "auto": 2 when the page's words are under upscale_below_px tall
     upscale_below_px: float = 17
+    measure_regions: int = 3                    # "auto": the page's text height from docTR on its largest regions
     band: int = 1000
     overlap: int = 60
     small: int = 250
@@ -54,6 +55,8 @@ class Profile:
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
         import math
+        if isinstance(self.measure_regions, bool) or not isinstance(self.measure_regions, int) or self.measure_regions < 1:
+            raise ValueError(f"measure_regions must be a whole number >= 1; got {self.measure_regions!r}")
         if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
                                               and self.pad_frac >= 0):
             raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
@@ -109,7 +112,9 @@ class Profile:
 
 
 PROFILES = {
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-28"),
+    # 2026-12-29: pad_frac 0.5 (DP 47 silver pages: type F1 0.8290 -> 0.8292, headlines doubling a neighbour's line
+    # 12.0% -> 8.5%); text heights for "auto" measured at layout
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-29"),
 }
 
 
