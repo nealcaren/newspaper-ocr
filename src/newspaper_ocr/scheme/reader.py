@@ -117,6 +117,9 @@ class ServerReader:
         self.band, self.overlap, self.small, self.small_overlap = band, overlap, small, small_overlap
         self.concurrency, self.timeout, self.plain = concurrency, timeout, plain
         self.max_error_share = max_error_share
+        import threading
+        self._count = threading.Lock()
+        self.in_flight = 0                                 # requests sent and not yet answered
 
     # --- one request ---------------------------------------------------------------------------------------------
 
@@ -131,13 +134,19 @@ class ServerReader:
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
             {"type": "text", "text": self.prompt}]}]}
         err = None
-        for _ in range(2):
-            try:
-                c = self._post(body)["choices"][0]
-                return c["message"]["content"] or "", c.get("finish_reason")
-            except Exception as e:  # noqa: BLE001
-                err = repr(e)[:200]
-        return "", "error: " + str(err)
+        with self._count:
+            self.in_flight += 1
+        try:
+            for _ in range(2):
+                try:
+                    c = self._post(body)["choices"][0]
+                    return c["message"]["content"] or "", c.get("finish_reason")
+                except Exception as e:  # noqa: BLE001
+                    err = repr(e)[:200]
+            return "", "error: " + str(err)
+        finally:
+            with self._count:
+                self.in_flight -= 1
 
     def clean(self, text: str) -> str:
         text = FENCE.sub("", text or "").strip()
