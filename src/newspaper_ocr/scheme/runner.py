@@ -137,7 +137,9 @@ class Summary:
 def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1", *, input_root=None,
         skip_existing: bool = False, log_path=None, shard: tuple[int, int] | None = None, pages_in_flight: int = 64,
         workers: int = 4, words="auto", reader=None, detector=None, on_page=None, image_source: str = "",
-        gpu_threads: int = 2, pages_per_batch: int | None = None, finish_workers: int = 0) -> Summary:
+        gpu_threads: int = 2, pages_per_batch: int | None = None, finish_workers: int = 0,
+        doctr_workers: int = 0, detect_workers: int = 1, finish_queue: int = 256,
+        doctr_gpu_fraction: float | None = None) -> Summary:
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
@@ -155,7 +157,11 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     ``detect_s``, ``read_wait_s``, ``read_s``, ``finish_wait_s``, ``finish_s``) and the requests in flight when its
     reads came back.  With *finish_workers*, word placement and the files run in that many processes (word detection
     stays on this process's GPU, over all the page's regions), so their Python work doesn't hold up sending requests.
-    (*pages_per_batch* is the old name of *pages_in_flight*.)
+    With *doctr_workers*, docTR runs in that many processes, each with its own model (capped at
+    *doctr_gpu_fraction* of the GPU's memory): each finishes pages whole (word detection, placement, files), and with
+    ``scale="auto"`` *detect_workers* more processes detect pages' words before reading.  A page holds one of
+    *pages_in_flight* slots while it is read, and then one of *finish_queue* while it waits to be finished, so pages
+    waiting for docTR don't stop new pages being read.  (*pages_per_batch* is the old name of *pages_in_flight*.)
     """
     import itertools
     import queue
@@ -188,7 +194,9 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     if words == "auto":
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)
-    if sources and words is not None and hasattr(words, "_load"):
+    if finish_workers and doctr_workers:
+        raise ValueError("finish_workers and doctr_workers are alternatives: give one")
+    if sources and words is not None and hasattr(words, "_load") and not doctr_workers:
         words._load()                                      # loaded once, before several threads use it
     if log_path:
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
@@ -250,7 +258,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         finally:                                           # stopped early: don't wait for the pages still in layout
             pool.shutdown(wait=finished, cancel_futures=True)
 
-    slots = threading.Semaphore(pages_in_flight)
+    slots = threading.Semaphore(pages_in_flight)           # pages being read (or waiting to be)
+    finishing = threading.Semaphore(finish_queue)          # pages read, waiting for or in finishing
     cond = threading.Condition()
     in_flight = [0]
     stop, failure = threading.Event(), []
@@ -260,11 +269,30 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     ex = ThreadPoolExecutor(max(1, reader.concurrency))    # the requests
     pages = ThreadPoolExecutor(pages_in_flight)            # a thread per page waiting on its reads
 
-    def leave():
-        slots.release()
+    def release_read(p):
+        if not p.times.get("_read_released"):
+            p.times["_read_released"] = True
+            slots.release()
+
+    def leave(p):
+        """The page is done, whatever happened: its slots back, once."""
+        release_read(p)
+        if p.times.get("_finishing") and not p.times.get("_finish_released"):
+            p.times["_finish_released"] = True
+            finishing.release()
         with cond:
             in_flight[0] -= 1
             cond.notify_all()
+
+    def to_finishing(p) -> bool:
+        """Move a read page from a reading slot to a finishing one (waits while finishing is full); False when
+        the run stopped meanwhile."""
+        while not finishing.acquire(timeout=0.5):
+            if stop.is_set():
+                return False
+        p.times["_finishing"] = True
+        release_read(p)
+        return True
 
     def fatal(e):
         failure.append(e)
@@ -292,18 +320,54 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
             if reads and all(r.failed for r in reads):     # nothing read: no files (a rerun reads it again)
                 record(dict(source=str(p.source), status="error", stage="read", error="every read failed"))
                 return
-            tasks.put((1, next(order), "finish", p, reads))
+            if not to_finishing(p):
+                return
+            if doctr_pool is not None:                     # docTR, placement and files in a docTR process
+                for c in p.crops:
+                    c.jpeg = b""
+                p.times["finish_queued"] = time.monotonic()
+                fut = doctr_pool.submit(_finish_with_words, p, reads, profile, outdir, root, image_source)
+                fut.add_done_callback(lambda f, p=p: _done_remote(f, p))
+            else:
+                tasks.put((1, next(order), "finish", p, reads))
             handed = True
         except BaseException as e:  # noqa: BLE001 - a broken log or callback: stop, don't hang
             fatal(e)
         finally:
             if not handed:
-                leave()
+                leave(p)
 
-    finish_pool = None
-    if finish_workers:
-        import multiprocessing
-        finish_pool = ProcessPoolExecutor(finish_workers, mp_context=multiprocessing.get_context("spawn"))
+    import multiprocessing
+    spawn = multiprocessing.get_context("spawn")
+    finish_pool = ProcessPoolExecutor(finish_workers, mp_context=spawn) if finish_workers else None
+    doctr_pool = detect_pool = None
+    if doctr_workers:
+        doctr_pool = ProcessPoolExecutor(doctr_workers, mp_context=spawn, initializer=_init_words,
+                                         initargs=(words, profile, doctr_gpu_fraction))
+        if auto:
+            detect_pool = ProcessPoolExecutor(max(1, detect_workers), mp_context=spawn, initializer=_init_words,
+                                              initargs=(words, profile, doctr_gpu_fraction))
+
+    def _detected(f, p):
+        """A page's words from a detect process: its scale, then its reading."""
+        handed = False
+        try:
+            if stop.is_set():
+                return
+            try:
+                p.words = f.result()
+                p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+            except Exception as e:  # noqa: BLE001 - one bad page must not end the run
+                record(dict(source=str(p.source), status="error", stage="words", error=f"{type(e).__name__}: {e}"))
+                return
+            p.times["detect_end"] = time.monotonic()
+            pages.submit(read_page, p)
+            handed = True
+        except BaseException as e:  # noqa: BLE001
+            fatal(e)
+        finally:
+            if not handed:
+                leave(p)
 
     def take(rec):
         """A finished page's record: its counts to the summary, then the log."""
@@ -314,11 +378,12 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
 
     def _done_remote(f, p):
         try:
-            take(f.result())
+            if not f.cancelled():
+                take(f.result())
         except BaseException as e:  # noqa: BLE001
             fatal(e)
         finally:
-            leave()
+            leave(p)
 
     def gpu_worker():
         while True:
@@ -366,7 +431,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 fatal(e)
             finally:
                 if not handed:
-                    leave()
+                    leave(p)
 
     gpus = [threading.Thread(target=gpu_worker, daemon=True) for _ in range(max(1, gpu_threads))]
     for t in gpus:
@@ -379,8 +444,9 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         if wait:
             for t in gpus:
                 t.join()
-        if finish_pool is not None:
-            finish_pool.shutdown(wait=wait, cancel_futures=not wait)
+        for pool in (finish_pool, doctr_pool, detect_pool):
+            if pool is not None:
+                pool.shutdown(wait=wait, cancel_futures=not wait)
         pages.shutdown(wait=wait, cancel_futures=not wait)
         ex.shutdown(wait=wait, cancel_futures=not wait)
         with lock:
@@ -401,7 +467,12 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
             if p.error:
                 record(dict(source=str(p.source), status="error", stage="layout", error=p.error,
                             seconds=round(p.seconds, 2)))
-                leave()
+                leave(p)
+            elif auto and detect_pool is not None:
+                p.times["detect_start"] = time.monotonic()
+                boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+                fut = detect_pool.submit(_detect_words, p.source, boxes, profile)
+                fut.add_done_callback(lambda f, p=p: _detected(f, p))
             elif auto:
                 tasks.put((0, next(order), "scale", p, None))
             else:
@@ -422,6 +493,46 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     shut(wait=True)
     summary.seconds = time.monotonic() - t_start
     return summary
+
+
+_WORDS = None
+
+
+def _init_words(words, profile: Profile, fraction):
+    """A docTR process: its own word detector (*words*, or the profile's DoctrWords for "auto"), loaded once."""
+    global _WORDS
+    if fraction:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.set_per_process_memory_fraction(fraction)
+        except ImportError:
+            pass
+    if words == "auto":
+        from newspaper_ocr.word_geometry import DoctrWords
+        words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)
+    _WORDS = words
+    if _WORDS is not None and hasattr(_WORDS, "_load"):
+        _WORDS._load()
+
+
+def _detect_words(source, boxes, profile: Profile):
+    """A page's detected words inside *boxes* (in a docTR process)."""
+    return _WORDS(load_page(source, profile), regions=boxes, outside=False) if boxes else []
+
+
+def _finish_with_words(p, reads, profile, outdir, root, image_source=""):
+    """A read page finished whole in a docTR process: its words (over all its regions, unless detected already),
+    then :func:`_finish_page`."""
+    p.times["finish_start"] = time.monotonic()
+    if _WORDS is not None and p.words is None:
+        try:
+            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+            p.words = _WORDS(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
+        except Exception as e:  # noqa: BLE001
+            return dict(source=str(p.source), status="error", stage="outputs", error=f"{type(e).__name__}: {e}",
+                        **_stage_times(p.times, p.seconds, time.monotonic()))
+    return _finish_page(p, reads, profile, outdir, root, None, image_source)
 
 
 def _finish_page(p, mine, profile, outdir, root, words, image_source=""):

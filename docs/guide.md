@@ -861,8 +861,25 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
 - docTR work (the `auto` scale's word detection, word placement, the files) runs meanwhile in `--gpu-threads`
   threads
 
-With vLLM and docTR on one GPU, cap docTR (`--doctr-gpu-fraction 0.2`) and give the server about 0.7
-(`--print-vllm-command --vllm-memory 0.7`).
+With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`).
+
+**docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
+contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
+`--doctr-gpu-fraction 0.05` of the GPU's memory or more, the way as-reocr ran it. Each process finishes pages whole:
+word detection, placement and files. With `--scale auto`, `--detect-workers` more processes detect words before
+reading.
+
+A page waiting for docTR moves out of `--pages-in-flight` into `--finish-queue` (256), so reading keeps going while
+docTR catches up.
+
+**CPU budget per GPU job.** At GLM's rate on an L40S (~1.7 pages/s on light Dangerous Press pages):
+- layout: about 5–6 cores
+- docTR: 6–8
+- placement and files: 3–4
+
+So give a GPU job about 32 CPUs, or run layout as its own CPU job. Each page's log record has its seconds per stage
+(`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
+wait.
 
 ### Batch runs
 
