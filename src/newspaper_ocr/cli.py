@@ -402,6 +402,8 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--log", "log_path", default=None, type=click.Path(), help="Append one JSON line per page")
 @click.option("--workers", type=int, default=None,
               help="Layout processes (default: the job's CPUs, SLURM_CPUS_PER_TASK or all, less 4)")
+@click.option("--measure-workers", type=int, default=2,
+              help="With --scale auto: processes measuring pages' text height (docTR on the CPU, ~3 GB each)")
 @click.option("--pages-in-flight", "--pages-per-batch", "pages_in_flight", type=int, default=64,
               help="Pages between layout and written files at once (their crops stream to the server)")
 @click.option("--gpu-threads", type=int, default=2, help="Threads for docTR work (word detection, placement, files)")
@@ -436,7 +438,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, pad_frac, input_root, files_from, shard,
-           skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
+           skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
            print_vllm_command):
@@ -464,10 +466,20 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory))
         return
+    import os
     if workers is None:
-        import os
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
         workers = max(1, cpus - 4)
+    if not from_crops and workers:                         # layout runs here: will it fit the job's memory?
+        from newspaper_ocr.scheme.runner import LAYOUT_WORKER_GB, MEASURE_WORKER_GB
+        need = workers * LAYOUT_WORKER_GB + (max(1, measure_workers) * MEASURE_WORKER_GB if prof.scale == "auto" else 0)
+        limit = os.environ.get("SLURM_MEM_PER_NODE")       # MB
+        if limit and need > 0.9 * int(limit) / 1024:
+            click.echo(f"Warning: {workers} layout workers (~{LAYOUT_WORKER_GB:g} GB each)"
+                       + (f" and {max(1, measure_workers)} measurement workers (~{MEASURE_WORKER_GB:g} GB each)"
+                          if prof.scale == "auto" else "")
+                       + f" need ~{need:.0f} GB; the job has {int(limit) / 1024:.0f} GB. Use fewer --workers.",
+                       err=True)
     if doctr_gpu_fraction is not None and not doctr_workers:      # docTR in this process
         import torch
         if torch.cuda.is_available():
@@ -480,7 +492,8 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         try:
             counts = write_crops(pages, crops_out, prof, input_root=input_root,
                                  shard=_parse_shard(shard) if shard else None, workers=workers,
-                                 parquet=list(from_parquet) or None, crop_images=not no_crop_images)
+                                 parquet=list(from_parquet) or None, crop_images=not no_crop_images,
+                                 measure_workers=measure_workers)
         except RuntimeError as e:
             click.echo(f"Layout failed: {e}", err=True)
             sys.exit(1)
@@ -502,6 +515,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                   gpu_threads=gpu_threads, finish_workers=finish_workers, doctr_workers=doctr_workers,
                   detect_workers=detect_workers, finish_queue=finish_queue, doctr_gpu_fraction=doctr_gpu_fraction,
                   crops=list(from_crops) or None, parquet=list(from_parquet) or None, alto_suffix=alto_suffix,
+                  measure_workers=measure_workers,
                   words=None if no_words else "auto", on_page=progress, image_source=image_source)
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "

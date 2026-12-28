@@ -240,7 +240,7 @@ def test_worker_window_keeps_order_and_bounds(tmp_path, monkeypatch):
         live[0] += 1
         peak[0] = max(peak[0], live[0])
         return real(s, profile, Det())
-    monkeypatch.setattr(runner, "ProcessPoolExecutor", lambda n, mp_context=None: ThreadPoolExecutor(n))
+    monkeypatch.setattr(runner, "ProcessPoolExecutor", lambda n, mp_context=None, **kw: ThreadPoolExecutor(n))
     monkeypatch.setattr(runner, "prepare", counted)
     seen = []
 
@@ -788,3 +788,37 @@ def test_pad_frac_none_on_cli_and_measure_regions(tmp_path, monkeypatch):
     for bad in (0, -1, 2.5, True):
         with pytest.raises(ValueError):
             P.get("newsprint-2026", measure_regions=bad)
+
+
+def test_measurement_in_its_own_pool(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    pages = _pages(tmp_path, 7)
+    made = []
+
+    def pool(n, mp_context=None, initializer=None, initargs=()):
+        made.append((n, getattr(initializer, "__name__", None)))
+        return ThreadPoolExecutor(n)                                  # (threads stand in for processes here)
+    real = runner.prepare
+    monkeypatch.setattr(runner, "ProcessPoolExecutor", pool)
+    monkeypatch.setattr(runner, "prepare", lambda s, profile, detector=None: real(s, profile, Det()))
+
+    class Small(Words):
+        def __call__(self, image, regions=None, outside=False):
+            return [DetWord(30 + 45 * i, 100, 70 + 45 * i, 115, 0.9, t) for i, t in enumerate(BODY.split())]
+    monkeypatch.setattr(runner, "_MEASURE", Small())
+    got = list(runner._layout_pages(pages, P.get("newsprint-2026", scale="auto"), 3, None,
+                                    __import__("threading").Event(), measure_workers=2))
+    assert [p.source for p in got] == pages and all(p.text_height == 15 for p in got)
+    assert (3, "_init_layout") in made and (2, "_init_measure") in made
+    made.clear()
+    list(runner._layout_pages(pages[:2], P.get("newsprint-2026"), 2, None, __import__("threading").Event()))
+    assert made == [(2, "_init_layout")]                              # no measurement pool without "auto"
+
+
+def test_limit_threads_sets_loaded_pools():
+    import subprocess
+    import sys
+    code = ("import torch; from newspaper_ocr.scheme import runner; runner._limit_threads(1); import os; "
+            "print(torch.get_num_threads(), os.environ['OMP_NUM_THREADS'])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.stdout.split()[-2:] == ["1", "1"], out.stderr[-500:]   # in its own process: nothing leaks here

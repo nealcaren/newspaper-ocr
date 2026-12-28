@@ -42,18 +42,78 @@ _DETECTOR = None
 _MEASURE = None
 
 
+#: Rough memory per process (GB), for the --layout-only guard: a layout worker (AS YOLO), a measurement worker
+#: (docTR on the CPU; as-reocr saw ~3 GB).
+LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 1.0, 3.0
+_THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+def _measure_boxes(articles, k: int):
+    regs = sorted((g for a in articles for g in a if g.label in ("article", "cartoon_or_advertisement")),
+                  key=lambda g: -(g.bbox.x1 - g.bbox.x0) * (g.bbox.y1 - g.bbox.y0))[:k]
+    return [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for g in regs]
+
+
+def _median_height(found):
+    import statistics
+    hs = [d.y1 - d.y0 for d in found if len(d.text) >= 3]
+    return float(statistics.median(hs)) if hs else None
+
+
 def measure_height(image, articles, words, k: int = 3):
     """A page's text height for ``scale="auto"``: the median height of the words of 3+ characters docTR finds in its
     *k* largest article and ad regions (a few hundred words: enough for a median, a fraction of the page's cost), or
     None when it finds none."""
-    import statistics
-    regs = sorted((g for a in articles for g in a if g.label in ("article", "cartoon_or_advertisement")),
-                  key=lambda g: -(g.bbox.x1 - g.bbox.x0) * (g.bbox.y1 - g.bbox.y0))[:k]
-    if not regs:
-        return None
-    found = words(image, regions=[(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for g in regs], outside=False)
-    hs = [d.y1 - d.y0 for d in found if len(d.text) >= 3]
-    return float(statistics.median(hs)) if hs else None
+    boxes = _measure_boxes(articles, k)
+    return _median_height(words(image, regions=boxes, outside=False)) if boxes else None
+
+
+def _limit_threads(n: int):
+    """Hold this process to *n* threads.  A spawned worker has imported numpy and torch (through newspaper_ocr)
+    before its initializer runs, so the environment variables alone come too late: the loaded pools are set
+    directly too."""
+    for v in _THREAD_VARS:
+        os.environ[v] = str(n)
+    try:
+        import torch
+        torch.set_num_threads(n)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import cv2
+        cv2.setNumThreads(n)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from threadpoolctl import threadpool_limits        # numpy's BLAS
+        threadpool_limits(n)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _init_layout():
+    """A layout worker: one thread for everything (several workers share the job's CPUs)."""
+    _limit_threads(1)
+
+
+def _new_measurer(profile: Profile):
+    from newspaper_ocr.word_geometry import DoctrWords
+    return DoctrWords(device="cpu", det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope="regions",
+                      gpu_prep=False, reco_amp=False)
+
+
+def _init_measure(profile: Profile, threads: int):
+    """A measurement worker: its thread count set before torch loads, and its docTR model loaded once."""
+    global _MEASURE
+    _limit_threads(threads)
+    _MEASURE = ((profile.det_arch, profile.reco_arch), _new_measurer(profile))
+
+
+def _measure_task(source, boxes, profile: Profile):
+    """A page's text height (NaN: measured, no words) in a measurement worker."""
+    words = _MEASURE[1] if isinstance(_MEASURE, tuple) else _MEASURE
+    h = _median_height(words(load_page(source, profile), regions=boxes, outside=False)) if boxes else None
+    return float("nan") if h is None else h
 
 
 @dataclass(frozen=True)
@@ -108,7 +168,31 @@ class Prepared:
     text_height: float | None = None  # median height of its words (3+ characters), measured at layout ("auto")
 
 
-def prepare(source, profile: Profile, detector=None, measurer=None) -> Prepared:
+def _measure_here(p, profile: Profile):
+    """Measure a page's text height in this process (``workers=0``), with a cached CPU docTR model (or one set
+    as ``runner._MEASURE``)."""
+    global _MEASURE
+    if p.error or profile.scale != "auto":
+        return p
+    key = (profile.det_arch, profile.reco_arch)
+    cached = _MEASURE                                      # read once: another call may replace it meanwhile
+    try:
+        if cached is not None and not isinstance(cached, tuple):
+            words = cached
+        elif cached is not None and cached[0] == key:
+            words = cached[1]
+        else:
+            words = _new_measurer(profile)
+            _MEASURE = (key, words)
+        boxes = _measure_boxes(p.articles, profile.measure_regions)
+        h = _median_height(words(load_page(p.source, profile), regions=boxes, outside=False)) if boxes else None
+        p.text_height = float("nan") if h is None else h
+    except Exception as e:  # noqa: BLE001
+        p.error = f"measure: {type(e).__name__}: {e}"
+    return p
+
+
+def prepare(source, profile: Profile, detector=None) -> Prepared:
     """Layout, articles and crops for one page (in a worker process: the detector is loaded once per process)."""
     global _DETECTOR
     from PIL import Image
@@ -127,31 +211,8 @@ def prepare(source, profile: Profile, detector=None, measurer=None) -> Prepared:
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
-        height = None
-        if profile.scale == "auto":                        # measured here, on the CPU: no pass on the GPU before reading
-            global _MEASURE
-            if measurer is None:
-                key = (profile.det_arch, profile.reco_arch)
-                cached = _MEASURE                          # read once: another call may replace it meanwhile
-                if cached is not None and not isinstance(cached, tuple):
-                    measurer = cached                      # one set directly (tests)
-                elif cached is not None and cached[0] == key:
-                    measurer = cached[1]
-                else:
-                    import multiprocessing
-                    import torch
-                    if multiprocessing.current_process().name != "MainProcess":
-                        torch.set_num_threads(1)           # one of several layout processes (not the caller's)
-                    from newspaper_ocr.word_geometry import DoctrWords
-                    measurer = DoctrWords(device="cpu", det_arch=profile.det_arch, reco_arch=profile.reco_arch,
-                                          scope="regions", gpu_prep=False, reco_amp=False)
-                    _MEASURE = (key, measurer)
-            height = measure_height(img, arts, measurer, profile.measure_regions)
-            height = float("nan") if height is None else height     # measured, nothing found: scale 1
-        for c in crops:
-            c.region = None
         src = source if isinstance(source, PageRef) else Path(source)
-        return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel, text_height=height)
+        return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
         src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
@@ -271,7 +332,7 @@ def _page_rel(source, input_root) -> str:
 
 def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None, workers: int = 4,
                 detector=None, on_page=None, max_error_share: float = 0.02, parquet=None,
-                crop_images: bool = True) -> Counter:
+                crop_images: bool = True, measure_workers: int = 2) -> Counter:
     """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
     ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
     ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
@@ -312,11 +373,15 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
     part = dest.with_name(dest.name + f".part{os.getpid()}")
     rows = []
     with pq.ParquetWriter(part, schema) as w:
-        for p in _layout_pages(sources, profile, workers, detector, threading.Event()):
+        for p in _layout_pages(sources, profile, workers, detector, threading.Event(),
+                               measure_workers=measure_workers):
+            try:
+                regions = json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
+                                      for a in p.articles])
+            except Exception as e:  # noqa: BLE001 - a malformed page is an error row, not the shard's end
+                regions, p.error, p.crops = "[]", p.error or f"regions: {type(e).__name__}: {e}", []
             rows.append(dict(source=str(p.source), rel=_page_rel(p.source, input_root), width=p.size[0],
-                             height=p.size[1], layout_s=p.seconds, error=p.error,
-                             regions=json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
-                                                 for a in p.articles]),
+                             height=p.size[1], layout_s=p.seconds, error=p.error, regions=regions,
                              crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops]
                              if crop_images else [],
                              # a page held in memory travels with its crops: the GPU side has no file to open
@@ -395,50 +460,93 @@ def _rel_stem(rel: str, outdir) -> str:
     return str(stem)
 
 
-def _layout_pages(sources, profile, workers, detector, stop, fn=None):
+def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_workers: int = 2):
     """Prepared pages in order: in this process (``workers=0``) or in spawned processes, a bounded window ahead.
-    *fn* (default :func:`prepare`) is what is done to each item."""
+    *fn* (default :func:`prepare`) is what is done to each item.  With ``scale="auto"`` (and *fn* left out) each
+    page's text height is then measured: in this process, or in *measure_workers* processes of their own, so the
+    CPU docTR model's memory (~3 GB) doesn't scale with *workers*."""
+    measuring = fn is None and profile.scale == "auto"
     if workers == 0:
         for s in sources:
-            yield fn(s, profile) if fn is not None else prepare(s, profile, detector)
+            p = fn(s, profile) if fn is not None else prepare(s, profile, detector)
+            yield _measure_here(p, profile) if measuring else p
         return
     import multiprocessing
     from collections import deque
     from concurrent.futures import TimeoutError as Waiting
     window = max(2 * workers, 8)
     # spawned, not forked: the parent may have CUDA and threads by now
-    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
-    futs, finished = deque(), False
+    spawn = multiprocessing.get_context("spawn")
+    pool = ProcessPoolExecutor(workers, mp_context=spawn, initializer=_init_layout)
+    mpool = (ProcessPoolExecutor(max(1, measure_workers), mp_context=spawn, initializer=_init_measure,
+                                 initargs=(profile, 2)) if measuring else None)
+    lay, mea, finished = deque(), deque(), False          # pages in layout; pages being measured (in order)
 
-    def next_done():                                       # the next page in order, unless the run stopped
+    def wait(fut):                                         # its result, unless the run stopped first
         while True:
             try:
-                p = futs[0].result(timeout=0.5)
+                return True, fut.result(timeout=0.5)
             except Waiting:
-                if futs[0].done():                         # done meanwhile, or the page's own TimeoutError
-                    p = futs[0].result()
-                elif stop.is_set():
-                    return None
+                if fut.done():                             # done meanwhile, or the page's own TimeoutError
+                    return True, fut.result()
+                if stop.is_set():
+                    return False, None
+
+    def to_measure():                                      # the oldest laid-out page on to its measurement
+        ok, p = wait(lay[0])
+        if not ok:
+            return False
+        lay.popleft()
+        fut = None
+        if measuring and not p.error:
+            try:
+                boxes = _measure_boxes(p.articles, profile.measure_regions)
+                if boxes:
+                    fut = mpool.submit(_measure_task, p.source, boxes, profile)
                 else:
-                    continue
-            futs.popleft()
-            return p
+                    p.text_height = float("nan")
+            except Exception as e:  # noqa: BLE001 - one bad page (or a broken pool) must not end the run here
+                p.error = f"measure: {type(e).__name__}: {e}"
+        mea.append((p, fut))
+        return True
+
+    def done(item):
+        p, f = item
+        if f is not None:
+            try:
+                ok, h = wait(f)
+                if not ok:
+                    return None
+                p.text_height = h
+            except Exception as e:  # noqa: BLE001 - one bad page must not end the run
+                p.error = f"measure: {type(e).__name__}: {e}"
+        return p
+
     try:
         for s in sources:
-            futs.append(pool.submit(fn or prepare, s, profile))
-            if len(futs) >= window:
-                p = next_done()
+            lay.append(pool.submit(fn or prepare, s, profile))
+            while len(lay) >= window:
+                if not to_measure():
+                    return
+            while mea and (len(mea) >= window or mea[0][1] is None or mea[0][1].done()):
+                p = done(mea.popleft())
                 if p is None:
                     return
                 yield p
-        while futs:
-            p = next_done()
+        while lay or mea:                                  # the tail, still within the windows
+            if lay and len(mea) < window:
+                if not to_measure():
+                    return
+                continue
+            p = done(mea.popleft())
             if p is None:
                 return
             yield p
         finished = True
     finally:                                               # stopped early: don't wait for the pages still in layout
         pool.shutdown(wait=finished, cancel_futures=True)
+        if mpool is not None:
+            mpool.shutdown(wait=finished, cancel_futures=True)
 
 
 def out_stem(source, outdir: Path, input_root: Path | None) -> str:
@@ -512,7 +620,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         gpu_threads: int = 2, pages_per_batch: int | None = None, finish_workers: int = 0,
         doctr_workers: int = 0, detect_workers: int = 1, finish_queue: int = 128,
         doctr_gpu_fraction: float | None = None, crops=None, parquet=None,
-        alto_suffix: str = ".alto.xml") -> Summary:
+        alto_suffix: str = ".alto.xml", measure_workers: int = 2) -> Summary:
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
@@ -626,7 +734,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     def prepared_pages():
         if parquet is not None:
             if todo:
-                yield from _layout_pages(parquet_pages(parquet, todo), profile, workers, detector, stop)
+                yield from _layout_pages(parquet_pages(parquet, todo), profile, workers, detector, stop,
+                                         measure_workers=measure_workers)
             return
         if crops is not None:                              # skip_existing applies to shard pages too
             if not todo:
@@ -637,7 +746,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
             else:
                 yield from pending
             return
-        yield from _layout_pages(sources, profile, workers, detector, stop)
+        yield from _layout_pages(sources, profile, workers, detector, stop, measure_workers=measure_workers)
 
     slots = threading.Semaphore(pages_in_flight)           # pages being read (or waiting to be)
     finishing = threading.Semaphore(finish_queue)          # pages read, waiting for or in finishing
