@@ -115,8 +115,9 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                 src[w.source] += 1
                 n += 1
                 anchored += w.source == "anchor"
-                x = [round(w.bbox.x0), round(w.bbox.y0), round(w.bbox.x1), round(w.bbox.y1), w.text,
-                     WC.get(w.source, 20)]
+                x0, y0 = min(W - 1, max(0, round(w.bbox.x0))), min(H - 1, max(0, round(w.bbox.y0)))
+                x = [x0, y0, max(x0 + 1, min(W, round(w.bbox.x1))), max(y0 + 1, min(H, round(w.bbox.y1))), w.text,
+                     WC.get(w.source, 20)]                     # inside the page
                 if w.hyphen in (1, 2) and w.full:
                     x.append(w.full)
                 ws.append(x)

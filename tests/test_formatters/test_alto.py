@@ -244,3 +244,20 @@ def test_no_pair_from_a_part_without_letters():
 
 def test_pair_leaves_a_second_line_apostrophe_on_the_second_line():
     assert [t for t, _, _ in _pair_region("O’Connor", "O-", "’Connor")][:2] == ["O", "’Connor"]
+
+
+def test_boxes_stay_inside_the_page():
+    edge = Word(BBox(598, 10, 600.4, 30), "x", 0.5, "interp")              # placed at the right edge
+    over = Word(BBox(590, 790, 620, 830), "y", 0.5, "interp")               # past the corner
+    line = Line(BBox(0, 10, 620, 830), None, "", words=[edge, over])
+    r = Region(bbox=BBox(0, 0, 620, 830), image=None, label="plain_text", text="x y", lines=[line])
+    xml = AltoFormatter(units="pixel").format(PageLayout(image=Image.new("RGB", (600, 800)), regions=[r], width=600,
+                                                         height=800))
+    _valid(xml)
+    for m in re.finditer(r'<(?:String|TextLine|TextBlock|SP)\b[^>]*', xml):
+        a = dict(re.findall(r'(\w+)="([^"]*)"', m.group(0)))
+        if "HPOS" in a and "WIDTH" in a:
+            assert 0 <= int(a["HPOS"]) <= 599 and int(a["HPOS"]) + int(a["WIDTH"]) <= 600, m.group(0)
+        if "VPOS" in a and "HEIGHT" in a:
+            assert 0 <= int(a["VPOS"]) <= 799 and int(a["VPOS"]) + int(a["HEIGHT"]) <= 800, m.group(0)
+    assert 'HEIGHT="800" WIDTH="600"' in xml                              # the page itself as before
