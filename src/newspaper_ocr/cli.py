@@ -379,7 +379,8 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 
 @click.command(name="scheme")
 @click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
-@click.option("--outdir", required=True, type=click.Path(file_okay=False), help="Where the page files go")
+@click.option("--outdir", default=None, type=click.Path(file_okay=False),
+              help="Where the page files go (not needed with --layout-only)")
 @click.option("--profile", "profile_name", default="newsprint-2026", help="Named settings (newsprint-2026)")
 @click.option("--server", default="http://localhost:8000/v1", help="The OCR server's OpenAI-compatible base URL")
 @click.option("--scale", default=None,
@@ -415,11 +416,17 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="With --print-vllm-command: the server's GPU memory share (0.7 beside docTR)")
 @click.option("--no-words", is_flag=True, help="No docTR word positions (no GPU needed besides the server)")
 @click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
+@click.option("--layout-only", is_flag=True,
+              help="CPU half only: layout and crops of the pages into --crops-out (no server, no GPU)")
+@click.option("--crops-out", type=click.Path(dir_okay=False), default=None,
+              help="With --layout-only: the crop shard to write (parquet; left alone if it exists)")
+@click.option("--from-crops", "from_crops", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="GPU half: read and finish the pages of these crop shards (repeat; --shard picks among them)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
            skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
-           image_source, print_vllm_command):
+           image_source, layout_only, crops_out, from_crops, print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
       vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
@@ -444,10 +451,25 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         import torch
         if torch.cuda.is_available():
             torch.cuda.set_per_process_memory_fraction(doctr_gpu_fraction)
-    from newspaper_ocr.scheme.runner import run
+    from newspaper_ocr.scheme.runner import run, write_crops
     pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
-    if not pages:
-        raise click.UsageError("Give page images or --files-from.")
+    if layout_only:
+        if not crops_out or not pages:
+            raise click.UsageError("--layout-only needs page images and --crops-out.")
+        try:
+            counts = write_crops(pages, crops_out, prof, input_root=input_root,
+                                 shard=_parse_shard(shard) if shard else None, workers=workers)
+        except RuntimeError as e:
+            click.echo(f"Layout failed: {e}", err=True)
+            sys.exit(1)
+        click.echo(f"Layout done: " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())), err=True)
+        return
+    if not outdir:
+        raise click.UsageError("--outdir is needed (except with --layout-only).")
+    if not pages and not from_crops:
+        raise click.UsageError("Give page images, --files-from or --from-crops.")
+    if pages and from_crops:
+        raise click.UsageError("Give page images or --from-crops, not both.")
 
     def progress(rec):
         line = f"{rec['status']:6} {rec.get('seconds', 0):6.1f}s {rec['source']}"
@@ -459,6 +481,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                   shard=_parse_shard(shard) if shard else None, pages_in_flight=pages_in_flight, workers=workers,
                   gpu_threads=gpu_threads, finish_workers=finish_workers, doctr_workers=doctr_workers,
                   detect_workers=detect_workers, finish_queue=finish_queue, doctr_gpu_fraction=doctr_gpu_fraction,
+                  crops=list(from_crops) or None,
                   words=None if no_words else "auto", on_page=progress, image_source=image_source)
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "

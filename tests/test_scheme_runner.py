@@ -434,3 +434,81 @@ def test_finishing_backlog_does_not_block_reading(tmp_path):
     s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
                    reader=Counting(concurrency=4), words=SlowWords(), pages_in_flight=2, gpu_threads=1)
     assert s.counts == {"ok": 6} and gate.is_set()                    # reading went on past 2 pages in flight
+
+
+def test_split_layout_then_gpu(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    pages = _pages(tmp_path, 5)
+    root = tmp_path / "pages"
+    shard = tmp_path / "crops" / "shard_0000.parquet"
+    counts = runner.write_crops(pages, shard, P.get("newsprint-2026"), input_root=root, workers=0, detector=Det())
+    assert counts == {"ok": 5} and shard.exists()
+    assert runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det()) == {"skipped": 1}
+    # the GPU half from the shard: the same files as all in one
+    s = runner.run([], tmp_path / "split", P.get("newsprint-2026"), crops=[shard], input_root=root,
+                   reader=Server(concurrency=2), words=Words())
+    runner.run(pages, tmp_path / "one", P.get("newsprint-2026"), input_root=root, workers=0, detector=Det(),
+               reader=Server(concurrency=2), words=Words())
+    assert s.counts == {"ok": 5}
+    for name in ("0000.json", "0003.words.json", "0004.alto.xml"):
+        a, b = (tmp_path / "split" / "sn1" / "1870" / name), (tmp_path / "one" / "sn1" / "1870" / name)
+        if name.endswith(".json") and not name.endswith("words.json"):
+            da, db = json.loads(a.read_text()), json.loads(b.read_text())
+            da.pop("processed_at"), db.pop("processed_at")
+            assert da == db
+        else:
+            assert a.read_text() == b.read_text()
+    # skip-existing over shard pages; images rebased on another root
+    moved = tmp_path / "elsewhere"
+    import shutil
+    shutil.copytree(root, moved)
+    shutil.rmtree(root)
+    s = runner.run([], tmp_path / "split", P.get("newsprint-2026"), crops=[shard], input_root=moved,
+                   reader=Server(concurrency=2), words=Words(), skip_existing=True)
+    assert s.counts == {"skipped": 5}
+    s = runner.run([], tmp_path / "split2", P.get("newsprint-2026"), crops=[shard], input_root=moved,
+                   reader=Server(concurrency=2), words=Words())
+    assert s.counts == {"ok": 5}
+    # a shard laid out with other settings is refused
+    with pytest.raises(ValueError):
+        runner.run([], tmp_path / "x", P.get("newsprint-2026", mask=False), crops=[shard], input_root=moved,
+                   reader=Server(concurrency=2), words=None)
+
+
+def test_cli_split(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
+    pages = _pages(tmp_path, 2)
+    seen = {}
+    monkeypatch.setattr(runner, "write_crops", lambda pages, dest, prof, **kw: seen.update(dest=dest, **kw) or {"ok": 2})
+    res = CliRunner().invoke(cli.scheme, [str(pages[0]), str(pages[1]), "--layout-only", "--crops-out",
+                                          str(tmp_path / "c.parquet"), "--workers", "3"])
+    assert res.exit_code == 0, res.output
+    assert seen["workers"] == 3
+    assert CliRunner().invoke(cli.scheme, [str(pages[0]), "--layout-only"]).exit_code != 0       # no --crops-out
+    assert CliRunner().invoke(cli.scheme, [str(pages[0])]).exit_code != 0                         # no --outdir
+
+
+def test_split_keeps_rel_paths_and_checks(tmp_path):
+    pytest.importorskip("pyarrow")
+    pages = _pages(tmp_path, 2)
+    root = tmp_path / "pages"
+    shard = tmp_path / "c.parquet"
+    runner.write_crops(pages, shard, P.get("newsprint-2026"), input_root=root, workers=0, detector=Det())
+    # no --input-root on the GPU side: the stored path below the layout's root names the files
+    s = runner.run([], tmp_path / "o", P.get("newsprint-2026"), crops=[shard], reader=Server(concurrency=2), words=None)
+    assert s.counts == {"ok": 2} and (tmp_path / "o" / "sn1" / "1870" / "0001.json").exists()
+    assert json.loads((tmp_path / "o" / "sn1" / "1870" / "0001.json").read_text())["page_path"] == "sn1/1870/0001.png"
+    # two shards naming the same page: refused even when this job takes only one of them
+    shard2 = tmp_path / "c2.parquet"
+    runner.write_crops(pages[:1], shard2, P.get("newsprint-2026"), input_root=root, workers=0, detector=Det())
+    with pytest.raises(ValueError):
+        runner.run([], tmp_path / "o2", P.get("newsprint-2026"), crops=[shard, shard2], shard=(0, 2),
+                   reader=Server(concurrency=2), words=None)
+    # a layout job where pages fail writes no shard
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"not an image")
+    with pytest.raises(RuntimeError):
+        runner.write_crops([bad], tmp_path / "b.parquet", P.get("newsprint-2026"), workers=0, detector=Det())
+    assert not (tmp_path / "b.parquet").exists()

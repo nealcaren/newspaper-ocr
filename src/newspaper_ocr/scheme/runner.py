@@ -14,6 +14,12 @@ few hundred requests in flight across many pages so the GPU never waits on one p
    ``<stem>.words.json`` (viewer word boxes) and ``<stem>.alto.xml`` (pixel ALTO), at the image's path below
    *input_root* under *outdir*; docTR word positions on the GPU.
 
+**Placements.**  All in one job (as above, for small runs and tests), or split as production ran it: layout on CPU
+jobs writing crop shards (:func:`write_crops`, ``newspaper-ocr scheme --layout-only --crops-out SHARD.parquet``),
+and GPU jobs reading and finishing from them (``run(crops=[...])``, ``--from-crops SHARD.parquet ...``), so a GPU
+job needs only a few CPUs.  The GPU side still opens each page image (for docTR and the page size): the shard keeps
+its path, and its path below the layout's *input_root*, which ``--input-root`` on the GPU side rebases.
+
 ``skip_existing`` leaves pages whose ``.json`` exists; ``shard=(i, n)`` takes every n-th page; *log_path* gets one
 JSON line per page.  If the server fails (over 5% of a batch's requests), the run stops without writing that batch.
 """
@@ -48,6 +54,7 @@ class Prepared:
     scale: int | None = None          # the page's crop enlargement
     words: list | None = None         # its detected words, when they were needed before reading (scale "auto")
     times: dict = field(default_factory=dict)   # stage timings for the log (monotonic marks, then seconds)
+    rel: str | None = None            # its path below the layout's input root (pages from crop shards)
 
 
 def prepare(source, profile: Profile, detector=None) -> Prepared:
@@ -83,6 +90,149 @@ def load_page(source, profile: Profile):
         if im.format == "JPEG2000" and profile.jp2_reduce:
             im.reduce = profile.jp2_reduce
         return im.convert("RGB")
+
+
+#: Profile settings that shape the crops: a shard is read only with the same values.
+LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad")
+
+
+def _page_rel(source, input_root) -> str:
+    return (Path(source).resolve().relative_to(Path(input_root).resolve()).as_posix() if input_root is not None
+            else Path(source).name)
+
+
+def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None, workers: int = 4,
+                detector=None, on_page=None, max_error_share: float = 0.02) -> Counter:
+    """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
+    ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
+    ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
+    Written to a temporary file and renamed when complete; an existing *dest* is left alone; with more than
+    *max_error_share* of its pages failed it isn't written (RuntimeError), so a rerun tries again.  Output names are
+    checked over all of *sources* before sharding.  Returns page counts."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from newspaper_ocr.batch import shard_inputs
+    dest = Path(dest)
+    counts = Counter()
+    if dest.exists():
+        counts["skipped"] += 1
+        return counts
+    sources = list(sources)
+    _check_names(sources, Path("."), input_root)          # over every page: the GPU side names files by these
+    sources = [Path(s) for s in shard_inputs(sources, shard)]
+    crop_t = pa.struct([("article", pa.int32()), ("box", pa.int32()), ("kind", pa.string()), ("jpeg", pa.binary())])
+    schema = pa.schema([("source", pa.string()), ("rel", pa.string()), ("width", pa.int32()), ("height", pa.int32()),
+                        ("layout_s", pa.float32()), ("error", pa.string()), ("regions", pa.string()),
+                        ("crops", pa.list_(crop_t))],
+                       metadata={"profile": json.dumps({"name": profile.name, "version": profile.version,
+                                                        **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}})})
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + f".part{os.getpid()}")
+    rows = []
+    with pq.ParquetWriter(part, schema) as w:
+        for p in _layout_pages(sources, profile, workers, detector, threading.Event()):
+            rows.append(dict(source=str(p.source), rel=_page_rel(p.source, input_root), width=p.size[0],
+                             height=p.size[1], layout_s=p.seconds, error=p.error,
+                             regions=json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
+                                                 for a in p.articles]),
+                             crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops]))
+            counts["error" if p.error else "ok"] += 1
+            if on_page:
+                on_page(dict(source=str(p.source), status="error" if p.error else "ok", seconds=round(p.seconds, 2),
+                             error=p.error))
+            if len(rows) >= 16:
+                w.write_table(pa.Table.from_pylist(rows, schema=schema))
+                rows = []
+        if rows:
+            w.write_table(pa.Table.from_pylist(rows, schema=schema))
+    if counts["error"] > max_error_share * max(1, sum(counts.values())):
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"{counts['error']} of {sum(counts.values())} pages failed layout "
+                           f"(> {max_error_share:.0%}); {dest} not written")
+    os.replace(part, dest)
+    return counts
+
+
+def _shard_pages(paths, profile: Profile, input_root=None):
+    """Prepared pages from crop shards (:func:`write_crops`), with their image paths rebased on *input_root* when
+    given.  Refuses a shard made with other layout settings."""
+    import pyarrow.parquet as pq
+    from newspaper_ocr.models import BBox, Region
+    from newspaper_ocr.scheme.articles import Crop
+    for path in paths:
+        pf = pq.ParquetFile(path)
+        meta = json.loads((pf.schema_arrow.metadata or {}).get(b"profile", b"{}"))
+        diff = {k: (meta.get(k), getattr(profile, k)) for k in LAYOUT_SETTINGS if meta.get(k) != getattr(profile, k)}
+        if diff:
+            raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
+        for batch in pf.iter_batches(batch_size=16):
+            for r in batch.to_pylist():
+                src = Path(input_root) / r["rel"] if input_root is not None else Path(r["source"])
+                arts = [[Region(bbox=BBox(*g[1:]), image=None, label=g[0]) for g in a] for a in json.loads(r["regions"])]
+                crops = [Crop(c["article"], c["box"], None, c["kind"], c["jpeg"]) for c in r["crops"] or []]
+                yield Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
+                               rel=r["rel"])
+
+
+def _shard_sources(paths, input_root=None) -> list:
+    """(image path, rel) of every page in the crop shards *paths* (only those two columns are read)."""
+    import pyarrow.parquet as pq
+    out = []
+    for path in paths:
+        t = pq.read_table(path, columns=["source", "rel"]).to_pylist()
+        out += [(Path(input_root) / r["rel"] if input_root is not None else Path(r["source"]), r["rel"]) for r in t]
+    return out
+
+
+def _rel_stem(rel: str, outdir) -> str:
+    """The output path of a page from a crop shard: its path below the layout's input root, without the extension."""
+    r = Path(rel)
+    return str(Path(outdir) / r.parent / r.name[: len(r.name) - len(r.suffix)])
+
+
+def _layout_pages(sources, profile, workers, detector, stop):
+    """Prepared pages in order: in this process (``workers=0``) or in spawned processes, a bounded window ahead."""
+    if workers == 0:
+        for s in sources:
+            yield prepare(s, profile, detector)
+        return
+    import multiprocessing
+    from collections import deque
+    from concurrent.futures import TimeoutError as Waiting
+    window = max(2 * workers, 8)
+    # spawned, not forked: the parent may have CUDA and threads by now
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+    futs, finished = deque(), False
+
+    def next_done():                                       # the next page in order, unless the run stopped
+        while True:
+            try:
+                p = futs[0].result(timeout=0.5)
+            except Waiting:
+                if futs[0].done():                         # done meanwhile, or the page's own TimeoutError
+                    p = futs[0].result()
+                elif stop.is_set():
+                    return None
+                else:
+                    continue
+            futs.popleft()
+            return p
+    try:
+        for s in sources:
+            futs.append(pool.submit(prepare, s, profile))
+            if len(futs) >= window:
+                p = next_done()
+                if p is None:
+                    return
+                yield p
+        while futs:
+            p = next_done()
+            if p is None:
+                return
+            yield p
+        finished = True
+    finally:                                               # stopped early: don't wait for the pages still in layout
+        pool.shutdown(wait=finished, cancel_futures=True)
 
 
 def out_stem(source: Path, outdir: Path, input_root: Path | None) -> str:
@@ -139,7 +289,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         workers: int = 4, words="auto", reader=None, detector=None, on_page=None, image_source: str = "",
         gpu_threads: int = 2, pages_per_batch: int | None = None, finish_workers: int = 0,
         doctr_workers: int = 0, detect_workers: int = 1, finish_queue: int = 256,
-        doctr_gpu_fraction: float | None = None) -> Summary:
+        doctr_gpu_fraction: float | None = None, crops=None) -> Summary:
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
@@ -173,16 +323,33 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     t_start = time.monotonic()
     outdir = Path(outdir)
     root = Path(input_root) if input_root is not None else None
-    sources = list(sources)
-    _check_names(sources, outdir, root)                    # over every page, not just this shard's
-    sources = [Path(s) for s in shard_inputs(sources, shard)]
+    mine = None                                            # crop-shard pages: [(image path, rel)]
+    if crops is not None:                                  # pages laid out already, in crop shards
+        crops = list(crops)
+        every = _shard_sources([Path(c) for c in crops], root)
+        stems = Counter(_rel_stem(rel, outdir) for _, rel in every)     # over every shard given, before sharding
+        clash = [st for st, n in stems.items() if n > 1] + [st for st in stems if st + ".words" in stems
+                                                            or st + ".alto" in stems]
+        if clash:
+            raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})")
+        crops = [Path(c) for c in shard_inputs([str(c) for c in crops], shard)]
+        mine = _shard_sources(crops, root)
+        sources = [src for src, _ in mine]
+    else:
+        sources = list(sources)
+        _check_names(sources, outdir, root)                # over every page, not just this shard's
+        sources = [Path(s) for s in shard_inputs(sources, shard)]
     if profile.duplicates == "detected" and words is None:
         raise ValueError('duplicates="detected" needs the word detector (not --no-words)')
     auto = profile.scale == "auto"
     if auto and words is None:
         raise ValueError('scale="auto" needs the word detector (not --no-words)')
     summary = Summary()
-    if skip_existing:
+    if skip_existing and mine is not None:                 # shard pages: by their rel (their output names)
+        left = [(src, rel) for src, rel in mine if not _out(_rel_stem(rel, outdir), ".json").exists()]
+        summary.counts["skipped"] += len(mine) - len(left)
+        mine, sources = left, [src for src, _ in left]
+    elif skip_existing:
         todo = [s for s in sources if not _out(out_stem(s, outdir, root), ".json").exists()]
         summary.counts["skipped"] += len(sources) - len(todo)
         sources = todo
@@ -215,48 +382,17 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         if on_page:
             on_page(rec)
 
-    def prepared_pages():
-        if workers == 0:
-            for s in sources:
-                yield prepare(s, profile, detector)
-            return
-        # a bounded window of pages in layout ahead of the pages in flight
-        import multiprocessing
-        from concurrent.futures import TimeoutError as Waiting
-        window = max(2 * workers, 8)
-        # spawned, not forked: this process has CUDA and threads by now
-        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
-        futs, finished = deque(), False
+    todo = {rel for _, rel in mine} if mine is not None else None
 
-        def next_done():                                   # the next page in order, unless the run stopped
-            while True:
-                try:
-                    p = futs[0].result(timeout=0.5)
-                except Waiting:
-                    if futs[0].done():                     # done meanwhile, or the page's own TimeoutError
-                        p = futs[0].result()
-                    elif stop.is_set():
-                        return None
-                    else:
-                        continue
-                futs.popleft()
-                return p
-        try:
-            for s in sources:
-                futs.append(pool.submit(prepare, s, profile))
-                if len(futs) >= window:
-                    p = next_done()
-                    if p is None:
-                        return
+    def prepared_pages():
+        if crops is not None:                              # skip_existing applies to shard pages too
+            if not todo:
+                return
+            for p in _shard_pages(crops, profile, root):
+                if p.rel in todo:
                     yield p
-            while futs:
-                p = next_done()
-                if p is None:
-                    return
-                yield p
-            finished = True
-        finally:                                           # stopped early: don't wait for the pages still in layout
-            pool.shutdown(wait=finished, cancel_futures=True)
+            return
+        yield from _layout_pages(sources, profile, workers, detector, stop)
 
     slots = threading.Semaphore(pages_in_flight)           # pages being read (or waiting to be)
     finishing = threading.Semaphore(finish_queue)          # pages read, waiting for or in finishing
@@ -542,7 +678,7 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source=""):
     from newspaper_ocr.scheme.outputs import page_outputs
     auto = profile.scale == "auto"
     t0 = time.monotonic()
-    stem = out_stem(p.source, outdir, root)
+    stem = _rel_stem(p.rel, outdir) if p.rel is not None else out_stem(p.source, outdir, root)
     p.times.setdefault("finish_start", t0)
     try:
         by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
@@ -567,7 +703,8 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source=""):
                 r.text = texts[kk]
             dup = sum(x["tokens"] for x in found["runs"])
         rel = Path(stem).relative_to(outdir).as_posix()
-        page_path = p.source.name if root is None else Path(p.source).resolve().relative_to(root.resolve()).as_posix()
+        page_path = (p.rel if p.rel is not None else p.source.name if root is None
+                     else Path(p.source).resolve().relative_to(root.resolve()).as_posix())
         out = page_outputs(img, p.articles, by_key, page_words,
                            article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
                            page_path=page_path, image_source=image_source + page_path if image_source else "",
