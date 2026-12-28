@@ -53,8 +53,12 @@ MEASURE_WINDOW = 1024
 
 
 def _measure_boxes(articles, k: int):
-    regs = sorted((g for a in articles for g in a if g.label in ("article", "cartoon_or_advertisement")),
-                  key=lambda g: -(g.bbox.x1 - g.bbox.x0) * (g.bbox.y1 - g.bbox.y0))[:k]
+    """The *k* largest article regions (body type; an ad or a display block reads larger type: on Dangerous Press
+    the largest region alone put a quarter of pages 15 px too high), or the largest ads when a page has no article."""
+    def largest(labels):
+        return sorted((g for a in articles for g in a if g.label in labels),
+                      key=lambda g: -(g.bbox.x1 - g.bbox.x0) * (g.bbox.y1 - g.bbox.y0))[:k]
+    regs = largest({"article"}) or largest({"cartoon_or_advertisement"})
     return [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for g in regs]
 
 
@@ -90,9 +94,9 @@ def _detected_sizes(detector, image, boxes, size: int = MEASURE_WINDOW):
     return out
 
 
-def measure_height(image, articles, measurer, k: int = 1):
+def measure_height(image, articles, measurer, k: int = 3):
     """A page's text height for ``scale="auto"``: the median height of the word boxes (1.5x as wide as tall)
-    docTR detection finds in a window of its *k* largest article and ad regions, or None when it finds none.
+    docTR detection finds in windows of its *k* largest article regions (pooled), or None when it finds none.
     *measurer* is a docTR detection predictor, or a word detector (``words(image, regions=...)``: its words of 3+
     characters)."""
     boxes = _measure_boxes(articles, k)
@@ -401,7 +405,7 @@ def _page_rel(source, input_root) -> str:
 
 def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None, workers: int = 4,
                 detector=None, on_page=None, max_error_share: float = 0.02, parquet=None,
-                crop_images: bool = True, measure_workers: int = 2) -> Counter:
+                crop_images: bool = True, measure_workers: int = 2, stats: dict | None = None) -> Counter:
     """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
     ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
     ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
@@ -443,7 +447,7 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
     rows = []
     with pq.ParquetWriter(part, schema) as w:
         for p in _layout_pages(sources, profile, workers, detector, threading.Event(),
-                               measure_workers=measure_workers):
+                               measure_workers=measure_workers, stats=stats):
             try:
                 regions = json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
                                       for a in p.articles])
@@ -529,11 +533,15 @@ def _rel_stem(rel: str, outdir) -> str:
     return str(stem)
 
 
-def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_workers: int = 2):
+def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_workers: int = 2, stats=None):
     """Prepared pages in order: in this process (``workers=0``) or in spawned processes, a bounded window ahead.
     *fn* (default :func:`prepare`) is what is done to each item.  With ``scale="auto"`` (and *fn* left out) each
     page's text height is then measured: in this process, or in *measure_workers* processes of their own, so the
-    CPU docTR model's memory (~3 GB) doesn't scale with *workers*."""
+    CPU docTR model's memory (~3 GB) doesn't scale with *workers*.  *stats* (a dict), when given, gets the seconds
+    spent waiting for layout and for measurements, and the number of measurements made."""
+    stats = stats if stats is not None else {}
+    for k in ("wait_layout_s", "wait_measure_s", "measurements"):
+        stats.setdefault(k, 0)
     measuring = fn is None and profile.scale == "auto"
     per_issue = {}                                         # issue folder -> its height (or its measurement)
     if workers == 0:
@@ -563,7 +571,9 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
                     return False, None
 
     def to_measure():                                      # the oldest laid-out page on to its measurement
+        t0 = time.monotonic()
         ok, p = wait(lay[0])
+        stats["wait_layout_s"] += time.monotonic() - t0
         if not ok:
             return False
         lay.popleft()
@@ -580,6 +590,7 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
                     fut = prior                            # measured (or being measured) on an earlier page
                 elif boxes:
                     fut = mpool.submit(_measure_task, p.source, boxes, profile)
+                    stats["measurements"] += 1
                     if issue is not None:
                         per_issue[issue] = fut
                         while len(per_issue) > 256:
@@ -594,6 +605,7 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
     def done(item):
         p, f = item
         if f is not None:
+            t0 = time.monotonic()
             try:
                 ok, h = wait(f)
                 if not ok:
@@ -604,6 +616,8 @@ def _layout_pages(sources, profile, workers, detector, stop, fn=None, measure_wo
                 for k, v in list(per_issue.items()):       # and the issue's next page measures afresh
                     if v is f:
                         del per_issue[k]
+            finally:
+                stats["wait_measure_s"] += time.monotonic() - t0
         return p
 
     try:

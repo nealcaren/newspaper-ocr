@@ -50,6 +50,10 @@ class Words:
         return out
 
 
+def _r(label, x0, y0, x1, y1):
+    return Region(bbox=BBox(x0, y0, x1, y1), image=None, label=label)
+
+
 def _pages(tmp_path, n=3):
     d = tmp_path / "pages" / "sn1" / "1870"
     d.mkdir(parents=True)
@@ -700,17 +704,17 @@ def test_out_of_memory_in_two_threads_at_once():
 
 
 def test_pad_frac_profile_and_cli(tmp_path):
-    p = P.get("newsprint-2026", pad_frac=None)
+    p = P.get("newsprint-2026", pad_frac=0.5)
     for bad in (-0.1, float("nan"), float("inf"), "half"):
         with pytest.raises(ValueError):
             P.get("newsprint-2026", pad_frac=bad)
-    assert P.get("newsprint-2026").pad_frac == 0.5 and p.settings()["changed"] == {"pad_frac": None}
+    assert P.get("newsprint-2026").pad_frac is None and p.settings()["changed"] == {"pad_frac": 0.5}
     pages = _pages(tmp_path, 1)
     server = Server(concurrency=2)
     runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
     assert (584, 64) in server.sizes                                  # 40 px tall: half is over 12, so 12 px stays
     doc = json.loads((tmp_path / "o" / "0000.json").read_text())
-    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": None}
+    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": 0.5}
     pytest.importorskip("pyarrow")
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
@@ -806,9 +810,11 @@ def test_measurement_in_its_own_pool(tmp_path, monkeypatch):
         def __call__(self, image, regions=None, outside=False):
             return [DetWord(30 + 45 * i, 100, 70 + 45 * i, 115, 0.9, t) for i, t in enumerate(BODY.split())]
     monkeypatch.setattr(runner, "_MEASURE", Small())
+    stats = {}
     got = list(runner._layout_pages(pages, P.get("newsprint-2026", scale="auto"), 3, None,
-                                    __import__("threading").Event(), measure_workers=2))
+                                    __import__("threading").Event(), measure_workers=2, stats=stats))
     assert [p.source for p in got] == pages and all(p.text_height == 15 for p in got)
+    assert stats["measurements"] == 1 and stats["wait_layout_s"] >= 0          # one issue folder: measured once
     assert (3, "_init_layout") in made and (2, "_init_measure") in made
     made.clear()
     list(runner._layout_pages(pages[:2], P.get("newsprint-2026"), 2, None, __import__("threading").Event()))
@@ -863,3 +869,10 @@ def test_measurement_uses_detection_only_and_failures_leave_height_unknown(tmp_p
                                     __import__("threading").Event()))
     assert all(p.error is None and p.text_height is None for p in got)            # not errors: unknown heights
     assert runner._issue_key(None, "page.jpg") is None and runner._issue_key(None, "a/b/p.jpg") == "a/b"
+
+
+def test_measure_boxes_prefer_articles():
+    big_ad = _r("cartoon_or_advertisement", 0, 0, 900, 900)
+    arts = [[_r("article", 0, 0, 100, 100)], [big_ad], [_r("article", 0, 0, 300, 300)], [_r("headline", 0, 0, 999, 50)]]
+    assert runner._measure_boxes(arts, 3) == [(0, 0, 300, 300), (0, 0, 100, 100)]     # the ad isn't used
+    assert runner._measure_boxes([[big_ad]], 3) == [(0, 0, 900, 900)]                 # unless there's no article
