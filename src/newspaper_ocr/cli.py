@@ -153,6 +153,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
       newspaper-ocr --files-from pdfs.txt --shard 3/50 --outdir out/ \\
           --skip-existing --log out/log-3.jsonl     # one task of a job array
       newspaper-ocr ndnp BATCH_DIR --outdir NEW/   # re-OCR an NDNP batch
+      newspaper-ocr scheme PAGES --outdir OUT/     # a named profile on a GPU server
                                                    # (newspaper-ocr ndnp --help)
 
     PDF inputs (needs newspaper-ocr[pdf]) are read page by page; with --outdir
@@ -374,11 +375,65 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
         sys.exit(1)
 
 
+@click.command(name="scheme")
+@click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
+@click.option("--outdir", required=True, type=click.Path(file_okay=False), help="Where the page files go")
+@click.option("--profile", "profile_name", default="newsprint-2026", help="Named settings (newsprint-2026)")
+@click.option("--server", default="http://localhost:8000/v1", help="The OCR server's OpenAI-compatible base URL")
+@click.option("--scale", type=int, default=None, help="Enlarge crops this many times (overrides the profile; DP: 2)")
+@click.option("--duplicates", type=click.Choice(["loc", "detected", "off"]), default=None,
+              help="Census for removing text read twice (overrides the profile)")
+@click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
+@click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
+              help="Mirror the pages' folders below this one under --outdir")
+@click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
+@click.option("--skip-existing", is_flag=True, help="Leave pages whose .json exists")
+@click.option("--log", "log_path", default=None, type=click.Path(), help="Append one JSON line per page")
+@click.option("--workers", type=int, default=4, help="Layout processes")
+@click.option("--pages-per-batch", type=int, default=32, help="Pages whose crops are read together")
+@click.option("--no-words", is_flag=True, help="No docTR word positions (no GPU needed besides the server)")
+@click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
+@click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
+def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
+           skip_existing, log_path, workers, pages_per_batch, no_words, image_source, print_vllm_command):
+    """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
+
+      vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
+      newspaper-ocr scheme pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
+    """
+    from newspaper_ocr.scheme import profile as P
+    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency).items() if v is not None}
+    prof = P.get(profile_name, **over)
+    if print_vllm_command:
+        click.echo(prof.vllm_command())
+        return
+    from newspaper_ocr.scheme.runner import run
+    pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
+    if not pages:
+        raise click.UsageError("Give page images or --files-from.")
+
+    def progress(rec):
+        line = f"{rec['status']:6} {rec.get('seconds', 0):6.1f}s {rec['source']}"
+        if rec.get("error"):
+            line += f"  {rec['error']}"
+        click.echo(line, err=True)
+
+    summary = run(pages, outdir, prof, server, input_root=input_root, skip_existing=skip_existing, log_path=log_path,
+                  shard=_parse_shard(shard) if shard else None, pages_per_batch=pages_per_batch, workers=workers,
+                  words=None if no_words else "auto", on_page=progress, image_source=image_source)
+    counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
+    click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "
+               f"{summary.dup_tokens} duplicate words removed", err=True)
+    if summary.errors:
+        sys.exit(1)
+
+
 def entry():
     """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files; anything
     else OCRs pages."""
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme}
     name = sys.argv[1] if len(sys.argv) > 1 else ""
     if name in sub and not Path(name).is_file():
         sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")

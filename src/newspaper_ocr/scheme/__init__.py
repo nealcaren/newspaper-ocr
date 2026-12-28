@@ -11,4 +11,6 @@ with the settings as-reocr measured:
   own headlines masked.
 - :mod:`.duplicates`: text read twice through overlapping boxes, found against a census of printed words and removed.
 - :mod:`.outputs`: a read page's site JSON, viewer word boxes and ALTO, with docTR word positions and quality flags.
+- :mod:`.profile`: named, versioned settings (``newsprint-2026``), recorded in every output.
+- :mod:`.runner`: the batch runner for a GPU server (``newspaper-ocr scheme``).
 """

@@ -55,7 +55,8 @@ class AltoFormatter(Formatter):
     """
 
     def __init__(self, units: str = "inch1200", dpi: float = 300, file_name: str = "",
-                 physical_img_nr: int | str = 1, language: str = "eng", software: str = "newspaper-ocr"):
+                 physical_img_nr: int | str = 1, language: str = "eng", software: str = "newspaper-ocr",
+                 settings: str = ""):
         if units not in ("inch1200", "pixel"):
             raise ValueError("units must be 'inch1200' or 'pixel'")
         try:
@@ -71,6 +72,7 @@ class AltoFormatter(Formatter):
             raise ValueError(f"language must be a language tag (xs:language), e.g. 'eng'; got {language!r}")
         self.units, self.dpi, self.file_name = units, dpi, file_name
         self.physical_img_nr, self.language, self.software = physical_img_nr, language, software
+        self.settings = settings
 
     def format(self, layout: PageLayout) -> str:
         from importlib.metadata import PackageNotFoundError, version
@@ -87,6 +89,8 @@ class AltoFormatter(Formatter):
         W, H = layout.width or layout.image.size[0], layout.height or layout.image.size[1]
         settings = ("Word positions: WC is how each word's box was found: 1.0 a detected word that reads the same, "
                     "0.8 aligned between those, 0.5 placed on its printed line, 0.2 laid out in its region.")
+        if self.settings:
+            settings = f"{self.settings}. {settings}"
         out = ['<?xml version="1.0" encoding="UTF-8"?>',
                f'<alto xmlns="{NS}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
                f'xsi:schemaLocation="{NS} http://www.loc.gov/standards/alto/alto-v2.0.xsd">',

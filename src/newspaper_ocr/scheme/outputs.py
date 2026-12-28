@@ -52,7 +52,7 @@ def _flags(read) -> list[str]:
 
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
-                 alto: bool = True) -> dict:
+                 alto: bool = True, alto_settings: str = "") -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), and ``sources`` (words by how their box
     was found).
 
@@ -122,5 +122,5 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     out = dict(json=doc, words=dict(width=W, height=H, regions=wregs), sources=src)
     if alto:
         name = file_name if file_name is not None else page_path.split("/")[-1]
-        out["alto"] = AltoFormatter(units="pixel", file_name=name).format(lay)
+        out["alto"] = AltoFormatter(units="pixel", file_name=name, settings=alto_settings).format(lay)
     return out
