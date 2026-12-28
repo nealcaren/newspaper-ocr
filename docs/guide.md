@@ -869,7 +869,7 @@ contend rather than scale. `--doctr-workers 4` runs docTR in four processes, eac
 word detection, placement and files. With `--scale auto`, `--detect-workers` more processes detect words before
 reading.
 
-A page waiting for docTR moves out of `--pages-in-flight` into `--finish-queue` (256), so reading keeps going while
+A page waiting for docTR moves out of `--pages-in-flight` into `--finish-queue` (128), so reading keeps going while
 docTR catches up.
 
 **CPU budget per GPU job.** At GLM's rate on an L40S (~1.7 pages/s on light Dangerous Press pages):
@@ -888,6 +888,16 @@ newspaper-ocr scheme --files-from pages.txt --input-root pages/ --shard 7/400 --
 newspaper-ocr scheme --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
     --doctr-workers 4 --doctr-gpu-fraction 0.05 --skip-existing --log out/log-7.jsonl
 ```
+
+Pages can also come from Hugging Face image shards (`--from-parquet SHARD.parquet`: an `image` column of bytes and
+path). The dataset path names the outputs, so Dangerous Press drops into its site layout:
+
+```bash
+newspaper-ocr scheme --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
+    --alto-suffix .xml --image-source hf://NealCaren/newspaper-pages/ --doctr-workers 4 --skip-existing
+```
+
+With `--layout-only`, a parquet page's image travels in the crop shard, so the GPU half needs no image files.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
 (`jp2_reduce`, `ads`, `mask`, `reach`, `pad`). With layout split out, a GPU job needs roughly one core per docTR process

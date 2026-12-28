@@ -408,8 +408,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "about 4 per L40S beside vLLM, each capped by --doctr-gpu-fraction")
 @click.option("--detect-workers", type=int, default=1,
               help="With --doctr-workers and --scale auto: docTR processes detecting words before reading")
-@click.option("--finish-queue", type=int, default=256,
-              help="Read pages waiting to be finished, at most (beyond --pages-in-flight being read)")
+@click.option("--finish-queue", type=int, default=128,
+              help="Read pages waiting to be finished, at most (beyond --pages-in-flight being read; each holds its "
+                   "page image and crops in memory)")
 @click.option("--doctr-gpu-fraction", type=float, default=None,
               help="Cap docTR's share of the GPU's memory (sharing it with vLLM: about 0.2, vLLM at 0.7)")
 @click.option("--vllm-memory", type=float, default=None,
@@ -422,11 +423,15 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="With --layout-only: the crop shard to write (parquet; left alone if it exists)")
 @click.option("--from-crops", "from_crops", multiple=True, type=click.Path(exists=True, dir_okay=False),
               help="GPU half: read and finish the pages of these crop shards (repeat; --shard picks among them)")
+@click.option("--from-parquet", "from_parquet", multiple=True, type=click.Path(exists=True, dir_okay=False),
+              help="Read pages from Hugging Face image shards (an 'image' column of bytes and path; repeat; --shard "
+                   "picks among them)")
+@click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
            skip_existing, log_path, workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
-           image_source, layout_only, crops_out, from_crops, print_vllm_command):
+           image_source, layout_only, crops_out, from_crops, from_parquet, alto_suffix, print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
       vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
@@ -454,11 +459,12 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
     from newspaper_ocr.scheme.runner import run, write_crops
     pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
     if layout_only:
-        if not crops_out or not pages:
-            raise click.UsageError("--layout-only needs page images and --crops-out.")
+        if not crops_out or bool(pages) == bool(from_parquet):
+            raise click.UsageError("--layout-only needs --crops-out and either page images or --from-parquet.")
         try:
             counts = write_crops(pages, crops_out, prof, input_root=input_root,
-                                 shard=_parse_shard(shard) if shard else None, workers=workers)
+                                 shard=_parse_shard(shard) if shard else None, workers=workers,
+                                 parquet=list(from_parquet) or None)
         except RuntimeError as e:
             click.echo(f"Layout failed: {e}", err=True)
             sys.exit(1)
@@ -466,10 +472,8 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         return
     if not outdir:
         raise click.UsageError("--outdir is needed (except with --layout-only).")
-    if not pages and not from_crops:
-        raise click.UsageError("Give page images, --files-from or --from-crops.")
-    if pages and from_crops:
-        raise click.UsageError("Give page images or --from-crops, not both.")
+    if sum(map(bool, (pages, from_crops, from_parquet))) != 1:
+        raise click.UsageError("Give one of: page images (or --files-from), --from-crops, --from-parquet.")
 
     def progress(rec):
         line = f"{rec['status']:6} {rec.get('seconds', 0):6.1f}s {rec['source']}"
@@ -481,7 +485,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                   shard=_parse_shard(shard) if shard else None, pages_in_flight=pages_in_flight, workers=workers,
                   gpu_threads=gpu_threads, finish_workers=finish_workers, doctr_workers=doctr_workers,
                   detect_workers=detect_workers, finish_queue=finish_queue, doctr_gpu_fraction=doctr_gpu_fraction,
-                  crops=list(from_crops) or None,
+                  crops=list(from_crops) or None, parquet=list(from_parquet) or None, alto_suffix=alto_suffix,
                   words=None if no_words else "auto", on_page=progress, image_source=image_source)
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "
