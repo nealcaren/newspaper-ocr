@@ -865,7 +865,7 @@ With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--prin
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
 contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
-`--doctr-gpu-fraction 0.05` of the GPU's memory or more, the way as-reocr ran it. Each process finishes pages whole:
+`--doctr-gpu-fraction 0.07` of the GPU's memory (0.05, about 2.2 GB on an L40S, is too little for a big page's batch), the way as-reocr ran it. Each process finishes pages whole:
 word detection, placement and files. With `--scale auto`, `--detect-workers` more processes detect words before
 reading.
 
@@ -886,7 +886,7 @@ newspaper-ocr scheme --files-from pages.txt --input-root pages/ --shard 7/400 --
     --layout-only --crops-out crops/shard_0007.parquet
 # GPU jobs: read and finish from the shards (the page images must be reachable: --input-root rebases them)
 newspaper-ocr scheme --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
-    --doctr-workers 4 --doctr-gpu-fraction 0.05 --skip-existing --log out/log-7.jsonl
+    --doctr-workers 4 --doctr-gpu-fraction 0.07 --skip-existing --log out/log-7.jsonl
 ```
 
 Pages can also come from Hugging Face image shards (`--from-parquet SHARD.parquet`: an `image` column of bytes and
@@ -898,6 +898,14 @@ newspaper-ocr scheme --from-parquet src/shard_0012.parquet --outdir OUT/site --s
 ```
 
 With `--layout-only`, a parquet page's image travels in the crop shard, so the GPU half needs no image files.
+
+A docTR call that runs out of GPU memory is retried with its batches halved, so a tight cap costs speed rather than
+pages.
+
+Crops are bigger than the page they come from: about 1.5 MB a page on Dangerous Press, against 1.1 MB for the
+page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxes cut twice. When the shards travel
+(layout on one cluster, GPUs on another), use `--layout-only --no-crop-images`: the shard keeps only the regions,
+under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
 (`jp2_reduce`, `ads`, `mask`, `reach`, `pad`). With layout split out, a GPU job needs roughly one core per docTR process

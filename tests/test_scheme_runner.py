@@ -307,7 +307,7 @@ def test_auto_scale_median_and_errors(tmp_path):
         def __call__(self, image, regions=None, outside=False):
             Flaky.n += 1
             if Flaky.n == 1:
-                raise RuntimeError("CUDA out of memory")
+                raise RuntimeError("detector failed")         # (out-of-memory errors are retried)
             return super().__call__(image, regions, outside)
     s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=Server(concurrency=2), words=Flaky())
     assert s.counts == {"error": 1, "ok": 1}                           # one page lost, the run goes on
@@ -590,3 +590,106 @@ def test_rel_stem_stays_inside(tmp_path):
         with pytest.raises(ValueError):
             runner._rel_stem(bad, tmp_path / "out")
     assert runner._rel_stem("a/b/page_01.jpg", tmp_path / "out") == str(tmp_path / "out" / "a" / "b" / "page_01")
+
+
+def test_out_of_memory_retries_at_half_batch():
+    from types import SimpleNamespace as NS
+    calls = []
+
+    class Tight:
+        def __init__(self):
+            self._model = NS(det_predictor=NS(pre_processor=NS(batch_size=16)),
+                             reco_predictor=NS(pre_processor=NS(batch_size=512)))
+
+        def __call__(self, image, regions=None, outside=False):
+            calls.append(self._model.det_predictor.pre_processor.batch_size)
+            if self._model.det_predictor.pre_processor.batch_size > 4:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 1.00 GiB")
+            return ["words"]
+    w = runner._OomRetry(Tight())
+    assert w(None, regions=[]) == ["words"] and calls == [16, 8, 4]
+    assert w._model.reco_predictor.pre_processor.batch_size == 128      # halved twice, kept for later pages
+
+    class Broken(Tight):
+        def __call__(self, image, regions=None, outside=False):
+            raise ValueError("not memory")
+    with pytest.raises(ValueError):
+        runner._OomRetry(Broken())(None)
+    import pickle
+    assert pickle.loads(pickle.dumps(runner._OomRetry(Words()))).words is not None
+
+
+def test_regions_only_shards(tmp_path):
+    pytest.importorskip("pyarrow")
+    pages = _pages(tmp_path, 3)
+    root = tmp_path / "pages"
+    full, slim = tmp_path / "full.parquet", tmp_path / "slim.parquet"
+    prof = P.get("newsprint-2026")
+    runner.write_crops(pages, full, prof, input_root=root, workers=0, detector=Det())
+    runner.write_crops(pages, slim, prof, input_root=root, workers=0, detector=Det(), crop_images=False)
+    assert slim.stat().st_size < full.stat().st_size
+    runner.run([], tmp_path / "a", prof, crops=[full], input_root=root, workers=0, reader=Server(concurrency=2),
+               words=Words())
+    s = runner.run([], tmp_path / "b", prof, crops=[slim], input_root=root, workers=0, reader=Server(concurrency=2),
+                   words=Words())
+    assert s.counts == {"ok": 3}
+    rel = Path("sn1/1870/0002.words.json")
+    assert (tmp_path / "a" / rel).read_text() == (tmp_path / "b" / rel).read_text()
+
+
+def test_out_of_memory_waits_for_other_callers():
+    import threading
+    from types import SimpleNamespace as NS
+    inside, release = threading.Event(), threading.Event()
+
+    class Shared:
+        def __init__(self):
+            self._model = NS(det_predictor=NS(pre_processor=NS(batch_size=16)),
+                             reco_predictor=NS(pre_processor=NS(batch_size=512)))
+            self.sizes = []
+
+        def __call__(self, image, regions=None, outside=False):
+            if image == "long":                                      # another page, still being read
+                inside.set()
+                release.wait(5)
+                self.sizes.append(self._model.reco_predictor.pre_processor.batch_size)
+                return ["long"]
+            if self._model.reco_predictor.pre_processor.batch_size > 256:
+                raise RuntimeError("CUDA out of memory")
+            return ["short"]
+    w = runner._OomRetry(Shared())
+    t = threading.Thread(target=lambda: w("long"))
+    t.start()
+    inside.wait(5)
+    threading.Timer(0.3, release.set).start()
+    assert w("short") == ["short"]                                    # halved only once the other call finished
+    t.join()
+    assert w.words.sizes == [512]                                     # the long page kept its size throughout
+
+
+def test_out_of_memory_in_two_threads_at_once():
+    import threading
+    import time as _t
+    from types import SimpleNamespace as NS
+    both = threading.Barrier(2)
+
+    class Shared:
+        def __init__(self):
+            self._model = NS(det_predictor=NS(pre_processor=NS(batch_size=16)),
+                             reco_predictor=NS(pre_processor=NS(batch_size=512)))
+
+        def __call__(self, image, regions=None, outside=False):
+            if self._model.reco_predictor.pre_processor.batch_size > 128:
+                try:
+                    both.wait(2)                                      # both fail together
+                except threading.BrokenBarrierError:
+                    pass
+                raise RuntimeError("CUDA out of memory")
+            return [image]
+    w = runner._OomRetry(Shared())
+    out = {}
+    t0 = _t.monotonic()
+    ts = [threading.Thread(target=lambda k=k: out.__setitem__(k, w(k))) for k in ("a", "b")]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert out == {"a": ["a"], "b": ["b"]} and _t.monotonic() - t0 < 10     # no 30-s standoff

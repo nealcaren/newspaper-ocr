@@ -132,6 +132,93 @@ def load_page(source, profile: Profile):
         return im.convert("RGB")
 
 
+class _OomRetry:
+    """A word detector that, when the GPU runs out of memory, frees its cache, halves docTR's batch sizes (detection
+    tiles and word crops; they stay halved in this process) and tries again, up to 3 times, instead of failing the
+    page.  A per-process memory cap that is tight for a big page's batch then costs speed, not pages.
+
+    The sizes are changed only while no other call is using the detector (docTR reads them batch by batch, so a
+    change under another thread's page could cut it short); a retry that can't get the detector to itself within
+    30 s goes ahead with the sizes as they are."""
+
+    def __init__(self, words):
+        self.words = words
+        self._setup()
+
+    def _setup(self):
+        import threading
+        self._cv = threading.Condition()
+        self._active = 0
+
+    def __getstate__(self):
+        return {"words": self.words}
+
+    def __setstate__(self, state):
+        self.words = state["words"]
+        self._setup()
+
+    def __getattr__(self, name):                           # _load, timings... from the detector
+        if name in ("words", "_cv", "_active"):
+            raise AttributeError(name)
+        return getattr(self.words, name)
+
+    def __call__(self, image, regions=None, outside=False):
+        for attempt in range(4):
+            with self._cv:                                 # counted only while inside the detector
+                self._active += 1
+            try:
+                return self.words(image, regions=regions, outside=outside)
+            except Exception as e:  # noqa: BLE001
+                if "out of memory" not in str(e).lower() or attempt == 3:
+                    raise
+            finally:
+                with self._cv:
+                    self._active -= 1
+                    self._cv.notify_all()
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:  # noqa: BLE001
+                pass
+            with self._cv:                                 # new calls wait while this holds the lock
+                if self._cv.wait_for(lambda: self._active == 0, timeout=30):
+                    self._halve()
+
+    def _halve(self):
+        if getattr(self.words, "batch_size", 1) > 1:              # tiles per detection run
+            self.words.batch_size = max(1, self.words.batch_size // 2)
+        model = getattr(self.words, "_model", None)
+        for pred in (getattr(model, "det_predictor", None), getattr(model, "reco_predictor", None)):
+            pre = getattr(pred, "pre_processor", None)
+            if pre is not None and getattr(pre, "batch_size", 1) > 1:
+                pre.batch_size = max(1, pre.batch_size // 2)
+
+
+def _shards_without_crops(paths) -> bool:
+    """Whether any of the crop shards stores only regions."""
+    import pyarrow.parquet as pq
+    return any((pq.ParquetFile(p).schema_arrow.metadata or {}).get(b"crops") == b"no" for p in paths)
+
+
+def _cut_if_needed(p, profile: Profile):
+    return _cut_crops(p, profile) if p.times.pop("_cut", False) else p
+
+
+def _cut_crops(p, profile: Profile):
+    """A page from a regions-only shard with its crops cut from its image (in a worker process)."""
+    from newspaper_ocr.scheme.articles import crops as cut
+    t0 = time.monotonic()
+    try:
+        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask)
+        for x in c:
+            x.region = None
+        p.crops = c
+    except Exception as e:  # noqa: BLE001
+        p.error = f"{type(e).__name__}: {e}"
+    p.seconds += time.monotonic() - t0
+    return p
+
+
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad")
 
@@ -144,13 +231,15 @@ def _page_rel(source, input_root) -> str:
 
 
 def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None, workers: int = 4,
-                detector=None, on_page=None, max_error_share: float = 0.02, parquet=None) -> Counter:
+                detector=None, on_page=None, max_error_share: float = 0.02, parquet=None,
+                crop_images: bool = True) -> Counter:
     """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
     ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
     ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
     Written to a temporary file and renamed when complete; an existing *dest* is left alone; with more than
     *max_error_share* of its pages failed it isn't written (RuntimeError), so a rerun tries again.  Output names are
-    checked over all of *sources* before sharding.  With *parquet* (image shards, see :func:`run`) the pages come from
+    checked over all of *sources* before sharding.  With ``crop_images=False`` only the regions are stored (under
+    1 KB a page against ~1.5 MB of crops) and the GPU side cuts the crops from the page image.  With *parquet* (image shards, see :func:`run`) the pages come from
     those files instead, streamed (*shard* picks among them), and each row carries its page image.  Returns page
     counts."""
     import pyarrow as pa
@@ -176,7 +265,8 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                         ("layout_s", pa.float32()), ("error", pa.string()), ("regions", pa.string()),
                         ("crops", pa.list_(crop_t)), ("image", pa.binary())],
                        metadata={"profile": json.dumps({"name": profile.name, "version": profile.version,
-                                                        **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}})})
+                                                        **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}}),
+                                 "crops": "yes" if crop_images else "no"})
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + f".part{os.getpid()}")
     rows = []
@@ -186,7 +276,8 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                              height=p.size[1], layout_s=p.seconds, error=p.error,
                              regions=json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
                                                  for a in p.articles]),
-                             crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops],
+                             crops=[dict(article=c.article, box=c.box, kind=c.kind, jpeg=c.jpeg) for c in p.crops]
+                             if crop_images else [],
                              # a page held in memory travels with its crops: the GPU side has no file to open
                              image=p.source.data if isinstance(p.source, PageRef) else None))
             counts["error" if p.error else "ok"] += 1
@@ -215,6 +306,7 @@ def _shard_pages(paths, profile: Profile, input_root=None):
     for path in paths:
         pf = pq.ParquetFile(path)
         meta = json.loads((pf.schema_arrow.metadata or {}).get(b"profile", b"{}"))
+        needs_cut = (pf.schema_arrow.metadata or {}).get(b"crops") == b"no"
         diff = {k: (meta.get(k), getattr(profile, k)) for k in LAYOUT_SETTINGS if meta.get(k) != getattr(profile, k)}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
@@ -226,8 +318,10 @@ def _shard_pages(paths, profile: Profile, input_root=None):
                     src = Path(input_root) / r["rel"] if input_root is not None else Path(r["source"])
                 arts = [[Region(bbox=BBox(*g[1:]), image=None, label=g[0]) for g in a] for a in json.loads(r["regions"])]
                 crops = [Crop(c["article"], c["box"], None, c["kind"], c["jpeg"]) for c in r["crops"] or []]
-                yield Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
-                               rel=r["rel"])
+                p = Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
+                             rel=r["rel"])
+                p.times["_cut"] = needs_cut and not r["error"]
+                yield p
 
 
 def _shard_sources(paths, input_root=None) -> list:
@@ -257,11 +351,12 @@ def _rel_stem(rel: str, outdir) -> str:
     return str(stem)
 
 
-def _layout_pages(sources, profile, workers, detector, stop):
-    """Prepared pages in order: in this process (``workers=0``) or in spawned processes, a bounded window ahead."""
+def _layout_pages(sources, profile, workers, detector, stop, fn=None):
+    """Prepared pages in order: in this process (``workers=0``) or in spawned processes, a bounded window ahead.
+    *fn* (default :func:`prepare`) is what is done to each item."""
     if workers == 0:
         for s in sources:
-            yield prepare(s, profile, detector)
+            yield fn(s, profile) if fn is not None else prepare(s, profile, detector)
         return
     import multiprocessing
     from collections import deque
@@ -286,7 +381,7 @@ def _layout_pages(sources, profile, workers, detector, stop):
             return p
     try:
         for s in sources:
-            futs.append(pool.submit(prepare, s, profile))
+            futs.append(pool.submit(fn or prepare, s, profile))
             if len(futs) >= window:
                 p = next_done()
                 if p is None:
@@ -461,6 +556,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)
     if finish_workers and doctr_workers:
         raise ValueError("finish_workers and doctr_workers are alternatives: give one")
+    if words is not None and not isinstance(words, _OomRetry):
+        words = _OomRetry(words)
     if sources and words is not None and hasattr(words, "_load") and not doctr_workers:
         words._load()                                      # loaded once, before several threads use it
     if log_path:
@@ -490,9 +587,11 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         if crops is not None:                              # skip_existing applies to shard pages too
             if not todo:
                 return
-            for p in _shard_pages(crops, profile, root):
-                if p.rel in todo:
-                    yield p
+            pending = (p for p in _shard_pages(crops, profile, root) if p.rel in todo)
+            if _shards_without_crops(crops):               # regions-only shards: crops cut in workers
+                yield from _layout_pages(pending, profile, workers, None, stop, fn=_cut_if_needed)
+            else:
+                yield from pending
             return
         yield from _layout_pages(sources, profile, workers, detector, stop)
 
@@ -751,7 +850,7 @@ def _init_words(words, profile: Profile, fraction):
     if words == "auto":
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)
-    _WORDS = words
+    _WORDS = words if words is None or isinstance(words, _OomRetry) else _OomRetry(words)
     if _WORDS is not None and hasattr(_WORDS, "_load"):
         _WORDS._load()
 

@@ -401,11 +401,11 @@ class DoctrWords:
                                                  float(w.confidence), w.value))
                             where.append(k)
 
-        batch = []
+        batch, bs = [], self.batch_size                # once: another thread may change it meanwhile
         for item in tiles:
             self.timings["tiles"] = self.timings.get("tiles", 0) + 1
             batch.append(item)
-            if len(batch) == self.batch_size:
+            if len(batch) >= bs:
                 run(batch)
                 batch = []
         if batch:
@@ -530,8 +530,9 @@ def _recognition_batches(pre, crops, device, exact: bool = True):
         return None
     H, W = pre.resize.size
     out = []
-    for k in range(0, len(crops), pre.batch_size):
-        chunk = crops[k:k + pre.batch_size]
+    bs = pre.batch_size                                # once: another thread may change it meanwhile
+    for k in range(0, len(crops), bs):
+        chunk = crops[k:k + bs]
         hs = np.array([c.shape[0] for c in chunk])
         ws = np.array([c.shape[1] for c in chunk])
         if (hs < 1).any() or (ws < 1).any():
