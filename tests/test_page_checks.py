@@ -1,0 +1,155 @@
+"""Checks on finished ALTO files (newspaper_ocr.page_checks)."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from newspaper_ocr.formatters.alto import AltoFormatter
+from newspaper_ocr.models import BBox, Line, PageLayout, Region, Word
+from newspaper_ocr.page_checks import check_files, remove_repeats, suspect_lines
+
+COLUMN = ["the council met on monday evening", "and heard reports from every ward",
+          "the mayor said that new lamps", "would be placed along main street",
+          "before the first snow of winter", "and that the cost was modest"]
+
+
+def _region(rows, x, y, width=300, wc=1.0, height=20):
+    """A region with one printed line per row, its words spread over *width*."""
+    lines = []
+    for k, row in enumerate(rows):
+        toks = row.split()
+        step = width / len(toks)
+        ws = [Word(BBox(int(x + i * step), y + k * 30, int(x + (i + 1) * step) - 4, y + k * 30 + height), t,
+                   wc if not callable(wc) else wc(k, i), "anchor") for i, t in enumerate(toks)]
+        lines.append(Line(bbox=BBox(x, y + k * 30, x + width, y + k * 30 + height), image=None, text=row, words=ws))
+    return Region(bbox=BBox(x, y, x + width, y + 30 * len(rows)), image=None, label="text", text="\n".join(rows),
+                  lines=lines)
+
+
+def _alto(*regions):
+    return AltoFormatter(units="pixel", file_name="page_01.jpg").format(
+        PageLayout(image=None, regions=list(regions), width=1200, height=1600))
+
+
+def _blocks(xml):
+    return {m[1]: " ".join(re.findall(r'CONTENT="([^"]*)"', re.sub(r"<HYP[^>]*>", "", m[2])))
+            for m in re.finditer(r'<TextBlock ID="([^"]*)"[^>]*>(.*?)</TextBlock>', xml, re.S)}
+
+
+def test_paragraph_box_inside_its_column_goes():
+    xml = _alto(_region(COLUMN, 100, 100), _region(COLUMN[2:4], 100, 160))
+    clean, log = remove_repeats(xml)
+    assert _blocks(clean) == {"TB.1": " ".join(COLUMN)}
+    assert [(r["block"], r["kept_in"], r["words"], r["whole"]) for r in log] == [("TB.2", "TB.1", 12, True)]
+    assert remove_repeats(clean) == (clean, [])
+
+
+def test_misread_repeat_goes_too():
+    xml = _alto(_region(COLUMN, 100, 100), _region(["the mayor sald that now lamps", COLUMN[3]], 100, 160))
+    assert list(_blocks(remove_repeats(xml)[0])) == ["TB.1"]
+
+
+def test_unique_lines_of_the_smaller_box_stay():
+    xml = _alto(_region(COLUMN, 100, 100), _region([COLUMN[-1], "tickets are for sale at the door"], 100, 250))
+    clean, _ = remove_repeats(xml)
+    assert _blocks(clean)["TB.2"] == "tickets are for sale at the door"
+    tag = re.search(r'<TextBlock ID="TB.2"[^>]*>', clean).group()
+    assert 'VPOS="280"' in tag and 'HEIGHT="20"' in tag         # the box is that of what is left
+
+
+def test_box_across_columns_gives_way_to_the_columns():
+    left = [f"left column row {w} goes here" for w in "one two three four five six".split()]
+    right = [f"right side entry {w} stands there" for w in "alpha beta gamma delta epsilon zeta".split()]
+    wide = _region([f"{a} {b}" for a, b in zip(left, right)], 100, 100, width=640)
+    clean, log = remove_repeats(_alto(wide, _region(left, 100, 100, width=316), _region(right, 420, 100, width=316)))
+    assert _blocks(clean) == {"TB.2": " ".join(left), "TB.3": " ".join(right)}
+    assert {r["block"] for r in log} == {"TB.1"}
+
+
+def test_same_words_printed_twice_stay():
+    # apart on the page, and a short phrase within overlapping boxes but at another place
+    xml = _alto(_region(COLUMN, 100, 100), _region(COLUMN, 600, 100))
+    assert remove_repeats(xml) == (xml, [])
+    xml = _alto(_region(COLUMN + ["see our new hats"], 100, 100),
+                _region(["see our new", "goods sold by the yard only"], 100, 325, height=8))
+    assert "see our new" in _blocks(remove_repeats(xml)[0])["TB.2"]
+
+
+def test_untouched_blocks_and_strings_are_written_as_they_were():
+    xml = _alto(_region(COLUMN, 100, 100), _region(COLUMN[1:3], 100, 130), _region(["R&D “quoted” words here"], 600, 100))
+    clean, _ = remove_repeats(xml)
+    a, b = xml.split("<TextBlock"), clean.split("<TextBlock")
+    assert (a[0], a[1], a[3]) == (b[0], b[1], b[2])
+
+
+def test_hyphenated_pair_goes_or_stays_whole():
+    def reg(x, y):
+        r = _region(["they gave an oppor", "tunity to us all"], x, y)
+        a, b = r.lines[0].words[-1], r.lines[1].words[0]
+        a.hyphen, b.hyphen, a.full, b.full = 1, 2, "opportunity", "opportunity"
+        r.text = "they gave an opportunity to us all"
+        return r
+    xml = _alto(_region(["they gave an opportunity", "to us all and then some more"], 100, 100), reg(100, 100))
+    assert xml.count("HypPart") == 2
+    clean, _ = remove_repeats(xml)
+    assert clean.count("HypPart1") == clean.count("HypPart2") == clean.count("<HYP")
+
+
+def test_runs_without_a_detector_match_are_flagged():
+    def wc(line, i):
+        return 0.8 if line >= 2 else 1.0
+    xml = _alto(_region(COLUMN[:4], 100, 100, wc=wc))
+    (rec,) = suspect_lines(xml)
+    assert rec["reason"] == "no_detector_match" and rec["words"] == 12
+    assert rec["lines"] == ["TB.1_2", "TB.1_3"] and rec["text"].startswith("the mayor said")
+    assert suspect_lines(xml, min_run=13) == []
+    assert suspect_lines(_alto(_region(["* * * * * * * * * * * * *"], 100, 100, wc=0.5))) == []
+
+
+@pytest.mark.parametrize("text, wc, flagged", [
+    ("was finally adjudicated on January 21, 2013.", 0.8, "January 21, 2013."),
+    ("on Sunday, Dec. 19th, 2014, Hours", 1.0, "Dec. 19th, 2014,"),
+    ("will open in June 1919", 1.0, None),               # next year, and the detector read it
+    ("will open in June 1919", 0.8, "June 1919"),
+    ("held on May 4, 1917, at noon", 0.8, None),
+    ("call at 2013 State street", 0.8, None),
+    ("you may pay $2000 down", 0.8, None),
+    ("they may 2013 times", 0.8, None),
+])
+def test_dates_later_than_the_issue(text, wc, flagged):
+    got = suspect_lines(_alto(_region([text], 100, 100, wc=wc)), "1918-06-22")
+    assert [r["text"] for r in got] == ([flagged] if flagged else [])
+    assert all(r["reason"] == "later_date" for r in got)
+
+
+def test_command_writes_clean_copies_and_a_log(tmp_path):
+    from newspaper_ocr.cli import check_alto
+    src, out, log = tmp_path / "site", tmp_path / "clean", tmp_path / "log.jsonl"
+    issue = src / "a-paper/1918/1918-06-22"
+    issue.mkdir(parents=True)
+    xml = _alto(_region(COLUMN, 100, 100), _region(COLUMN[2:4], 100, 160), _region(["Jan. 21, 2013"], 600, 100))
+    (issue / "page_01.xml").write_text(xml, encoding="utf-8")
+    (issue / "page_02.xml").write_text(xml[:400], encoding="utf-8")
+    (issue / "thumb.xml").write_text(xml, encoding="utf-8")
+    r = CliRunner().invoke(check_alto, [str(src), "--outdir", str(out), "--log", str(log)])
+    assert r.exit_code == 1 and "1 pages written, 0 skipped, 1 errors" in r.output
+    assert (issue / "page_01.xml").read_text(encoding="utf-8") == xml
+    assert [p.name for p in out.rglob("*") if p.is_file()] == ["page_01.xml"]
+    good, bad = map(json.loads, log.read_text().splitlines())
+    assert good["file"] == "a-paper/1918/1918-06-22/page_01.xml"
+    assert good["repeats"][0]["words"] == 12 and good["suspects"][0]["reason"] == "later_date"
+    assert "error" in bad
+    r = CliRunner().invoke(check_alto, [str(src), "--outdir", str(out), "--log", str(log), "--skip-existing"])
+    assert "0 pages written, 1 skipped" in r.output
+    with pytest.raises(ValueError):
+        check_files([], src, src / "clean")
+
+
+@pytest.mark.skipif(not (Path(__file__).parent / "fixtures/alto-v2.0.xsd").exists(), reason="no schema")
+def test_cleaned_file_is_valid_alto():
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures/alto-v2.0.xsd")))
+    clean, _ = remove_repeats(_alto(_region(COLUMN, 100, 100), _region(COLUMN[4:] + ["and more to come"], 100, 220)))
+    schema.assertValid(etree.fromstring(clean.encode()))

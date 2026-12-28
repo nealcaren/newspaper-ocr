@@ -339,10 +339,48 @@ def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_
         sys.exit(1)
 
 
+@click.command(name="check-alto")
+@click.argument("src", type=click.Path(exists=True, file_okay=False))
+@click.option("--outdir", required=True, type=click.Path(file_okay=False),
+              help="Where the cleaned files go (each at its old relative path)")
+@click.option("--log", "log_path", required=True, type=click.Path(dir_okay=False),
+              help="Append one JSON line per page: the repeats removed and the suspect passages")
+@click.option("--pattern", default="page_*.xml", show_default=True, help="Which files to check, by name")
+@click.option("--min-run", default=None, type=click.IntRange(min=1),
+              help="Flag this many words in a row with no detector match  [default: 12]")
+@click.option("--shard", default=None, help="Only shard I of N files, as I/N (0-based)")
+@click.option("--skip-existing", is_flag=True, help="Leave files already in the output folder")
+def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
+    """Clean finished ALTO files: drop text that overlapping blocks repeat, list suspect lines.
+
+    Works on files newspaper-ocr wrote, without the page images, a model or a
+    GPU. The files under SRC are not changed, and suspect lines stay in the
+    text: they are only listed in the log.
+
+      newspaper-ocr check-alto site/ --outdir site-clean/ --log checks.jsonl
+    """
+    from newspaper_ocr.batch import shard_inputs
+    from newspaper_ocr.page_checks import SUSPECT_RUN, check_files
+    files = shard_inputs(sorted(Path(src).rglob(pattern)), _parse_shard(shard) if shard else None)
+    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as log:
+        try:
+            t = check_files(files, src, outdir, min_run=min_run or SUSPECT_RUN, skip_existing=skip_existing, log=log)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--outdir")
+    click.echo(f"{t['pages']} pages written, {t['skipped']} skipped, {t['errors']} errors; {t['repeated']} repeated "
+               f"words removed, {t['words']} words kept, {t['suspects']} suspect passages", err=True)
+    if t["errors"]:
+        sys.exit(1)
+
+
 def entry():
-    """The ``newspaper-ocr`` command: ``newspaper-ocr ndnp ...`` re-OCRs a batch; anything else OCRs pages."""
-    # a page image literally named "ndnp" in the current folder is still a page
-    if len(sys.argv) > 1 and sys.argv[1] == "ndnp" and not Path("ndnp").is_file():
-        ndnp(args=sys.argv[2:], prog_name="newspaper-ocr ndnp")
+    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files; anything
+    else OCRs pages."""
+    # a page image literally named like a subcommand in the current folder is still a page
+    sub = {"ndnp": ndnp, "check-alto": check_alto}
+    name = sys.argv[1] if len(sys.argv) > 1 else ""
+    if name in sub and not Path(name).is_file():
+        sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")
     else:
         main()

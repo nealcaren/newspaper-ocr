@@ -1071,6 +1071,38 @@ To reload a batch Open ONI already has, run `purge_batch`, then `load_batch`. `-
 `--log` work as for page runs. Each log line has the page's status (`ok`, `no_alto`, `size_mismatch`, `bad_alto`,
 `unsupported_units`, `skipped` or `error`), words written, words merged from the old file, and the resolution used.
 
+### Check finished ALTO files
+
+`newspaper-ocr check-alto` cleans ALTO files newspaper-ocr already wrote. It needs only the files: no page images,
+model or GPU, and about 0.1 s a page.
+
+```bash
+newspaper-ocr check-alto site/ --outdir site-clean/ --log checks.jsonl      # --shard I/N, --skip-existing
+```
+
+It takes every `page_*.xml` under the folder (`--pattern` for other names), writes the cleaned file at the same place
+under `--outdir`, and adds a line per page to the log. The files it reads are never changed. In Python:
+`page_checks.remove_repeats(xml)` and `page_checks.suspect_lines(xml, issue_date)`.
+
+**Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
+Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more. The
+larger box keeps them, unless it is much wider than the other and the smaller one holds a full column's width of text:
+a box across columns is often read row by row, so there the column's copy is the better one. Words only one block has
+stay where they are. The format doesn't change: blocks that lost nothing are written byte for byte as they were, IDs
+are kept (so they can have gaps), and boxes shrink to the words left. On 279 Dangerous Press pages from 24 papers,
+four-word passages found in two overlapping blocks fell from 1.18% of words to 0.25%.
+
+**Suspect lines are listed, not changed.** They are in the log's `suspects`, with their `TextBlock` and `TextLine` IDs:
+- `no_detector_match`: 12 or more words in a row (`--min-run`) none of which the word detector read too (`WC` 1.00).
+- `later_date`: a date with a year two or more years after the issue's (from the `YYYY-MM-DD` in the path), or the
+  year after it when the detector didn't read that year. Bare years aren't used: most are street numbers, telephone
+  numbers and prices.
+
+A suspect is not a proven error. Compared by eye with the scans, 47 of 80 runs of 12 or more words had invented or
+repeated wording or wrong names and figures; the rest was small, blotted or decorative print read correctly, or nearly.
+Of 40 runs of 5 to 11 words only 7 did, which is why they aren't flagged, though it means short inventions are missed.
+Of the 35 dates flagged on those 279 pages, 30 were wrong.
+
 ### JSON schema
 
 The JSON formatter is the stable contract for downstream passes (review sites,
