@@ -82,11 +82,16 @@ class AltoFormatter(Formatter):
             ver = ""
         dx, dy = self.dpi if isinstance(self.dpi, (tuple, list)) else (self.dpi, self.dpi)
         kx, ky = (1200 / dx, 1200 / dy) if self.units == "inch1200" else (1.0, 1.0)
-        qx = lambda v: str(max(0, int(round(v * kx))))
-        qy = lambda v: str(max(0, int(round(v * ky))))
-        spanx = lambda a, b: str(max(1, int(round(b * kx)) - int(round(a * kx))))   # extent from rounded ends
-        spany = lambda a, b: str(max(1, int(round(b * ky)) - int(round(a * ky))))
         W, H = layout.width or layout.image.size[0], layout.height or layout.image.size[1]
+        Wq, Hq = max(1, int(round(W * kx))), max(1, int(round(H * ky)))     # the page, in the file's units
+        # every box inside the page: a start in [0, size - 1], an end at most the size (a word placed at the
+        # right edge would otherwise begin on it and end 1 unit past it)
+        hx = lambda v: min(Wq - 1, max(0, int(round(v * kx))))
+        hy = lambda v: min(Hq - 1, max(0, int(round(v * ky))))
+        qx = lambda v: str(hx(v))
+        qy = lambda v: str(hy(v))
+        spanx = lambda a, b: str(max(1, min(Wq, int(round(b * kx))) - hx(a)))   # extent from rounded ends
+        spany = lambda a, b: str(max(1, min(Hq, int(round(b * ky))) - hy(a)))
         settings = ("Word positions: WC is how each word's box was found: 1.0 a detected word that reads the same, "
                     "0.8 aligned between those, 0.5 placed on its printed line, 0.2 laid out in its region.")
         if self.settings:
@@ -102,9 +107,9 @@ class AltoFormatter(Formatter):
                f'<softwareName>newspaper-ocr</softwareName><softwareVersion>{escape(ver)}</softwareVersion>'
                '</processingSoftware></ocrProcessingStep></OCRProcessing></Description>',
                '<Styles><TextStyle ID="TS_10.0" FONTSIZE="10.0"/></Styles>',
-               f'<Layout><Page ID="PAGE.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
+               f'<Layout><Page ID="PAGE.0" HEIGHT="{Hq}" WIDTH="{Wq}" PHYSICAL_IMG_NR="{self.physical_img_nr}" '
                f'PROCESSING="OCR.0">',
-               f'<PrintSpace ID="PS.0" HEIGHT="{qy(H)}" WIDTH="{qx(W)}" HPOS="0" VPOS="0">']
+               f'<PrintSpace ID="PS.0" HEIGHT="{Hq}" WIDTH="{Wq}" HPOS="0" VPOS="0">']
         cw = max(4.0, W / 600)
         lang = quoteattr(self.language)
         for bi, region in enumerate(layout.regions, 1):
