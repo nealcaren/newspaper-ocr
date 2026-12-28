@@ -7,4 +7,6 @@ with the settings as-reocr measured:
 
 - :mod:`.reader`: reading crops on a server, with the reply capped by crop area, looping bands re-read in strips,
   optional crop enlargement, and the implausible-text test.
+- :mod:`.articles`: the layout (AS YOLO, boxes kept), American Stories article grouping, and crops with an article's
+  own headlines masked.
 """

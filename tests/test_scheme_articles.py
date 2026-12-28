@@ -1,0 +1,71 @@
+"""American Stories articles and their crops (newspaper_ocr.scheme.articles)."""
+import io
+
+from PIL import Image
+
+from newspaper_ocr.models import BBox, Region
+from newspaper_ocr.scheme import articles as A
+
+
+def _r(label, x0, y0, x1, y1):
+    return Region(bbox=BBox(x0, y0, x1, y1), image=None, label=label)
+
+
+def test_group_as():
+    deck1 = _r("headline", 10, 10, 300, 40)
+    deck2 = _r("headline", 10, 45, 300, 70)            # a stacked deck: joins what the lowest joins
+    by = _r("author", 10, 72, 300, 85)
+    body = _r("article", 10, 90, 300, 600)
+    nested = _r("headline", 320, 100, 600, 130)        # inside the top of its box
+    body2 = _r("article", 320, 95, 600, 700)
+    far = _r("headline", 620, 10, 900, 40)             # nothing below within reach: stands alone
+    body3 = _r("article", 620, 400, 900, 800)
+    ad = _r("cartoon_or_advertisement", 10, 700, 300, 900)
+    mast = _r("masthead", 0, 0, 900, 8)
+    table = _r("table", 320, 720, 600, 900)
+    regions = [mast, deck1, deck2, by, body, nested, body2, far, body3, ad, table]
+    arts = A.group_as(regions)
+    assert arts == [[deck1, deck2, by, body], [nested, body2], [far], [body3], [ad], [table]]
+    assert [len(a) for a in A.group_as(regions, ads=False)] == [4, 2, 1, 1, 1]   # no ad
+    assert [A.kind(g.label) for g in arts[0]] == ["headline", "headline", "article", "article"]
+
+
+def test_crops_mask_own_headlines_only():
+    page = Image.new("RGB", (700, 700), "black")
+    head = _r("headline", 100, 100, 400, 140)
+    body = _r("article", 100, 100, 400, 600)           # the headline lies in the top of its box
+    other = _r("headline", 300, 300, 500, 340)         # another article's headline overlapping: not masked
+    arts = [[head, body], [other]]
+    cs = A.crops(page, arts)
+    assert [(c.article, c.box, c.kind) for c in cs] == [(0, 0, "headline"), (0, 1, "article"), (1, 0, "headline")]
+    im = Image.open(io.BytesIO(cs[1].jpeg))
+    assert im.size == (324, 524)
+    assert im.getpixel((100, 30)) > 200                # its own headline whited out (12 px padding)
+    assert im.getpixel((250, 220)) < 50                # the other article's headline left as printed
+    assert Image.open(io.BytesIO(cs[0].jpeg)).getpixel((100, 20)) < 50     # the headline's own crop is unmasked
+    assert Image.open(io.BytesIO(A.crops(page, arts, mask=False)[1].jpeg)).getpixel((100, 30)) < 50
+
+
+def test_article_texts():
+    arts = [[_r("headline", 0, 0, 1, 1), _r("headline", 0, 0, 1, 1), _r("author", 0, 0, 1, 1), _r("article", 0, 0, 1, 1)]]
+    out = A.article_texts(arts, {(0, 0): "BIG NEWS", (0, 1): "Small deck", (0, 2): "By A. Writer", (0, 3): "Body."})
+    assert out == [dict(headline="BIG NEWS\nSmall deck", text="By A. Writer\n\nBody.")]
+
+
+def test_layout_uses_the_given_detector_and_keep():
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    from newspaper_ocr.models import PageLayout
+    page = PageLayout(image=None, regions=[_r("article", 10, 10, 200, 300)], width=400, height=400)
+
+    class Det:
+        def detect(self, image):
+            return page
+
+    class Proc:
+        def process(self, lay):
+            assert lay is page
+            return PageLayout(image=None, regions=lay.regions[::-1], width=400, height=400)
+    assert A.layout(None, Det(), Proc()) == page.regions
+    import inspect
+    assert 'overlaps="keep"' in inspect.getsource(A.layout)         # the default processor keeps the boxes
+    assert LayoutProcessor(overlaps="keep")

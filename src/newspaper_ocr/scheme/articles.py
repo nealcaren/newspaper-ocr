@@ -1,0 +1,114 @@
+"""American Stories articles: the scheme's layout units, and their crops (as-reocr's ``gated/hfpages.py``).
+
+The layout is AS YOLO with its boxes kept as detected (:class:`~newspaper_ocr.layout_processor.LayoutProcessor`
+``overlaps="keep"``, #83).  :func:`group_as` groups its regions into American Stories' units, and :func:`crops` cuts
+each region's crop, whiting out an article's own headlines inside its article box: they are read from their own
+crops, and on the keep-boxes pilot reading them twice put 3.0% of LoC's words in the text twice.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from newspaper_ocr.scheme.reader import PAD, crop_jpeg
+
+#: Labels that aren't read (as American Stories drops them); ads are read when asked for, one article each.
+SKIP = {"abandon", "figure", "masthead", "newspaper_header", "page_number", "photograph", "cartoon_or_advertisement"}
+AD = "cartoon_or_advertisement"
+#: Labels whose crops are headlines (the article's ``headline`` text).
+OPENS = {"title", "headline"}
+#: Labels that join the article box below them.
+HEADS = {"headline", "title", "author"}
+
+
+def group_as(regions: list, ads: bool = True, reach: float = 150) -> list[list]:
+    """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
+    joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
+    in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
+    deck with no box below stands together.  Tables, captions and (with *ads*) ads are articles of their own;
+    mastheads, page numbers and pictures aren't read.  Each article lists its headlines (top first, a byline after a
+    headline at the same height) and then its box.
+
+    On 1,200 pilot pages, against AS's own articles: 97% of same-article box pairs were one AS article and 93% of AS's
+    were one of these.
+    """
+    def xov(a, b):
+        w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
+        return w / max(1, min(a.bbox.x1 - a.bbox.x0, b.bbox.x1 - b.bbox.x0))
+
+    bodies = [g for g in regions if g.label == "article"]
+    heads = sorted((g for g in regions if g.label in HEADS), key=lambda g: -g.bbox.y1)   # bottom first
+    owner = {}                     # headline -> the article box it joins, or the lowest headline of a box-less stack
+    for h in heads:
+        best = None
+        for c in bodies + [x for x in heads if id(x) in owner]:          # article boxes, headlines already placed
+            if c is h or xov(h, c) < 0.5 or c.bbox.y1 <= h.bbox.y1 or c.bbox.y0 < h.bbox.y0 - 10:
+                continue
+            gap = max(0, c.bbox.y0 - h.bbox.y1)
+            if gap <= reach and (best is None or gap < best[0]):
+                best = (gap, c)
+        if best is None:
+            owner[id(h)] = None
+        elif best[1].label == "article":
+            owner[id(h)] = best[1]
+        else:                      # a headline below: join what it joins
+            owner[id(h)] = owner[id(best[1])] or best[1]
+    arts = []
+    for g in regions:                                   # reading order of the article boxes and loose items
+        if g.label in SKIP and not (ads and g.label == AD):
+            continue
+        if g.label in HEADS and owner.get(id(g)) is not None:
+            continue
+        mine = sorted((h for h in regions if owner.get(id(h)) is g), key=lambda h: (h.bbox.y0, h.label == "author"))
+        arts.append(mine + [g])
+    return arts
+
+
+def layout(image, detector=None, processor=None):
+    """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
+    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order)."""
+    if detector is None:
+        from newspaper_ocr.detectors.as_yolo import AsYoloDetector
+        detector = AsYoloDetector(skip_lines=True)
+    if processor is None:
+        from newspaper_ocr.layout_processor import LayoutProcessor
+        processor = LayoutProcessor(overlaps="keep")
+    return processor.process(detector.detect(image)).regions
+
+
+def kind(label: str) -> str:
+    """A region's part in its article: ``headline``, ``ad`` or ``article`` (body)."""
+    return "headline" if label in OPENS else "ad" if label == AD else "article"
+
+
+@dataclass
+class Crop:
+    """One region to read: its article (index on the page) and place in it, the region, and its JPEG crop."""
+    article: int
+    box: int
+    region: object
+    kind: str
+    jpeg: bytes
+
+
+def crops(page, articles: list[list], pad: int = PAD, mask: bool = True) -> list[Crop]:
+    """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
+    box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left)."""
+    out = []
+    for i, art in enumerate(articles):
+        for j, g in enumerate(art):
+            b = g.bbox
+            heads = ([(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in art if h is not g and h.label in HEADS]
+                     if mask and g.label == "article" else [])
+            out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads)))
+    return out
+
+
+def article_texts(articles: list[list], texts: dict) -> list[dict]:
+    """Each article's headline (its headline crops' texts, one per line) and body (the rest, a blank line between
+    boxes), from *texts* {(article, box): text}, as as-reocr's ocr.py joins them."""
+    out = []
+    for i, art in enumerate(articles):
+        parts = [(kind(g.label), (texts.get((i, j)) or "")) for j, g in enumerate(art)]
+        out.append(dict(headline="\n".join(t for k, t in parts if k == "headline"),
+                        text="\n\n".join(t for k, t in parts if k != "headline")))
+    return out
