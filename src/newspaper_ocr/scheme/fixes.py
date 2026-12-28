@@ -1,0 +1,282 @@
+"""Fixes after reading: a heading's spill of the line below it, and picture descriptions.
+
+**Heading spill.**  A thin headline or byline box's crop (12 px of page around it) takes in the first line of the
+region below, so that line is read twice.  A heading or byline whose text ends with exactly the first *k* word tokens
+(3 <= k <= 25, the longest that matches; tokens lowercased with punctuation stripped) of a region below it loses that
+tail; the region below is left as it is, so the trim can only remove a duplicate, never invent text.  "Below": the
+region overlaps the heading across more than 30% of the heading's width, and its top is between 15 px above and
+40 px below the heading's bottom.  A heading is never trimmed to nothing.  On chicago-defender-003 (~600 pages)
+19.9% of headings and bylines carried such a spill (18,295 doubled words); on muskogee 1.9%.
+
+**Picture descriptions.**  GLM-OCR sometimes describes an illustration instead of transcribing it ("A farm scene with
+a barn, a house, and a fence.").  :func:`is_description`: an ad, photograph or figure region whose whole text is one
+or two sentences (at most 40 words, no digits or "$") opening as a description ("A/An/The ... image/picture/
+illustration/drawing/engraving/woodcut/scene/photo/portrait/view/sketch ...", "An image of ...", "This/The image/
+picture shows/depicts ..."), with under 20% of its words anchored on docTR's words when there are word positions.
+Such a region gets status ``described`` and no text, like ``implausible``.
+
+:func:`fix_page` applies either to a written page (its site JSON, ``words.json`` and pixel ALTO, kept consistent: a
+region is changed only when its words and ALTO strings are the ones being removed), and :func:`fix_tree` to a tree of
+them (``newspaper-ocr scheme-fix SITE_DIR``).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+HEADINGS = {"headline", "author", "title"}
+PICTURES = {"cartoon_or_advertisement", "photograph", "figure"}
+_TOKEN = re.compile(r"\S+")
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"[^\w]", "", t.lower())
+
+
+def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
+    """How many tokens at the end of *head* are exactly the first tokens of *below* (the longest k in
+    [min_k, max_k], leaving at least one token of *head*), or 0."""
+    h = [_norm(t) for t in head.split()]
+    b = [_norm(t) for t in below.split()]
+    for k in range(min(max_k, len(h) - 1, len(b)), min_k - 1, -1):
+        if h[-k:] == b[:k] and any(h[-k:]):
+            return k
+    return 0
+
+
+def find_spills(regions: list) -> dict:
+    """{index: k}: headings and bylines (regions as dicts with ``label``, ``bbox`` and ``text``) whose last k tokens
+    are the first k of a region below them."""
+    out = {}
+    for i, r in enumerate(regions):
+        if r.get("label") not in HEADINGS or not (r.get("text") or "").strip():
+            continue
+        x0, y0, x1, y1 = r["bbox"]
+        best = 0
+        for j, s in enumerate(regions):
+            if j == i or not (s.get("text") or "").strip():
+                continue
+            a0, b0, a1, b1 = s["bbox"]
+            over = min(x1, a1) - max(x0, a0)
+            if over <= 0.3 * max(1, x1 - x0) or not (-15 <= b0 - y1 <= 40):
+                continue
+            best = max(best, spill_length(r["text"], s["text"]))
+        if best:
+            out[i] = best
+    return out
+
+
+def trim_tail(text: str, k: int) -> str:
+    """*text* without its last *k* tokens (the rest as it was, trailing space dropped)."""
+    spans = [m.span() for m in _TOKEN.finditer(text)]
+    if k <= 0 or k >= len(spans):
+        return text
+    return text[: spans[-k - 1][1]].rstrip()
+
+
+_OPENING = re.compile(
+    r"^(?:(?:a|an|the)\s+(?:[\w'-]+\s+){0,4}?"
+    r"(?:image|picture|illustration|drawing|engraving|woodcut|scene|photo|photograph|portrait|view|sketch|"
+    r"cartoon|figure|diagram|depiction|silhouette)s?\b"
+    r"|(?:an?\s+)?(?:image|picture|illustration|drawing|photo|photograph)\s+of\b"
+    r"|(?:this|the)\s+(?:image|picture|illustration|drawing|photo|photograph)\s+(?:shows|depicts|is|features)\b)",
+    re.I)
+
+
+#: What follows the noun in a description ("a scene *with* ...", "an image *of a* ...", "the picture *shows* ...").
+_GOES_ON = re.compile(r"\b(?:with|showing|depicting|holding|wearing|standing|sitting|riding|shows|depicts|features|"
+                      r"of\s+(?:a|an|the|two|three|several|men|women|people)|on\s+an?|in\s+an?)\b", re.I)
+
+
+def is_description(text: str, label: str, anchor_share: float | None = None) -> bool:
+    """Whether a region's text describes a picture instead of transcribing it (see the module docstring).  Besides
+    the opening, the sentence must go on as a description does (``with``, ``showing``, ``of a``, ``shows``...), have
+    5+ words and end with a full stop, so an ad's heading ("A View of New York", "The Great Sale of Picture
+    Frames.") isn't taken for one."""
+    t = (text or "").strip()
+    if label not in PICTURES or not t:
+        return False
+    words = t.split()
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", t) if s]
+    m = _OPENING.match(t)
+    if (not m or len(words) < 5 or len(words) > 40 or len(sentences) > 2 or not t.endswith(".")
+            or re.search(r"[\d$]", t) or not _GOES_ON.search(sentences[0])):   # the first sentence goes on as one
+        return False
+    return anchor_share is None or anchor_share < 0.2
+
+
+# --- written pages ----------------------------------------------------------------------------------------------
+
+def _words_of(words_doc: dict, i: int):
+    for r in words_doc.get("regions", []):
+        if r.get("i") == i:
+            return r
+    return None
+
+
+def _tail_words(wreg, k: int):
+    """The last *k* words of a words.json region, as (line index, word index) in reading order."""
+    flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
+    return flat[-k:] if k <= len(flat) else None
+
+
+def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
+             describe: bool = False) -> tuple[dict, dict | None, str | None, list]:
+    """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
+    words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
+    already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
+    marked (flag ``spill``) and never trimmed again."""
+    regions = doc.get("regions", [])
+    changes = []
+    if words_doc is None or alto is None or not is_our_pixel_alto(alto):
+        return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
+                                      if (trim or describe) else [])
+    # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
+    # which includes regions since blanked as "described")
+    block_of, n = {}, 0
+    for i, r in enumerate(regions):
+        if (r.get("text") or "").strip() or r.get("status") == "described":
+            n += 1
+            block_of[i] = f"TB.{n}"
+    try:
+        blocks = _alto_blocks(alto)
+    except Exception as e:  # noqa: BLE001 - an ALTO that doesn't parse: the page is left alone
+        return doc, words_doc, alto, [dict(kind="page", skipped=f"ALTO doesn't parse: {e}")]
+    if trim:
+        for i, k in sorted(find_spills(regions).items()):
+            r = regions[i]
+            if "spill" in r.get("flags", []):
+                continue                                 # trimmed before: a repeated tail stays
+            toks = r["text"].split()
+            gone, kept = [_norm(t) for t in toks[-k:]], [_norm(t) for t in toks[:-k]]
+            wreg = _words_of(words_doc, i)
+            strings = blocks.get(block_of.get(i))
+            wtoks = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+            if not wtoks or not strings:
+                changes.append(dict(region=i, kind="spill", k=k, skipped="no words or ALTO strings"))
+                continue
+            wn = [_norm(w[4]) for w in wtoks]
+            sn = [_norm(c) for _, c, _ in strings]
+            done_words, done_alto = wn == kept, sn == kept   # removed already (an interrupted run)
+            if not ((done_words or wn[-k:] == gone) and (done_alto or sn[-k:] == gone)):
+                changes.append(dict(region=i, kind="spill", k=k, skipped="words or ALTO don't match"))
+                continue
+            if (not done_words and any(len(w) > 6 for w in wtoks[-k - 1:])) or \
+                    (not done_alto and any(st for _, _, st in strings[-k - 1:])):
+                changes.append(dict(region=i, kind="spill", k=k, skipped="hyphenated word at the cut"))
+                continue
+            r["text"] = trim_tail(r["text"], k)
+            r["flags"] = r.get("flags", []) + ["spill"]
+            if not done_words:
+                tail = set(_tail_words(wreg, k))
+                wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in tail]
+                                 for li, ln in enumerate(wreg["lines"])]
+                wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+            if not done_alto:
+                alto = _drop_strings(alto, [sid for sid, _, _ in strings[-k:]])
+            changes.append(dict(region=i, kind="spill", k=k, removed=" ".join(toks[-k:]), text=r["text"]))
+    if describe:
+        for i, r in enumerate(regions):
+            wreg = _words_of(words_doc, i)
+            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+            share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 100) / len(ws)) if ws else None
+            if is_description(r.get("text", ""), r.get("label", ""), share):
+                toks = [_norm(t) for t in r["text"].split()]
+                strings = blocks.get(block_of.get(i))
+                if [_norm(w[4]) for w in ws] != toks or [_norm(c) for _, c, _ in (strings or [])] != toks:
+                    changes.append(dict(region=i, kind="described", skipped="words or ALTO don't match"))
+                    continue
+                changes.append(dict(region=i, kind="described", text=r["text"]))
+                r["text"], r["status"] = "", "described"
+                r["flags"] = [f for f in r.get("flags", []) if f != "described"] + ["described"]
+                words_doc["regions"] = [x for x in words_doc["regions"] if x.get("i") != i]
+                if strings:
+                    alto = _drop_block(alto, block_of[i])
+    return doc, words_doc, alto, changes
+
+
+def _alto_blocks(alto: str) -> dict:
+    """{TextBlock ID: [(String ID, CONTENT, SUBS_TYPE), ...]} of an ALTO file (parsed, so attribute order and
+    quoting don't matter)."""
+    import xml.etree.ElementTree as ET
+    tag = lambda e: e.tag.split("}")[-1]
+    out = {}
+    for b in ET.fromstring(alto.encode()).iter():
+        if tag(b) == "TextBlock":
+            out[b.get("ID")] = [(s.get("ID"), s.get("CONTENT") or "", s.get("SUBS_TYPE"))
+                                for s in b.iter() if tag(s) == "String"]
+    return out
+
+
+def is_our_pixel_alto(alto: str) -> bool:
+    """Whether an ALTO file is newspaper-ocr's pixel ALTO (the kind these fixes rewrite; never LoC's)."""
+    head = alto[:4096]
+    return "<softwareName>newspaper-ocr</softwareName>" in head and "<MeasurementUnit>pixel</MeasurementUnit>" in head
+
+
+def _drop_strings(alto: str, ids: list) -> str:
+    """The ALTO without these Strings, the space or hyphen beside each, and any TextLine left empty."""
+    for sid in ids:
+        alto = re.sub(r'(?:<SP\b[^>]*/>\s*)?<String\b[^>]*\bID=(["\'])%s\1[^>]*/>(?:\s*<HYP\b[^>]*/>)?'
+                      % re.escape(sid), "", alto, count=1)
+    return re.sub(r'<TextLine\b[^>]*>\s*</TextLine>\s*', "", alto)
+
+
+def _drop_block(alto: str, block_id: str) -> str:
+    return re.sub(r'<TextBlock\b[^>]*\bID=(["\'])%s\1[^>]*>.*?</TextBlock>\s*' % re.escape(block_id), "", alto,
+                  count=1, flags=re.S)
+
+
+def _write(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None) -> dict:
+    """Fix every page under *site* (``page_NN.json`` with ``page_NN.words.json`` and ``page_NN.xml`` or
+    ``.alto.xml`` beside it), rewriting the three files atomically unless *dry_run*.  *report* (a file) gets one JSON
+    line per change.  Returns counts."""
+    counts = dict(pages=0, pages_changed=0, spill=0, spill_words=0, spill_skipped=0, described=0)
+    out = open(report, "a", encoding="utf-8") if report else None
+    try:
+        for jp in sorted(Path(site).rglob("*.json")):
+            if jp.name.endswith(".words.json"):
+                continue
+            stem = jp.with_suffix("")
+            wp = stem.with_name(stem.name + ".words.json")
+            ap = next((x for x in (stem.with_name(stem.name + ".xml"), stem.with_name(stem.name + ".alto.xml"))
+                       if x.exists() and is_our_pixel_alto(x.read_text(encoding="utf-8", errors="replace")[:4096])),
+                      None)                          # newspaper-ocr's pixel ALTO, never LoC's
+            doc = json.loads(jp.read_text(encoding="utf-8"))
+            if "regions" not in doc:
+                continue
+            words = json.loads(wp.read_text(encoding="utf-8")) if wp.exists() else None
+            alto = ap.read_text(encoding="utf-8") if ap else None
+            counts["pages"] += 1
+            doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe)
+            done = [c for c in changes if "skipped" not in c]
+            counts["spill"] += sum(c["kind"] == "spill" for c in done)
+            counts["spill_words"] += sum(c.get("k", 0) for c in done if c["kind"] == "spill")
+            counts["spill_skipped"] += sum("skipped" in c and c["kind"] == "spill" for c in changes)
+            counts["pages_skipped"] = counts.get("pages_skipped", 0) + sum(c["kind"] == "page" for c in changes)
+            counts["described"] += sum(c["kind"] == "described" for c in done)
+            counts["described_skipped"] = counts.get("described_skipped", 0) + sum(
+                c["kind"] == "described" and "skipped" in c for c in changes)
+            if out:
+                for c in changes:
+                    out.write(json.dumps(dict(page=str(jp), **c), ensure_ascii=False) + "\n")
+            if done:
+                counts["pages_changed"] += 1
+                if not dry_run:                      # words and ALTO first, the page JSON last
+                    if words is not None:
+                        _write(wp, json.dumps(words, ensure_ascii=False, separators=(",", ":")))
+                    if ap is not None:
+                        _write(ap, alto)
+                    _write(jp, json.dumps(doc, ensure_ascii=False))
+    finally:
+        if out:
+            out.close()
+    return counts

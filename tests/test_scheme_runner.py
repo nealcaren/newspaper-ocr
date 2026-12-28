@@ -876,3 +876,20 @@ def test_measure_boxes_prefer_articles():
     arts = [[_r("article", 0, 0, 100, 100)], [big_ad], [_r("article", 0, 0, 300, 300)], [_r("headline", 0, 0, 999, 50)]]
     assert runner._measure_boxes(arts, 3) == [(0, 0, 300, 300), (0, 0, 100, 100)]     # the ad isn't used
     assert runner._measure_boxes([[big_ad]], 3) == [(0, 0, 900, 900)]                 # unless there's no article
+
+
+def test_trim_spill_step(tmp_path):
+    pages = _pages(tmp_path, 1)
+
+    class Spill(Server):
+        def _post(self, body):
+            url = body["messages"][0]["content"][0]["image_url"]["url"]
+            h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).height
+            text = "BRIDGE BONDS The council met last" if h < 100 else BODY
+            return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+    for on, want in ((False, "BRIDGE BONDS The council met last"), (True, "BRIDGE BONDS")):
+        out = tmp_path / f"o{on}"
+        runner.run(pages, out, P.get("newsprint-2026", trim_spill=on), workers=0, detector=Det(),
+                   reader=Spill(concurrency=2), words=Words())
+        doc = json.loads((out / "0000.json").read_text())
+        assert doc["regions"][0]["text"] == want and doc["regions"][1]["text"] == BODY

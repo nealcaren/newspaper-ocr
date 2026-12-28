@@ -528,11 +528,26 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         sys.exit(1)
 
 
+@click.command(name="scheme-fix")
+@click.argument("site", type=click.Path(exists=True, file_okay=False))
+@click.option("--trim-spill/--no-trim-spill", default=True,
+              help="Cut a heading's tail that is the first line of the region below (default on)")
+@click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
+@click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
+@click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
+def scheme_fix(site, trim_spill, descriptions, dry_run, report):
+    """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
+    descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
+    from newspaper_ocr.scheme.fixes import fix_tree
+    counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report)
+    click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
+
+
 def entry():
     """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files; anything
     else OCRs pages."""
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme, "scheme-fix": scheme_fix}
     name = sys.argv[1] if len(sys.argv) > 1 else ""
     if name in sub and not Path(name).is_file():
         sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")

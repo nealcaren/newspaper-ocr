@@ -52,7 +52,7 @@ def _flags(read) -> list[str]:
 
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
-                 alto: bool = True, alto_settings: str = "") -> dict:
+                 alto: bool = True, alto_settings: str = "", describe: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), and ``sources`` (words by how their box
     was found).
 
@@ -89,6 +89,19 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     lay = PageLayout(image=None, regions=lay_regs, width=W, height=H)
     if words is not None:
         add_word_geometry(lay, detected)
+    if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
+        from newspaper_ocr.scheme.fixes import is_description
+        keep = []
+        for r in lay.regions:
+            ws = [w for ln in (r.lines or []) for w in ln.words]
+            share = sum(w.source == "anchor" for w in ws) / len(ws) if ws and words is not None else None
+            reg = regions[int(r.id)]
+            if is_description(r.text, r.label, share):
+                reg.update(text="", status="described")
+                reg["flags"] = reg.get("flags", []) + ["described"]
+            else:
+                keep.append(r)
+        lay.regions = keep
     src = Counter()
     wregs = []
     for r in lay.regions:

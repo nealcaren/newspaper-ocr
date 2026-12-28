@@ -914,6 +914,17 @@ measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
 wait.
 
+**Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
+already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
+- `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
+  (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
+- `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
+  barn...") is blanked, with status `described`.
+
+`scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
+ALTO strings are the ones being removed, trimmed regions are flagged `spill` and never trimmed twice, and only
+newspaper-ocr's own pixel ALTO is edited.
+
 ### Batch runs
 
 Whenever `--outdir` is given, the CLI runs in batch mode:
