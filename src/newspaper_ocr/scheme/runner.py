@@ -1165,6 +1165,16 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
             for kk, r in by_key.items():
                 r.text = texts[kk]
             dup = sum(x["tokens"] for x in found["runs"])
+        if profile.trim_spill:                         # a heading's spill of the line below it
+            from newspaper_ocr.scheme.fixes import find_spills, trim_tail
+            keys = [(ai, bi) for ai, art in enumerate(p.articles) for bi in range(len(art))]
+            regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
+                         text=(getattr(by_key.get(k), "text", "") or "").strip())
+                    for k, g in zip(keys, (g for art in p.articles for g in art))]
+            for i, k in find_spills(regs).items():
+                r = by_key[keys[i]]
+                r.text = trim_tail(regs[i]["text"], k)
+                r.flags = list(getattr(r, "flags", []) or []) + ["spill"]   # marked: the fixer leaves it alone
         rel = Path(stem).relative_to(outdir).as_posix()
         page_path = (p.rel if p.rel is not None else p.source.name if root is None
                      else Path(p.source).resolve().relative_to(root.resolve()).as_posix())
@@ -1173,7 +1183,7 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                            page_path=page_path, image_source=image_source + page_path if image_source else "",
                            pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
                            file_name=p.source.name,
-                           alto_settings=profile.alto_settings(p.scale))
+                           alto_settings=profile.alto_settings(p.scale), describe=profile.blank_descriptions)
         _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
         _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
         _write(_out(stem, alto_suffix), out["alto"])

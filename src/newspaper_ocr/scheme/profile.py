@@ -46,6 +46,8 @@ class Profile:
     max_num_seqs: int = 512
     gpu_memory_utilization: float = 0.85
     # after reading
+    trim_spill: bool = False                    # a heading's tail that is the first line of the region below: cut
+    blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
     duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
                                                 # (docTR words: experimental, precision 0.37 against LoC's runs)
     det_arch: str = "fast_base"

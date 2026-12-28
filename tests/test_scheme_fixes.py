@@ -1,0 +1,199 @@
+"""Fixes after reading (newspaper_ocr.scheme.fixes): heading spill and picture descriptions."""
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from newspaper_ocr.models import BBox, Region
+from newspaper_ocr.scheme import fixes as F
+from newspaper_ocr.scheme.outputs import page_outputs
+from newspaper_ocr.scheme.reader import Read
+from newspaper_ocr.word_geometry import DetWord
+
+HEAD = "Boxing Instructor at Jones' A. C. New Orleans Joe Gans is going to be"
+BODY = "New Orleans Joe Gans is going to be the boxing instructor at the club this winter"
+
+
+def test_spill_length_and_trim():
+    assert F.spill_length(HEAD, BODY) == 8
+    assert F.spill_length("A short head", "Different body text here") == 0
+    assert F.spill_length("Joe Gans is", "Joe Gans is coming") == 0      # would leave nothing: not trimmed
+    assert F.spill_length("Head line. two words", "two words follow") == 0   # under 3 tokens
+    assert F.spill_length("THE NEWS New Orleans, Joe", "new orleans joe gans") == 3   # case and punctuation aside
+    assert F.trim_tail(HEAD, 8) == "Boxing Instructor at Jones' A. C."
+
+
+def test_find_spills_geometry():
+    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text=HEAD),
+            dict(label="article", bbox=(100, 140, 500, 800), text=BODY)]
+    assert F.find_spills(regs) == {0: 8}
+    far = [regs[0], dict(regs[1], bbox=(100, 200, 500, 800))]          # 70 px below: not the line it spilled from
+    side = [regs[0], dict(regs[1], bbox=(450, 140, 900, 800))]          # overlaps 12% across: not below it
+    body_head = [dict(regs[0], label="article"), regs[1]]               # only headings and bylines are trimmed
+    assert F.find_spills(far) == F.find_spills(side) == F.find_spills(body_head) == {}
+
+
+def test_is_description():
+    ad = "cartoon_or_advertisement"
+    assert F.is_description("A farm scene with a barn, a house, and a fence.", ad)
+    assert F.is_description("An image of a woman holding a bottle.", "photograph")
+    assert F.is_description("The illustration shows a man on horseback. He wears a hat.", ad, 0.0)
+    assert not F.is_description("A farm scene with a barn.", "article")               # not a picture region
+    assert not F.is_description("A GREAT SALE of shoes at $1.50 a pair.", ad)          # prices: an ad's own text
+    assert not F.is_description("A farm scene with a barn.", ad, anchor_share=0.6)      # docTR read the same words
+    assert not F.is_description("Buy now. Best prices. All sizes. Come early.", ad)     # not a description
+    assert not F.is_description("A picture " + "of things " * 30 + ".", ad)            # too long
+
+
+class Det:
+    def __init__(self, words):
+        self.words = words
+
+    def __call__(self, image, regions=None, outside=False):
+        return self.words
+
+
+def _words(text, x0, y0, wpx=40, gap=6):
+    out, x = [], x0
+    for t in text.split():
+        out.append(DetWord(x, y0, x + wpx, y0 + 18, 0.9, t))
+        x += wpx + gap
+    return out
+
+
+def _written_page(tmp_path, head=HEAD):
+    """A page written by page_outputs: a headline whose read took in the article's first line."""
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
+            [Region(bbox=BBox(100, 140, 800, 400), image=None, label="article")]]
+    det = Det(_words(HEAD, 105, 105) + _words(BODY, 105, 150))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read(head), (1, 0): Read(BODY)}, det,
+                       page_path="p/page_01.jpg")
+    d = tmp_path / "site" / "p"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    return d
+
+
+def test_fix_page_keeps_the_three_files_consistent(tmp_path):
+    d = _written_page(tmp_path)
+    alto_before = (d / "page_01.xml").read_text()
+    counts = F.fix_tree(tmp_path / "site", report=tmp_path / "r.jsonl")
+    assert counts["spill"] == 1 and counts["spill_words"] == 8 and counts["pages_changed"] == 1
+    doc = json.loads((d / "page_01.json").read_text())
+    assert doc["regions"][0]["text"] == "Boxing Instructor at Jones' A. C." and doc["regions"][1]["text"] == BODY
+    words = json.loads((d / "page_01.words.json").read_text())
+    head_words = [w[4] for ln in words["regions"][0]["lines"] for w in ln]
+    assert head_words == "Boxing Instructor at Jones' A. C.".split()
+    alto = (d / "page_01.xml").read_text()
+    assert alto.count("<String ") == alto_before.count("<String ") - 8
+    assert 'CONTENT="Gans"' in alto                                     # the article's own copy stays
+    etree = pytest.importorskip("lxml.etree")
+    xsd = Path(__file__).parent / "fixtures" / "alto-v2.0.xsd"
+    schema = etree.XMLSchema(etree.parse(str(xsd)))
+    assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
+    rec = json.loads((tmp_path / "r.jsonl").read_text().splitlines()[0])
+    assert rec["removed"] == "New Orleans Joe Gans is going to be"
+    assert F.fix_tree(tmp_path / "site")["spill"] == 0                  # run again: nothing left to trim
+
+
+def test_fix_page_skips_when_words_disagree(tmp_path):
+    d = _written_page(tmp_path)
+    words = json.loads((d / "page_01.words.json").read_text())
+    words["regions"][0]["lines"][-1][-1][4] = "something-else"         # words.json no longer ends with the tail
+    (d / "page_01.words.json").write_text(json.dumps(words))
+    before = (d / "page_01.json").read_text()
+    counts = F.fix_tree(tmp_path / "site")
+    assert counts["spill"] == 0 and counts["spill_skipped"] == 1 and (d / "page_01.json").read_text() == before
+
+
+def test_dry_run_and_descriptions(tmp_path):
+    d = _written_page(tmp_path)
+    before = {p.name: p.read_text() for p in d.iterdir()}
+    assert F.fix_tree(tmp_path / "site", dry_run=True)["spill"] == 1
+    assert {p.name: p.read_text() for p in d.iterdir()} == before
+    # a described picture, blanked in all three files: a page whose ad region GLM described (docTR saw other words)
+    desc = "A farm scene with a barn, a house, and a fence."
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
+            [Region(bbox=BBox(100, 140, 800, 400), image=None, label="cartoon_or_advertisement")]]
+    det = Det(_words("BIG SALE", 105, 105) + _words("zq xv kk pp ww tt rr", 105, 150))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read("BIG SALE"), (1, 0): Read(desc)}, det)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    counts = F.fix_tree(tmp_path / "site", trim=False, describe=True)
+    assert counts["described"] == 1
+    doc = json.loads((d / "page_01.json").read_text())
+    assert doc["regions"][1]["status"] == "described" and doc["regions"][1]["text"] == ""
+    assert [r["i"] for r in json.loads((d / "page_01.words.json").read_text())["regions"]] == [0]
+    assert (d / "page_01.xml").read_text().count("<TextBlock ") == 1
+    # its ALTO gone already (not this page's): left alone
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(F._drop_block(out["alto"], "TB.2"))
+    assert F.fix_tree(tmp_path / "site", trim=False, describe=True)["described"] == 0
+
+
+def test_scheme_steps(tmp_path):
+    from newspaper_ocr.scheme import profile as P
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
+            [Region(bbox=BBox(100, 140, 800, 400), image=None, label="cartoon_or_advertisement")]]
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts,
+                       {(0, 0): Read("BIG SALE"), (1, 0): Read("A farm scene with a barn and a fence.")}, None,
+                       describe=True)
+    assert out["json"]["regions"][1]["status"] == "described" and out["alto"].count("<TextBlock ") == 1
+    assert P.get("newsprint-2026").trim_spill is False and P.get("newsprint-2026").blank_descriptions is False
+
+
+def test_fixer_safeguards(tmp_path):
+    # not newspaper-ocr's pixel ALTO (LoC's beside the page): nothing is touched
+    d = _written_page(tmp_path)
+    (d / "page_01.xml").write_text((d / "page_01.xml").read_text().replace("newspaper-ocr</softwareName>", "ABBYY</softwareName>"))
+    before = (d / "page_01.json").read_text()
+    assert F.fix_tree(tmp_path / "site")["spill"] == 0 and (d / "page_01.json").read_text() == before
+
+
+def test_fixer_finishes_an_interrupted_run_and_is_idempotent(tmp_path):
+    d = _written_page(tmp_path)
+    doc, words, alto, _ = F.fix_page(json.loads((d / "page_01.json").read_text()),
+                                     json.loads((d / "page_01.words.json").read_text()),
+                                     (d / "page_01.xml").read_text())
+    (d / "page_01.words.json").write_text(json.dumps(words))          # words and ALTO written, then interrupted
+    (d / "page_01.xml").write_text(alto)
+    assert F.fix_tree(tmp_path / "site")["spill"] == 1                 # the page JSON is brought into line
+    doc = json.loads((d / "page_01.json").read_text())
+    assert doc["regions"][0]["text"] == "Boxing Instructor at Jones' A. C." and "spill" in doc["regions"][0]["flags"]
+    assert F.fix_tree(tmp_path / "site")["spill"] == 0                 # flagged: never trimmed twice
+
+
+def test_repeated_tail_trimmed_once(tmp_path):
+    rep = "Head one two three one two three"
+    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text=rep, flags=["spill"]),
+            dict(label="article", bbox=(100, 140, 500, 800), text="one two three end")]
+    doc, _, _, changes = F.fix_page(dict(regions=regs), dict(regions=[]), "<alto><softwareName>newspaper-ocr"
+                                    "</softwareName><MeasurementUnit>pixel</MeasurementUnit></alto>")
+    assert doc["regions"][0]["text"] == rep and not changes
+
+
+def test_description_rule_spares_ad_headings():
+    ad = "cartoon_or_advertisement"
+    for heading in ("A View of New York", "The Great Sale of Picture Frames.", "A Picture Show Tonight.",
+                    "The Finest Portrait Studio in Town."):
+        assert not F.is_description(heading, ad, 0.0), heading
+
+
+def test_round_two_cases(tmp_path):
+    ad = "cartoon_or_advertisement"
+    assert F.is_description("This image shows two birds on a branch.", ad)
+    assert F.is_description("Image of a little girl with a doll.", ad)
+    assert not F.is_description("A Grand Sale Today. Come with your friends.", ad)       # continuation not in sentence 1
+    # single-quoted IDs are removed too
+    alto = "<alto><Layout><TextBlock ID='TB.1'><TextLine><String ID='s1' CONTENT='x'/></TextLine></TextBlock></Layout></alto>"
+    assert "String" not in F._drop_strings(alto, ["s1"]) and "TextBlock" not in F._drop_block(alto, "TB.1")
+    # an ALTO that doesn't parse leaves the page alone
+    d = _written_page(tmp_path)
+    (d / "page_01.xml").write_text((d / "page_01.xml").read_text()[:-40])
+    counts = F.fix_tree(tmp_path / "site")
+    assert counts["spill"] == 0 and counts["pages_skipped"] == 1
