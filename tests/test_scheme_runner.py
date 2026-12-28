@@ -1,0 +1,266 @@
+"""The scheme's profile and batch runner (newspaper_ocr.scheme.profile, .runner)."""
+import base64
+import io
+import json
+
+import pytest
+from PIL import Image, ImageDraw
+
+from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr.scheme import profile as P
+from newspaper_ocr.scheme import runner
+from newspaper_ocr.scheme.reader import ServerReader
+from newspaper_ocr.word_geometry import DetWord
+
+BODY = "The council met last night and voted bonds for the new bridge"
+
+
+class Det:
+    """AS YOLO stand-in: a headline over an article box, plus a masthead."""
+
+    def detect(self, image):
+        regs = [Region(bbox=BBox(0, 0, 600, 20), image=None, label="masthead"),
+                Region(bbox=BBox(20, 40, 580, 80), image=image.crop((20, 40, 580, 80)), label="headline", text="x"),
+                Region(bbox=BBox(20, 90, 580, 300), image=image.crop((20, 90, 580, 300)), label="article", text="x")]
+        for r in regs:
+            r.confidence = 0.9
+        return PageLayout(image=image, regions=regs, width=image.width, height=image.height)
+
+
+class Server(ServerReader):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.sizes = []
+
+    def _post(self, body):
+        url = body["messages"][0]["content"][0]["image_url"]["url"]
+        w, h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).size
+        self.sizes.append((w, h))
+        text = "BRIDGE BONDS" if h < 100 * self.scale else BODY
+        return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+
+
+class Words:
+    def __call__(self, image, regions=None, outside=False):
+        out, x = [], 30
+        for t in BODY.split():
+            out.append(DetWord(x, 100, x + 40, 115, 0.9, t))
+            x += 45
+        return out
+
+
+def _pages(tmp_path, n=3):
+    d = tmp_path / "pages" / "sn1" / "1870"
+    d.mkdir(parents=True)
+    out = []
+    for i in range(n):
+        p = d / f"{i:04d}.png"
+        im = Image.new("RGB", (600, 400), "white")
+        ImageDraw.Draw(im).rectangle((30, 100, 300, 115), fill="black")
+        im.save(p)
+        out.append(p)
+    return out
+
+
+def test_profile():
+    p = P.get("newsprint-2026")
+    assert (p.scale, p.band, p.small, p.concurrency, p.mtp_tokens, p.max_num_seqs) == (1, 1000, 250, 384, 2, 512)
+    assert p.settings()["changed"] == {}
+    q = P.get("newsprint-2026", scale=2)
+    assert q.settings()["changed"] == {"scale": 2} and "changed: scale=2" in q.alto_settings()
+    assert "num_speculative_tokens\": 2" in p.vllm_command() and "--max-num-seqs 512" in p.vllm_command()
+    assert p.pipeline()["profile"] == "newsprint-2026" and "doctr-crnn-chronam" in p.pipeline()["word_model"]
+    with pytest.raises(ValueError):
+        P.get("nope")
+    with pytest.raises(ValueError):
+        P.get("newsprint-2026", colour="red")
+
+
+def test_run_writes_three_files_per_page(tmp_path):
+    pages = _pages(tmp_path)
+    out = tmp_path / "out"
+    log = tmp_path / "log.jsonl"
+    prof = P.get("newsprint-2026", concurrency=4)
+    server = Server(concurrency=4)
+    s = runner.run(pages, out, prof, input_root=tmp_path / "pages", log_path=log, workers=0, detector=Det(),
+                   reader=server, words=Words(), pages_per_batch=2)
+    assert s.counts == {"ok": 3} and s.regions == 6
+    stem = out / "sn1" / "1870" / "0000"
+    doc = json.loads(stem.with_suffix(".json").read_text())
+    assert [(r["label"], r["text"], r["article"]) for r in doc["regions"]] == [
+        ("headline", "BRIDGE BONDS", "sn1/1870/0000/a0"), ("article", BODY, "sn1/1870/0000/a0")]
+    assert doc["page_path"] == "sn1/1870/0000.png" and doc["pipeline"]["profile"] == "newsprint-2026"
+    assert doc["pipeline"]["settings"]["changed"] == {"concurrency": 4}
+    words = json.loads(stem.with_suffix(".words.json").read_text())
+    assert words["regions"][1]["lines"][0][0][4] == "The"
+    alto = stem.with_suffix(".alto.xml").read_text()
+    assert "Profile newsprint-2026" in alto and "<fileName>0000.png</fileName>" in alto
+    assert len(server.sizes) == 6 and (584, 64) in server.sizes      # 12 px of page around each box; no masthead
+    recs = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["status"] for r in recs] == ["ok"] * 3 and recs[0]["articles"] == 1
+    # rerun: nothing to do
+    s = runner.run(pages, out, prof, input_root=tmp_path / "pages", skip_existing=True, workers=0, detector=Det(),
+                   reader=server, words=None)
+    assert s.counts == {"skipped": 3} and len(server.sizes) == 6
+
+
+def test_scale_and_layout_errors(tmp_path):
+    pages = _pages(tmp_path, 2)
+    (pages[1]).write_bytes(b"not an image")
+    server = Server(scale=2, concurrency=2)
+    s = runner.run(pages, tmp_path / "out", P.get("newsprint-2026", scale=2), workers=0, detector=Det(),
+                   reader=server, words=None)
+    assert s.counts == {"ok": 1, "error": 1}
+    assert (1168, 128) in server.sizes                                # enlarged twice
+
+
+def test_server_failure_stops_the_run(tmp_path):
+    from newspaper_ocr.scheme.reader import ServerFailing
+    pages = _pages(tmp_path, 1)
+
+    class Dead(Server):
+        def _post(self, body):
+            raise OSError("down")
+    with pytest.raises(ServerFailing):
+        runner.run(pages, tmp_path / "out", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Dead(concurrency=2), words=None)
+    assert not list((tmp_path / "out").glob("*.json")) if (tmp_path / "out").exists() else True
+
+
+def test_loc_duplicates(tmp_path):
+    pages = _pages(tmp_path, 1)
+    # LoC ALTO beside the image: the article box also reads the headline's line (overlapping kept boxes)
+
+    class Overlap(Det):
+        def detect(self, image):
+            lay = super().detect(image)
+            lay.regions[2] = Region(bbox=BBox(20, 40, 580, 300), image=image.crop((20, 40, 580, 300)), label="table",
+                                    text="x", confidence=0.9)
+            return lay
+    words = "BRIDGE BONDS TODAY".split()
+    strings = "".join(f'<String CONTENT="{w}" HPOS="{40 + 100 * i}" VPOS="50" WIDTH="90" HEIGHT="20"/>'
+                      for i, w in enumerate(words))
+    pages[0].with_suffix(".xml").write_text(f'<alto><Layout><Page WIDTH="600" HEIGHT="400"><PrintSpace><TextBlock>'
+                                            f'<TextLine>{strings}</TextLine></TextBlock></PrintSpace></Page></Layout></alto>')
+
+    class S(Server):
+        def _post(self, body):
+            url = body["messages"][0]["content"][0]["image_url"]["url"]
+            h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).height
+            text = "BRIDGE BONDS TODAY" if h < 100 else "BRIDGE BONDS TODAY\nmore text below"
+            return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+    out = tmp_path / "out"
+    s = runner.run(pages, out, P.get("newsprint-2026"), workers=0, detector=Overlap(), reader=S(concurrency=2),
+                   words=None)
+    doc = json.loads((out / "0000.json").read_text())
+    assert s.dup_tokens == 3 and doc["regions"][1]["text"].strip() == "more text below"
+
+
+def test_cli(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
+    res = CliRunner().invoke(cli.scheme, ["--outdir", str(tmp_path), "--print-vllm-command", "--scale", "2"])
+    assert res.exit_code == 0 and res.output.startswith("vllm serve zai-org/GLM-OCR")
+    seen = {}
+
+    def fake_run(pages, outdir, prof, server, **kw):
+        seen.update(pages=pages, scale=prof.scale, server=server, **kw)
+        return runner.Summary()
+    monkeypatch.setattr(runner, "run", fake_run)
+    pages = _pages(tmp_path, 2)
+    res = CliRunner().invoke(cli.scheme, [str(pages[0]), str(pages[1]), "--outdir", str(tmp_path / "o"), "--scale", "2",
+                                          "--shard", "1/2", "--no-words", "--server", "http://gpu:9000/v1"])
+    assert res.exit_code == 0, res.output
+    assert seen["scale"] == 2 and seen["shard"] == (1, 2) and seen["words"] is None and seen["server"] == "http://gpu:9000/v1"
+    assert CliRunner().invoke(cli.scheme, ["--outdir", str(tmp_path)]).exit_code != 0     # no pages
+
+
+def test_names_collisions_and_reduce(tmp_path):
+    a, b = tmp_path / "x", tmp_path / "y"
+    a.mkdir(), b.mkdir()
+    for d in (a, b):
+        im = Image.new("RGB", (600, 400), "white")
+        im.save(d / "page.001.png")
+    im.save(a / "page.002.png")
+    prof = P.get("newsprint-2026")
+    # same name in two folders without --input-root: refused before anything runs
+    with pytest.raises(ValueError):
+        runner.run([a / "page.001.png", b / "page.001.png"], tmp_path / "o", prof, workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=None)
+    # dotted names keep their stems apart
+    assert runner.out_stem(a / "page.001.png", tmp_path, None) != runner.out_stem(a / "page.002.png", tmp_path, None)
+    s = runner.run([a / "page.001.png", a / "page.002.png"], tmp_path / "o", prof, workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=None, log_path=tmp_path / "new" / "log.jsonl")
+    assert s.counts == {"ok": 2} and (tmp_path / "o" / "page.001.json").exists() and (tmp_path / "o" / "page.002.json").exists()
+    assert (tmp_path / "new" / "log.jsonl").exists()                  # its folder made
+    with pytest.raises(ValueError):                                   # detected duplicates need the word detector
+        runner.run([a / "page.001.png"], tmp_path / "o", P.get("newsprint-2026", duplicates="detected"), workers=0,
+                   detector=Det(), reader=Server(concurrency=2), words=None)
+    # JPEG 2000 at the profile's reduce level
+    Image.new("RGB", (800, 600), "white").save(tmp_path / "p.jp2", "JPEG2000")
+    assert runner.load_page(tmp_path / "p.jp2", prof).size == (400, 300)
+    assert runner.load_page(tmp_path / "p.jp2", prof.with_(jp2_reduce=0)).size == (800, 600)
+    assert runner.load_page(a / "page.001.png", prof).size == (600, 400)
+
+
+def test_rewrite_replaces_marker_last(tmp_path):
+    pages = _pages(tmp_path, 1)
+    out = tmp_path / "out"
+    prof = P.get("newsprint-2026")
+    runner.run(pages, out, prof, workers=0, detector=Det(), reader=Server(concurrency=2), words=None,
+               image_source="hf://NealCaren/pages/")
+    doc = json.loads((out / "0000.json").read_text())
+    assert doc["image_source"] == "hf://NealCaren/pages/0000.png"
+
+    class Boom(Server):
+        def _post(self, body):
+            return {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}
+    import newspaper_ocr.scheme.outputs as O
+    orig = O.page_outputs
+    try:
+        def broken(*a, **k):
+            out_ = orig(*a, **k)
+            out_["alto"] = None                                       # writing the ALTO fails
+            return out_
+        O.page_outputs = broken
+        s = runner.run(pages, out, prof, workers=0, detector=Det(), reader=Boom(concurrency=2), words=None)
+    finally:
+        O.page_outputs = orig
+    assert s.counts == {"error": 1} and not (out / "0000.json").exists()   # the old marker is gone: not taken as done
+
+
+def test_worker_window_keeps_order_and_bounds(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    pages = _pages(tmp_path, 9)
+    live, peak = [0], [0]
+    real = runner.prepare
+
+    def counted(s, profile, detector=None):
+        live[0] += 1
+        peak[0] = max(peak[0], live[0])
+        return real(s, profile, Det())
+    monkeypatch.setattr(runner, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(runner, "prepare", counted)
+    seen = []
+
+    def on_page(rec):
+        live[0] -= 1                                                  # a page leaves the buffer when it's written
+        seen.append(rec["source"])
+    s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=2, reader=Server(concurrency=2), words=None,
+                   pages_per_batch=2, on_page=on_page)
+    assert s.counts == {"ok": 9} and seen == [str(p) for p in pages]
+    assert peak[0] <= 2 * 2 + 2 + 2                                   # the window plus a batch being read and written
+
+
+def test_name_clashes_across_shards_and_types(tmp_path):
+    for n in ("page.png", "page.words.png"):
+        Image.new("RGB", (60, 40), "white").save(tmp_path / n)
+    with pytest.raises(ValueError):
+        runner.run([tmp_path / "page.png", tmp_path / "page.words.png"], tmp_path / "o", P.get("newsprint-2026"),
+                   workers=0, detector=Det(), reader=Server(concurrency=2), words=None)
+    d = tmp_path / "d"
+    d.mkdir()
+    Image.new("RGB", (60, 40), "white").save(d / "page.png")
+    with pytest.raises(ValueError):                                   # the clash is in another shard: still refused
+        runner.run([tmp_path / "page.png", d / "page.png"], tmp_path / "o", P.get("newsprint-2026"), shard=(0, 2),
+                   workers=0, detector=Det(), reader=Server(concurrency=2), words=None)

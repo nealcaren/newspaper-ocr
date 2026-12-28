@@ -834,6 +834,30 @@ here and there, because vLLM batches requests differently each time. Scores are
 unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 ~3× the cost.
 
+### A named profile on a GPU server (the as-reocr scheme)
+
+`newspaper-ocr scheme` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
+(issue #110). It doesn't use `Pipeline`. The pieces are in `newspaper_ocr.scheme`:
+- AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
+- 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
+  strips
+- implausible text left out
+- duplicates removed against the LoC ALTO beside an image
+- docTR word positions
+
+For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
+
+```bash
+vllm serve ...    # the exact command: newspaper-ocr scheme --outdir x --print-vllm-command
+newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --server http://localhost:8000/v1 \
+    --shard 3/50 --skip-existing --log out/log-3.jsonl      # --scale 2 for Dangerous Press
+```
+
+Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
+`--concurrency`). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
+pixels. Layout runs on the CPU in `--workers` processes. The crops of `--pages-per-batch` pages are read together,
+with 384 requests in flight, while the previous batch's files are written.
+
 ### Batch runs
 
 Whenever `--outdir` is given, the CLI runs in batch mode:
