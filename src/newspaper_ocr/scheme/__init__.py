@@ -1,0 +1,10 @@
+"""The as-reocr production scheme (issue #110), with newspaper-ocr alone.
+
+The scheme reads region crops from many pages against one OCR server (GLM-OCR on vLLM), so it isn't built on the
+page-at-a-time :class:`~newspaper_ocr.pipeline.Pipeline`; it uses the library's pieces (the AS YOLO detector,
+``LayoutProcessor(overlaps="keep")``, chunking, the loop test, docTR word geometry, the ALTO writer) in the order and
+with the settings as-reocr measured:
+
+- :mod:`.reader`: reading crops on a server, with the reply capped by crop area, looping bands re-read in strips,
+  optional crop enlargement, and the implausible-text test.
+"""
