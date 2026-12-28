@@ -159,6 +159,8 @@ def test_loc_duplicates(tmp_path):
                    words=None)
     doc = json.loads((out / "0000.json").read_text())
     assert s.dup_tokens == 3 and doc["regions"][1]["text"].strip() == "more text below"
+    assert doc["regions"][1]["raw_text"] == "BRIDGE BONDS TODAY\nmore text below"
+    assert doc["regions"][1]["fixes"] == ["duplicates:n=3"] and "raw_text" not in doc["regions"][0]
 
 
 def test_cli(tmp_path, monkeypatch):
@@ -893,3 +895,8 @@ def test_trim_spill_step(tmp_path):
                    reader=Spill(concurrency=2), words=Words())
         doc = json.loads((out / "0000.json").read_text())
         assert doc["regions"][0]["text"] == want and doc["regions"][1]["text"] == BODY
+        if on:
+            assert doc["regions"][0]["raw_text"] == "BRIDGE BONDS The council met last"
+            assert doc["regions"][0]["fixes"] == ["spill_trim:k=4"]
+        else:
+            assert "raw_text" not in doc["regions"][0]

@@ -18,6 +18,10 @@ Such a region gets status ``described`` and no text, like ``implausible``.
 :func:`fix_page` applies either to a written page (its site JSON, ``words.json`` and pixel ALTO, kept consistent: a
 region is changed only when its words and ALTO strings are the ones being removed), and :func:`fix_tree` to a tree of
 them (``newspaper-ocr scheme-fix SITE_DIR``).
+
+The raw read survives every fix: a region whose text is changed or blanked keeps the read in ``raw_text`` (the first
+one, if fixed again) and names each rule applied in ``fixes`` (``spill_trim:k=7``, ``described``), so a later rule
+can be undone or redone from the files alone.
 """
 from __future__ import annotations
 
@@ -122,6 +126,16 @@ def _tail_words(wreg, k: int):
     return flat[-k:] if k <= len(flat) else None
 
 
+def _record_fix(r: dict, fix: str) -> None:
+    """Keep the region's raw read (once) and name the fix."""
+    r.setdefault("raw_text", r.get("text", ""))
+    r["fixes"] = r.get("fixes", []) + [fix]
+
+
+def _trimmed_before(r: dict) -> bool:
+    return "spill" in r.get("flags", []) or any(f.startswith("spill_trim") for f in r.get("fixes", []))
+
+
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
              describe: bool = False) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
@@ -147,7 +161,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     if trim:
         for i, k in sorted(find_spills(regions).items()):
             r = regions[i]
-            if "spill" in r.get("flags", []):
+            if _trimmed_before(r):
                 continue                                 # trimmed before: a repeated tail stays
             toks = r["text"].split()
             gone, kept = [_norm(t) for t in toks[-k:]], [_norm(t) for t in toks[:-k]]
@@ -167,8 +181,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                     (not done_alto and any(st for _, _, st in strings[-k - 1:])):
                 changes.append(dict(region=i, kind="spill", k=k, skipped="hyphenated word at the cut"))
                 continue
+            _record_fix(r, f"spill_trim:k={k}")
             r["text"] = trim_tail(r["text"], k)
-            r["flags"] = r.get("flags", []) + ["spill"]
             if not done_words:
                 tail = set(_tail_words(wreg, k))
                 wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in tail]
@@ -189,8 +203,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                     changes.append(dict(region=i, kind="described", skipped="words or ALTO don't match"))
                     continue
                 changes.append(dict(region=i, kind="described", text=r["text"]))
+                _record_fix(r, "described")
                 r["text"], r["status"] = "", "described"
-                r["flags"] = [f for f in r.get("flags", []) if f != "described"] + ["described"]
                 words_doc["regions"] = [x for x in words_doc["regions"] if x.get("i") != i]
                 if strings:
                     alto = _drop_block(alto, block_of[i])
