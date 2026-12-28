@@ -1136,3 +1136,10 @@ def test_gpu_prep_and_reco_amp_default_to_auto():
         wg.DoctrWords(reco_amp="yes")
     w2 = pickle.loads(pickle.dumps(w))
     assert (w2.gpu_prep, w2.reco_amp) == ("auto", "auto")
+
+
+def test_census_drops_a_stuttered_line():
+    t = "market at 28@26.\nOffered freely with a weak\nmailket at 28@26.\nCORN MEAL easy at $1.40"
+    out, n = wg._drop_repeated_lines(t)
+    assert n == 1 and out == "market at 28@26.\nOffered freely with a weak\nCORN MEAL easy at $1.40"
+    assert wg._drop_repeated_lines("Lot 1\nLot 1\nthe same the same")[1] == 0      # short lines are left alone

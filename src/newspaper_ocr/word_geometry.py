@@ -1326,6 +1326,22 @@ def _dictionary_share(tokens: list[str]) -> tuple[int, float]:
     return n, (n / len(words) if words else 0.0)
 
 
+def _drop_repeated_lines(text: str, min_tokens: int = 3, alike: float = 0.85) -> tuple[str, int]:
+    """*text* without lines that repeat an earlier one (3+ tokens, 85%+ alike: a read that stutters, "market
+    at 28@26." twice with a line between), and how many were dropped."""
+    kept, seen, dropped = [], [], 0
+    for ln in (text or "").split("\n"):
+        key = " ".join(token_key(t) for t in ln.split() if token_key(t))
+        if len(key.split()) >= min_tokens and any(
+                SequenceMatcher(None, key, k, autojunk=False).ratio() >= alike for k in seen):
+            dropped += 1
+            continue
+        if len(key.split()) >= min_tokens:
+            seen.append(key)
+        kept.append(ln)
+    return "\n".join(kept), dropped
+
+
 def _census_inside(regions: list[Region], detected: list[DetWord], read, stats, min_words: int,
                    support: float = 0.9, cover: float = 0.5, min_dict: int = 6, dict_share: float = 0.6,
                    clean_read: float = 0.85, clean_support: float = 0.3, clean_cover: float = 0.45,
@@ -1408,6 +1424,9 @@ def _census_inside(regions: list[Region], detected: list[DetWord], read, stats, 
                   min(rb[2], max(b.x1 for b in g) + h / 2), min(rb[3], max(b.y1 for b in g) + h / 3))
             t, got_r = read(gb)
             stats["inside blocks read"] += 1
+            t, dropped = _drop_repeated_lines(t)
+            if dropped:
+                stats["inside read lines dropped as repeats"] += dropped
             nt = _tokens(t)
             blk.update(read=t, read_status=got_r.status, crop=[round(v) for v in gb])
             if not (t and nt and got_r.status == "ok"):
