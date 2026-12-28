@@ -84,6 +84,8 @@ def test_fix_page_keeps_the_three_files_consistent(tmp_path):
     assert counts["spill"] == 1 and counts["spill_words"] == 8 and counts["pages_changed"] == 1
     doc = json.loads((d / "page_01.json").read_text())
     assert doc["regions"][0]["text"] == "Boxing Instructor at Jones' A. C." and doc["regions"][1]["text"] == BODY
+    assert doc["regions"][0]["raw_text"] == HEAD and doc["regions"][0]["fixes"] == ["spill_trim:k=8"]
+    assert "raw_text" not in doc["regions"][1]                         # untouched regions carry nothing new
     words = json.loads((d / "page_01.words.json").read_text())
     head_words = [w[4] for ln in words["regions"][0]["lines"] for w in ln]
     assert head_words == "Boxing Instructor at Jones' A. C.".split()
@@ -127,6 +129,7 @@ def test_dry_run_and_descriptions(tmp_path):
     assert counts["described"] == 1
     doc = json.loads((d / "page_01.json").read_text())
     assert doc["regions"][1]["status"] == "described" and doc["regions"][1]["text"] == ""
+    assert doc["regions"][1]["raw_text"] == desc and doc["regions"][1]["fixes"] == ["described"]
     assert [r["i"] for r in json.loads((d / "page_01.words.json").read_text())["regions"]] == [0]
     assert (d / "page_01.xml").read_text().count("<TextBlock ") == 1
     # its ALTO gone already (not this page's): left alone
@@ -144,6 +147,7 @@ def test_scheme_steps(tmp_path):
                        {(0, 0): Read("BIG SALE"), (1, 0): Read("A farm scene with a barn and a fence.")}, None,
                        describe=True)
     assert out["json"]["regions"][1]["status"] == "described" and out["alto"].count("<TextBlock ") == 1
+    assert out["json"]["regions"][1]["raw_text"] == "A farm scene with a barn and a fence."
     assert P.get("newsprint-2026").trim_spill is False and P.get("newsprint-2026").blank_descriptions is False
 
 
@@ -164,13 +168,13 @@ def test_fixer_finishes_an_interrupted_run_and_is_idempotent(tmp_path):
     (d / "page_01.xml").write_text(alto)
     assert F.fix_tree(tmp_path / "site")["spill"] == 1                 # the page JSON is brought into line
     doc = json.loads((d / "page_01.json").read_text())
-    assert doc["regions"][0]["text"] == "Boxing Instructor at Jones' A. C." and "spill" in doc["regions"][0]["flags"]
+    assert doc["regions"][0]["text"] == "Boxing Instructor at Jones' A. C." and doc["regions"][0]["raw_text"] == HEAD
     assert F.fix_tree(tmp_path / "site")["spill"] == 0                 # flagged: never trimmed twice
 
 
 def test_repeated_tail_trimmed_once(tmp_path):
     rep = "Head one two three one two three"
-    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text=rep, flags=["spill"]),
+    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text=rep, fixes=["spill_trim:k=3"]),
             dict(label="article", bbox=(100, 140, 500, 800), text="one two three end")]
     doc, _, _, changes = F.fix_page(dict(regions=regs), dict(regions=[]), "<alto><softwareName>newspaper-ocr"
                                     "</softwareName><MeasurementUnit>pixel</MeasurementUnit></alto>")

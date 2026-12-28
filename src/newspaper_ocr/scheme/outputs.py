@@ -82,6 +82,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
             regions.append(dict(bbox=box, label=g.label, text=t, status=status, article=ids[ai]))
             if flags:
                 regions[-1]["flags"] = flags
+            if getattr(r, "fixes", None):                # fixed while reading: the raw read and the rules kept
+                regions[-1].update(raw_text=getattr(r, "raw_text", ""), fixes=list(r.fixes))
             if t:
                 lay_regs.append(Region(bbox=BBox(*box), image=None, label=g.label, text=t, confidence=1.0, id=str(i)))
     detected = (words(image, regions=[(r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1) for r in lay_regs],
@@ -97,8 +99,9 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
             share = sum(w.source == "anchor" for w in ws) / len(ws) if ws and words is not None else None
             reg = regions[int(r.id)]
             if is_description(r.text, r.label, share):
+                reg.setdefault("raw_text", reg["text"])
+                reg["fixes"] = reg.get("fixes", []) + ["described"]
                 reg.update(text="", status="described")
-                reg["flags"] = reg.get("flags", []) + ["described"]
             else:
                 keep.append(r)
         lay.regions = keep

@@ -922,7 +922,7 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
   barn...") is blanked, with status `described`.
 
 `scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
-ALTO strings are the ones being removed, trimmed regions are flagged `spill` and never trimmed twice, and only
+ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
 
 ### Batch runs

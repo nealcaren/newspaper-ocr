@@ -1162,7 +1162,13 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
             census = detected_census(page_words(img, regions=boxes, outside=False))
         if census:
             texts, found = remove_duplicates(p.articles, {kk: r.text for kk, r in by_key.items()}, census)
+            removed = Counter()
+            for x in found["runs"]:
+                removed[x["key"]] += x["tokens"]
             for kk, r in by_key.items():
+                if texts[kk] != r.text:                     # the raw read survives; the fix is named
+                    r.raw_text = getattr(r, "raw_text", None) or r.text
+                    r.fixes = list(getattr(r, "fixes", None) or []) + [f"duplicates:n={removed[kk]}"]
                 r.text = texts[kk]
             dup = sum(x["tokens"] for x in found["runs"])
         if profile.trim_spill:                         # a heading's spill of the line below it
@@ -1173,8 +1179,9 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                     for k, g in zip(keys, (g for art in p.articles for g in art))]
             for i, k in find_spills(regs).items():
                 r = by_key[keys[i]]
+                r.raw_text = getattr(r, "raw_text", None) or regs[i]["text"]   # the raw read survives (the first)
+                r.fixes = list(getattr(r, "fixes", None) or []) + [f"spill_trim:k={k}"]
                 r.text = trim_tail(regs[i]["text"], k)
-                r.flags = list(getattr(r, "flags", []) or []) + ["spill"]   # marked: the fixer leaves it alone
         rel = Path(stem).relative_to(outdir).as_posix()
         page_path = (p.rel if p.rel is not None else p.source.name if root is None
                      else Path(p.source).resolve().relative_to(root.resolve()).as_posix())
