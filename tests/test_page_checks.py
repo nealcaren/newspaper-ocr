@@ -212,6 +212,25 @@ def test_sentence_that_goes_on_past_a_listed_one_is_not_cut_in_half():
     assert remove_messages(xml) == (xml, [])
 
 
+@pytest.mark.parametrize("items", [[""], [" John Doe", " Mary Smith"]])
+def test_list_the_model_ran_on_with_goes(items):
+    loop = " ".join(f"{n + 1}.{items[n % len(items)]}" for n in range(40))
+    xml = _alto(_region(["THE NEW YORKER", BLURRY, loop], 100, 100, wc=0.2))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "THE NEW YORKER"} and log[0]["text"] == [BLURRY, loop]
+    alone = _alto(_region([loop], 100, 100, wc=0.2))                  # without a message it is not touched
+    assert remove_messages(alone) == (alone, [])
+
+
+def test_real_numbered_list_beside_a_message_stays():
+    words = "apples pears plums figs dates limes lemons grapes quinces melons cherries peaches".split()
+    names = " ".join(f"{n + 1}. {w}" for n, w in enumerate(words))
+    detected = " ".join(f"{n + 1}." for n in range(12))
+    for text, wc in ((names, 0.2), (detected, 1.0)):
+        xml = _alto(_region([BLURRY, text], 100, 100, wc=lambda k, i: wc if k else 0.2))
+        assert _blocks(remove_messages(xml)[0]) == {"TB.1": text}
+
+
 def test_check_files_logs_messages_with_their_page(tmp_path):
     page = tmp_path / "site/paper/1920/1920-05-01/page_02.xml"
     page.parent.mkdir(parents=True)

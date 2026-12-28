@@ -1088,9 +1088,10 @@ under `--outdir`, and adds a line per page to the log. The files it reads are ne
 provided is too blurry to accurately recognize any text.") instead of reading it. A sentence goes when it is one of those
 listed in `refusal_sentences.py`, word for word, and at most one in five of its words was detected on the page (`WC`
 1.00). In a block with such a sentence, others that go on about the image ("It appears to be a page from a book or a
-report.") go too if none of their words was detected. Everything that goes is in the log's `messages`: the page, the
+report.") go too if none of their words was detected, and so does a list the model ran on with ("1. 2. 3. ..." up to
+841, or "1. John Doe 2. Mary Smith" over and over). Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
-(823 blocks, about 31,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
+(823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
 of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions
 of a picture alone ("The image shows two people walking") are left, because a caption could say that; from 12 words up
 they are normally listed as suspects.

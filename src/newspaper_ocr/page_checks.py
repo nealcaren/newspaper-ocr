@@ -293,6 +293,38 @@ _MORE = re.compile(r"(it appears (to be|this|that)|due to the |"
 _STOP = re.compile(r"[.!?:][\"'”’)\]*]*$")
 
 
+_NUMBER = re.compile(r"(\d{1,4})[.)]")
+
+
+def _counting(toks: list[_Token], text: list[str]) -> list[tuple[int, int]]:
+    """Lists the model ran on with: ten or more numbers in a row ("1. 2. 3. ...") with nothing after them, or
+    the same few items over and over ("1. John Doe 2. Mary Smith 3. John Doe ..."), no word of them detected."""
+    nums = [int(m[1]) if (m := _NUMBER.fullmatch(s)) else None for s in text]
+    out, i = [], 0
+    while i < len(toks):
+        chain = [i] if nums[i] is not None else []
+        while chain:
+            k = chain[-1]
+            nxt = next((j for j in range(k + 1, min(k + 10, len(toks))) if nums[j] == nums[k] + 1), None)
+            if nxt is None:
+                break
+            chain.append(nxt)
+        end = i + 1
+        if len(chain) >= 10:
+            items = [" ".join(text[a + 1:z]) for a, z in zip(chain, chain[1:])]
+            stop = chain[-1] + 1
+            for item in sorted(set(items), key=len, reverse=True):       # the last number's own item
+                n = len(item.split())
+                if n and " ".join(text[stop:stop + n]) == item:
+                    stop += n
+                    break
+            if len(set(items)) <= 0.2 * len(items) and all(w.wc < 0.995 for t in toks[i:stop] for w in t.words):
+                out.append((i, stop))
+                end = stop
+        i = end
+    return out
+
+
 def _messages(b: _Block, known: dict) -> list[tuple[int, int]]:
     """Where *b* holds the model's messages: (first, last + 1) token of each."""
     toks = b.tokens
@@ -345,6 +377,11 @@ def _messages(b: _Block, known: dict) -> list[tuple[int, int]]:
             taken |= set(range(i, j + 1))
             i = j
         i += 1
+    # and the lists it ran on with
+    for i, j in _counting(toks, text):
+        if not taken & set(range(i, j)):
+            found.append((i, j))
+            taken |= set(range(i, j))
     # nothing but rules, bullets and list numbers left: they came with the message
     if all(i in taken or re.fullmatch(r"[-–—*•_.|/]+|\d{1,2}[.)]", text[i]) and toks[i].words[0].wc < 0.995
            for i in range(len(toks))):
@@ -359,8 +396,9 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     lists, word for word, and the word detector did not find its words on the
     page.  In a block that holds one, a further sentence that goes on about the
     image ("It appears to be a grayscale photograph of ...") goes too if no
-    word of it was detected, and so does a list number or rule when nothing
-    else is left.  Returns the new text and one record per block: ``block``,
+    word of it was detected.  So does a list the model ran on with (ten or more
+    numbers with nothing after them, or with the same few items over and over),
+    and a list number or rule when nothing else is left.  Returns the new text and one record per block: ``block``,
     ``lines``, ``words``, ``whole`` and the ``text`` that went, a passage each.
     """
     blocks, log = _parse(xml), []

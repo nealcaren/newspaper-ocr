@@ -727,7 +727,7 @@ REFUSALS = (
     'The faces of the individuals are not clearly visible due to the blurry quality of the image.',
     'The background is a grayscale image with a blurred effect.',
     'It appears to be a page from a document or a book with a header or title, but the content is not clearly visible.',
-    # GLM-OCR, finished Dangerous Press pages (65,785 pages), left in by the ones above: 216
+    # GLM-OCR, finished Dangerous Press pages (65,785 pages), left in by the ones above: 229
     'The text is likely a title or a heading, but it is not clearly visible.',
     'The image is likely a placeholder for a document or a page.',
     'There are no discernible features or elements that can be clearly identified.',
@@ -944,4 +944,17 @@ REFUSALS = (
     'It appears to be a grayscale image with a rough texture, possibly a close-up of a surface with cracks or peeling.',
     'The text is likely a title or heading, but it is not clearly visible.',
     'The image is a grayscale photo of a blank space.',
+    'It appears to be a grayscale photograph of a building or structure with a large window or balcony.',
+    'It appears to be a grayscale photograph with a blurry background and some indistinct shapes.',
+    'It appears to be a grayscale sketch of a building with a sloped roof.',
+    'It appears to be a grayscale photograph of a person wearing a skirt.',
+    'It appears to be a grayscale photograph of a dense area with foliage, possibly a garden or a park.',
+    'It appears to be a grayscale image with a pattern that could be part of a document or a graphic design.',
+    'It appears to be a grayscale photograph of a building or a scene with architectural features.',
+    'It appears to be a grayscale photograph of a building or structure with a dark interior.',
+    'There are no discernible words, symbols, or text that can be clearly identified.',
+    'It appears to be a grayscale photograph of a room with a large window, a desk, and some furniture.',
+    'It appears to be a grayscale photograph of a helmet on a surface, possibly a table or a desk.',
+    'It appears to be a grayscale photograph of a room with a ladder leaning against a wall.',
+    'It appears to be a grayscale image with a scattered overlay of dark spots.',
 )
