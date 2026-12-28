@@ -94,11 +94,12 @@ class Profile:
         return (f"Profile {self.name} ({self.version}): crops scaled {used}, {self.band}-px bands, "
                 f"{self.small}-px strip re-reads, reply capped by crop area" + (f"; changed: {changed}" if changed else ""))
 
-    def vllm_command(self, port: int = 8000) -> str:
-        """The ``vllm serve`` command the profile was measured with (vLLM 0.31+)."""
+    def vllm_command(self, port: int = 8000, gpu_memory: float | None = None) -> str:
+        """The ``vllm serve`` command the profile was measured with (vLLM 0.31+).  *gpu_memory* overrides its GPU
+        memory share: with docTR on the same GPU, about 0.7 (and docTR capped near 0.2)."""
         return (f"vllm serve {self.model_id} --served-model-name {self.model} --port {port} "
                 f"--speculative-config '{{\"method\": \"mtp\", \"num_speculative_tokens\": {self.mtp_tokens}}}' "
-                f"--gpu-memory-utilization {self.gpu_memory_utilization} --max-model-len 16384 "
+                f"--gpu-memory-utilization {gpu_memory or self.gpu_memory_utilization} --max-model-len 16384 "
                 f"--max-num-seqs {self.max_num_seqs} --limit-mm-per-prompt '{{\"image\": 1}}'")
 
 

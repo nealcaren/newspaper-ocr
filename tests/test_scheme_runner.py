@@ -116,7 +116,7 @@ def test_scale_and_layout_errors(tmp_path):
 
 def test_server_failure_stops_the_run(tmp_path):
     from newspaper_ocr.scheme.reader import ServerFailing
-    pages = _pages(tmp_path, 1)
+    pages = _pages(tmp_path, 12)                                      # 24 regions: past the guard's first 20
 
     class Dead(Server):
         def _post(self, body):
@@ -239,7 +239,7 @@ def test_worker_window_keeps_order_and_bounds(tmp_path, monkeypatch):
         live[0] += 1
         peak[0] = max(peak[0], live[0])
         return real(s, profile, Det())
-    monkeypatch.setattr(runner, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(runner, "ProcessPoolExecutor", lambda n, mp_context=None: ThreadPoolExecutor(n))
     monkeypatch.setattr(runner, "prepare", counted)
     seen = []
 
@@ -247,9 +247,9 @@ def test_worker_window_keeps_order_and_bounds(tmp_path, monkeypatch):
         live[0] -= 1                                                  # a page leaves the buffer when it's written
         seen.append(rec["source"])
     s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=2, reader=Server(concurrency=2), words=None,
-                   pages_per_batch=2, on_page=on_page)
-    assert s.counts == {"ok": 9} and seen == [str(p) for p in pages]
-    assert peak[0] <= 2 * 2 + 2 + 2                                   # the window plus a batch being read and written
+                   pages_in_flight=3, on_page=on_page)
+    assert s.counts == {"ok": 9} and sorted(seen) == [str(p) for p in pages]
+    assert peak[0] <= 8 + 3 + 1                                       # pages in layout ahead, plus those in flight
 
 
 def test_name_clashes_across_shards_and_types(tmp_path):
@@ -287,7 +287,8 @@ def test_auto_scale(tmp_path):
         runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
     s = runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=Small(), log_path=log)
     assert s.counts == {"ok": 2}
-    assert [json.loads(x)["scale"] for x in log.read_text().splitlines()] == [2, 1]
+    scales = {json.loads(x)["source"]: json.loads(x)["scale"] for x in log.read_text().splitlines()}
+    assert [scales[str(q)] for q in pages] == [2, 1]
     assert (1168, 128) in server.sizes and (584, 64) in server.sizes  # page 0's crops enlarged, page 1's not
     doc = json.loads((tmp_path / "o" / "0000.json").read_text())
     assert doc["pipeline"]["crop_scale"] == 2 and "auto (2x on this page)" in (tmp_path / "o" / "0000.alto.xml").read_text()
@@ -314,3 +315,54 @@ def test_auto_scale_median_and_errors(tmp_path):
                    reader=Server(concurrency=2), words=None)
     assert "crop_scale" not in json.loads((tmp_path / "o2" / "0000.json").read_text())["pipeline"]
     assert doc["pipeline"]["crop_scale"] == 2                         # Words are 15 px tall
+
+
+def test_streaming_no_barrier_and_unread_pages(tmp_path):
+    import threading
+    import time as _t
+    pages = _pages(tmp_path, 6)
+    slow = threading.Event()
+
+    class Slow(Server):                                               # page 0's crops take long; the rest are quick
+        def _post(self, body):
+            url = body["messages"][0]["content"][0]["image_url"]["url"]
+            im = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+            if im.getpixel((2, 2)) < 128:
+                slow.wait(5)
+            return super()._post(body)
+    im = Image.open(pages[0]).convert("RGB")
+    ImageDraw.Draw(im).rectangle((0, 30, 600, 400), fill=(60, 60, 60))   # dark crops mark page 0
+    im.save(pages[0])
+    seen = []
+
+    def on_page(rec):
+        seen.append(rec["source"])
+        if len(seen) == 5:
+            slow.set()                                                # the others finished while page 0 was out
+    t0 = _t.monotonic()
+    s = runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Slow(concurrency=8), words=None, pages_in_flight=6, on_page=on_page)
+    assert s.counts == {"ok": 6} and seen[-1] == str(pages[0]) and _t.monotonic() - t0 < 4
+
+    class Half(Server):                                               # page 1's reads all fail; the rest succeed
+        def _post(self, body):
+            url = body["messages"][0]["content"][0]["image_url"]["url"]
+            if Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).getpixel((2, 2)) < 128:
+                raise OSError("bad crop")
+            return super()._post(body)
+    s = runner.run(pages, tmp_path / "o2", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Half(concurrency=4), words=None)
+    assert s.counts == {"ok": 5, "error": 1} and not (tmp_path / "o2" / "0000.json").exists()
+
+
+def test_a_broken_callback_stops_the_run_instead_of_hanging(tmp_path):
+    import time as _t
+    pages = _pages(tmp_path, 4)
+
+    def boom(rec):
+        raise OSError("disk full")
+    t0 = _t.monotonic()
+    with pytest.raises(OSError):
+        runner.run(pages, tmp_path / "o", P.get("newsprint-2026"), workers=0, detector=Det(),
+                   reader=Server(concurrency=2), words=None, on_page=boom)
+    assert _t.monotonic() - t0 < 10

@@ -395,13 +395,21 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
 @click.option("--skip-existing", is_flag=True, help="Leave pages whose .json exists")
 @click.option("--log", "log_path", default=None, type=click.Path(), help="Append one JSON line per page")
-@click.option("--workers", type=int, default=4, help="Layout processes")
-@click.option("--pages-per-batch", type=int, default=32, help="Pages whose crops are read together")
+@click.option("--workers", type=int, default=None,
+              help="Layout processes (default: the job's CPUs, SLURM_CPUS_PER_TASK or all, less 4)")
+@click.option("--pages-in-flight", "--pages-per-batch", "pages_in_flight", type=int, default=64,
+              help="Pages between layout and written files at once (their crops stream to the server)")
+@click.option("--gpu-threads", type=int, default=2, help="Threads for docTR work (word detection, placement, files)")
+@click.option("--doctr-gpu-fraction", type=float, default=None,
+              help="Cap docTR's share of the GPU's memory (sharing it with vLLM: about 0.2, vLLM at 0.7)")
+@click.option("--vllm-memory", type=float, default=None,
+              help="With --print-vllm-command: the server's GPU memory share (0.7 beside docTR)")
 @click.option("--no-words", is_flag=True, help="No docTR word positions (no GPU needed besides the server)")
 @click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, input_root, files_from, shard,
-           skip_existing, log_path, workers, pages_per_batch, no_words, image_source, print_vllm_command):
+           skip_existing, log_path, workers, pages_in_flight, gpu_threads, doctr_gpu_fraction, vllm_memory, no_words,
+           image_source, print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
       vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
@@ -416,8 +424,16 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
     over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency).items() if v is not None}
     prof = P.get(profile_name, **over)
     if print_vllm_command:
-        click.echo(prof.vllm_command())
+        click.echo(prof.vllm_command(gpu_memory=vllm_memory))
         return
+    if workers is None:
+        import os
+        cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
+        workers = max(1, cpus - 4)
+    if doctr_gpu_fraction is not None:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.set_per_process_memory_fraction(doctr_gpu_fraction)
     from newspaper_ocr.scheme.runner import run
     pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
     if not pages:
@@ -430,7 +446,8 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         click.echo(line, err=True)
 
     summary = run(pages, outdir, prof, server, input_root=input_root, skip_existing=skip_existing, log_path=log_path,
-                  shard=_parse_shard(shard) if shard else None, pages_per_batch=pages_per_batch, workers=workers,
+                  shard=_parse_shard(shard) if shard else None, pages_in_flight=pages_in_flight, workers=workers,
+                  gpu_threads=gpu_threads,
                   words=None if no_words else "auto", on_page=progress, image_source=image_source)
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}; {summary.regions} regions, "

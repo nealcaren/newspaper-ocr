@@ -855,8 +855,14 @@ newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --
 
 Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
 `--concurrency`). `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
-pixels. Layout runs on the CPU in `--workers` processes. The crops of `--pages-per-batch` pages are read together,
-with 384 requests in flight, while the previous batch's files are written.
+pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs less 4). Pages stream:
+- each page's crops go to the server as soon as its layout is done
+- up to `--pages-in-flight` pages (64) are on their way at once, with 384 requests in flight
+- docTR work (the `auto` scale's word detection, word placement, the files) runs meanwhile in `--gpu-threads`
+  threads
+
+With vLLM and docTR on one GPU, cap docTR (`--doctr-gpu-fraction 0.2`) and give the server about 0.7
+(`--print-vllm-command --vllm-memory 0.7`).
 
 ### Batch runs
 
