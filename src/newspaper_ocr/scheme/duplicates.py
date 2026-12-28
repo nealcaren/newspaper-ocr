@@ -11,7 +11,10 @@ stretch in the same order, and none of them is removable itself.
 
 The census is LoC's ALTO words where a page has them (:func:`alto_census`) or docTR's detected words
 (:func:`detected_census`: with region scope, overlapping boxes each detect the same print, so two words overlapping
-by IoU 0.5+ count once).  The LoC census is the one as-reocr measured; the docTR one is untested against it.
+by IoU 0.5+ count once).  On 317 production pages with LoC ALTO, the LoC census gave exactly as-reocr's QA v6 runs;
+the docTR one found 62% of LoC's runs but only 37% of its own were LoC's (568 runs against 340), so it is
+**experimental: not for removing text** until its extra runs are checked on the images (same print detected twice
+through differently cut crops is the suspect).
 """
 from __future__ import annotations
 

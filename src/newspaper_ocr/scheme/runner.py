@@ -44,6 +44,8 @@ class Prepared:
     crops: list
     seconds: float
     error: str | None = None
+    scale: int | None = None          # the page's crop enlargement
+    words: list | None = None         # its detected words, when they were needed before reading (scale "auto")
 
 
 def prepare(source, profile: Profile, detector=None) -> Prepared:
@@ -150,13 +152,17 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     sources = [Path(s) for s in shard_inputs(sources, shard)]
     if profile.duplicates == "detected" and words is None:
         raise ValueError('duplicates="detected" needs the word detector (not --no-words)')
+    auto = profile.scale == "auto"
+    if auto and words is None:
+        raise ValueError('scale="auto" needs the word detector (not --no-words)')
     summary = Summary()
     if skip_existing:
         todo = [s for s in sources if not _out(out_stem(s, outdir, root), ".json").exists()]
         summary.counts["skipped"] += len(sources) - len(todo)
         sources = todo
     if reader is None:
-        reader = ServerReader(url, model=profile.model, prompt=profile.prompt, scale=profile.scale, band=profile.band,
+        reader = ServerReader(url, model=profile.model, prompt=profile.prompt, scale=1 if auto else profile.scale,
+                              band=profile.band,
                               overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap,
                               concurrency=profile.concurrency)
     if words == "auto":
@@ -216,7 +222,25 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     try:
         pending = None                                     # (batch, future of its reads)
         for batch in gen:
-            fut = one.submit(reader.read_all, [c.jpeg for p in batch for c in p.crops], ex)
+            kept = []
+            for p in batch:
+                if not auto:
+                    p.scale = profile.scale
+                    kept.append(p)
+                    continue
+                try:                                       # the page's words, before reading: their height sets it
+                    boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+                    p.words = words(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
+                    p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+                    kept.append(p)
+                except Exception as e:  # noqa: BLE001 - one bad page must not end the run
+                    record(dict(source=str(p.source), status="error", stage="words", error=f"{type(e).__name__}: {e}"))
+            batch = kept
+            if not batch:
+                continue
+            crops = [c.jpeg for p in batch for c in p.crops]
+            fut = (one.submit(reader.read_all, crops, ex, [p.scale for p in batch for _ in p.crops]) if auto
+                   else one.submit(reader.read_all, crops, ex))
             if pending is not None:
                 _finish(*pending, profile, outdir, root, words, record, summary, image_source)
             pending = (batch, fut)
@@ -240,6 +264,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
 
 
 def _finish(batch, fut, profile, outdir, root, words, record, summary, image_source=""):
+    auto = profile.scale == "auto"
     """A read batch's pages: duplicates, word positions and files (the batch's reads raise if the server failed)."""
     from PIL import Image
     from newspaper_ocr.scheme.duplicates import alto_census, remove_duplicates
@@ -255,13 +280,19 @@ def _finish(batch, fut, profile, outdir, root, words, record, summary, image_sou
             by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
             dup = 0
             img = load_page(p.source, profile)
+            page_words = words
+            if p.words is not None:                        # found before reading: the regions' words, reused
+                def page_words(image, regions=None, outside=False, _w=p.words):
+                    # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
+                    return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
+                                                 and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
             census = None
             if profile.duplicates == "loc" and (alto := _loc_alto(p.source)) is not None:
                 census = alto_census(alto.read_bytes(), *p.size)
             elif profile.duplicates == "detected" and words is not None:
                 from newspaper_ocr.scheme.duplicates import detected_census
                 boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-                census = detected_census(words(img, regions=boxes, outside=False))
+                census = detected_census(page_words(img, regions=boxes, outside=False))
             if census:
                 texts, found = remove_duplicates(p.articles, {kk: r.text for kk, r in by_key.items()}, census)
                 for kk, r in by_key.items():
@@ -269,10 +300,12 @@ def _finish(batch, fut, profile, outdir, root, words, record, summary, image_sou
                 dup = sum(x["tokens"] for x in found["runs"])
             rel = Path(stem).relative_to(outdir).as_posix()
             page_path = p.source.name if root is None else Path(p.source).resolve().relative_to(root.resolve()).as_posix()
-            out = page_outputs(img, p.articles, by_key, words, article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
+            out = page_outputs(img, p.articles, by_key, page_words,
+                               article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
                                page_path=page_path, image_source=image_source + page_path if image_source else "",
-                               pipeline=profile.pipeline(), file_name=p.source.name,
-                               alto_settings=profile.alto_settings())
+                               pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
+                               file_name=p.source.name,
+                               alto_settings=profile.alto_settings(p.scale))
             _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
             _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
             _write(_out(stem, ".alto.xml"), out["alto"])
@@ -283,7 +316,7 @@ def _finish(batch, fut, profile, outdir, root, words, record, summary, image_sou
             flags = Counter(f for r in regs for f in r.get("flags", []))
             record(dict(source=str(p.source), output=str(_out(stem, ".json")), status="ok",
                         seconds=round(p.seconds + time.monotonic() - t0, 2), regions=len(regs),
-                        articles=len(p.articles), words=sum(out["sources"].values()), dup_tokens=dup,
+                        articles=len(p.articles), words=sum(out["sources"].values()), dup_tokens=dup, scale=p.scale,
                         errors=sum(r["status"] == "error" for r in regs),
                         implausible=sum(r["status"] == "implausible" for r in regs), flags=dict(flags)))
         except Exception as e:  # noqa: BLE001

@@ -854,7 +854,7 @@ newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --
 ```
 
 Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
-`--concurrency`). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
+`--concurrency`). `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
 pixels. Layout runs on the CPU in `--workers` processes. The crops of `--pages-per-batch` pages are read together,
 with 384 requests in flight, while the previous batch's files are written.
 
