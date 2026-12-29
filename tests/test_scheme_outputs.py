@@ -58,6 +58,8 @@ def test_files_and_flags():
         ("article", "error", "x/a2")]
     assert regs[1]["text"] == TEXT and regs[1]["flags"] == ["reread"]
     assert regs[2]["text"] == "" and regs[2]["flags"] == ["implausible"]
+    assert regs[2]["raw_text"] == "An invented paragraph of fluent text." and regs[2]["fixes"] == ["implausible"]
+    assert "raw_text" not in regs[1] and "fixes" not in regs[0]
     assert "flags" not in regs[0] and "flags" not in regs[3]
     assert out["json"]["pipeline"] == {"profile": "newsprint-2026"} and out["json"]["width"] == 900
     assert det.asked == ([(10, 10, 800, 40), (10, 50, 800, 100)], False)     # only regions with text

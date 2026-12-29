@@ -10,8 +10,8 @@ returns:
     The site's format (dangerouspress-viewer ``src/lib/ocr-text.ts``): ``{page_path, image_source, width, height,
     processed_at, ocr_backend, pipeline, regions: [{bbox, label, text, status, article[, flags]}]}``, regions in
     reading order (articles in order, each article's boxes in order).  ``status`` is ``ok``, ``error`` (the read
-    failed) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, the region
-    stays, since indices are links).
+    failed) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
+    ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).
 ``words``
     The viewer's word boxes: ``{width, height, regions: [{i, lines: [[[x0, y0, x1, y1, text, wc, whole?], ...]]}]}``,
     ``i`` an index into ``json``'s regions; ``wc`` 100 anchored on a detected word, 80 fitted between anchors, 50 on
@@ -75,15 +75,18 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
             failed = r is None or any(str(f).startswith("error") for f in getattr(r, "flags", []) or [])
             status = "error" if failed else "ok"
             flags = _flags(r)
-            if implausible(t, box):
+            raw, fixes = getattr(r, "raw_text", None), list(getattr(r, "fixes", None) or [])
+            if implausible(t, box):                      # blanked, but the raw read survives (as for every fix)
+                raw = raw or t
+                fixes.append("implausible")
                 status, t = "implausible", ""
                 flags.append("implausible")
             i = len(regions)
             regions.append(dict(bbox=box, label=g.label, text=t, status=status, article=ids[ai]))
             if flags:
                 regions[-1]["flags"] = flags
-            if getattr(r, "fixes", None):                # fixed while reading: the raw read and the rules kept
-                regions[-1].update(raw_text=getattr(r, "raw_text", ""), fixes=list(r.fixes))
+            if fixes:                                    # changed after reading: the raw read and the rules kept
+                regions[-1].update(raw_text=raw or "", fixes=fixes)
             if t:
                 lay_regs.append(Region(bbox=BBox(*box), image=None, label=g.label, text=t, confidence=1.0, id=str(i)))
     detected = (words(image, regions=[(r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1) for r in lay_regs],
