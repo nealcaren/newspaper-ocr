@@ -264,16 +264,15 @@ be added to the list. A region left with nothing else is blanked (status
 sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
 sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
 
-The refusal filter also removes picture descriptions. A line that is only a
-bracketed description, `[Image of a man with a mustache and a suit]` (with an
-optional trailing period), is cut, and a region left with nothing else is
-blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image:
-...]` is kept, because Gemini uses it to wrap a picture's printed caption.
+The refusal filter also removes picture descriptions. A line that is only a bracketed description, `[Image of a man
+with a mustache and a suit]` (or `[Illustration of`, `[Picture of`, `[Portrait of`; with an optional trailing period),
+is cut, and a region left with nothing else is blanked. Only whole lines go, so a bracket inside a sentence stays.
+`[Image: ...]` is kept, because Gemini uses it to wrap a picture's printed caption.
 
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
-questions right after it go with it. Other questions about pictures are left alone, because quizzes, picture puzzles
-and photographers' adverts print them.
+questions right after it, and the model's own answers, go with it. Other questions about pictures are left alone,
+because quizzes, picture puzzles and photographers' adverts print them.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out

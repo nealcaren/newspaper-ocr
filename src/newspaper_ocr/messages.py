@@ -17,8 +17,8 @@ output, and a sentence is cut only if it is one of them (compared ignoring case,
 spacing and punctuation, except that a ":" ending matches only a ":").
 
 The one pattern: a line that is nothing but a bracketed picture description,
-``[Image of a man with a mustache and a suit]`` (an optional trailing ``.``
-allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
+``[Image of a man with a mustache and a suit]`` (or ``[Illustration of``,
+``[Picture of``, ``[Portrait of``; an optional trailing ``.`` allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
 Dangerous Press, gemma and gemini on NewsBench).  Only a whole line goes: a
 bracket inside a sentence, or a line with text after the bracket, stays.  A
 whole bracketed line that a paper did print ("[Image of the late Bishop
@@ -31,7 +31,7 @@ Stayed on First Visit to Providence.]"), so it holds text that is on the page.
 the main theme of the image? 3. ..." or "# 1. What is the purpose of this image?" and an answer.  Questions about
 pictures are common in print (quizzes, picture puzzles, photographers' adverts, sermons), so only one is a sign:
 numbered, and word for word one of :data:`QUESTIONS`.  The numbered questions that follow it in order go with it,
-whatever they ask; the answers are listed sentences.  In 10.3M Dangerous Press reads and 11.8M American Stories ones
+whatever they ask, and so does the answer standing right after a question ("The purpose of this image is to ...").  In 10.3M Dangerous Press reads and 11.8M American Stories ones
 that sentence stood in 129 regions, none of which looked like print; ~950 other regions had a question naming a picture,
 photograph or text, nearly all of them print.  Without a number it is left alone.
 
@@ -57,8 +57,8 @@ _ABBREV = re.compile(
     r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
 # A line that is only a picture description: "[Image of a man in a suit]".
-_IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
-                         re.IGNORECASE)
+_IMAGE_LINE = re.compile(r"^\s*\[\s*(?:image|illustration|picture|portrait)[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]"
+                         r"\s*\.?\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"(\d{1,4})[.)]")
 # What a message leaves behind: rules, bullets, list numbers ("1.", "1.1.").
 _LEFT = re.compile(r"[-–—*•_.|/#]+|(?:\d{1,2}[.)]){1,3}")
@@ -111,6 +111,8 @@ def is_refusal(sentence: str) -> bool:
 #: The question that gives an invented exercise away, when it has a list number (as :func:`normalize` leaves it).
 QUESTIONS = frozenset({"what is the purpose of the image", "what is the purpose of this image"})
 _ITEM_WORDS = 40                                  # an item of the exercise is at most this long
+# How its answer goes, right after the question ("The purpose of this image is to provide a clean and simple layout ...").
+_ANSWERS = (("the purpose of this image is ", "the purpose of the image is "), ("it serves as a visual guide ",))
 _ASKS = re.compile(r"(what|who|whom|whose|where|when|why|how|which|is|are|does|do|did|can|could|should|would) ")
 
 
@@ -128,6 +130,13 @@ def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
                 return j + 1
         return 0
 
+    def answered(i):                              # past the model's own answer standing at i, if one does
+        for says in _ANSWERS:
+            j = next((j for j in range(i, min(i + _ITEM_WORDS, len(text))) if _STOP.search(text[j])), None)
+            if j is not None and normalize(" ".join(text[i:j + 1])).startswith(says):
+                i = j + 1
+        return i
+
     out, i = [], 0
     while i < len(text):
         end = question(i) if number(i) is not None else 0
@@ -135,15 +144,15 @@ def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
             i += 1
             continue
         start = i - 1 if i and re.fullmatch(r"#{1,6}", text[i - 1]) else i
-        n, asked = number(i), 1
+        n, asked, end = number(i), 1, answered(end)
         while number(end) == n + 1:
             nxt = question(end)
             # the last one can be cut off ("10. How does the image")
-            if not nxt and len(text) - end <= 12 and _ASKS.match(normalize(" ".join(text[end + 1:])) + " "):
+            if not nxt and len(text) - end <= 20 and _ASKS.match(normalize(" ".join(text[end + 1:])) + " "):
                 nxt = len(text)
             if not nxt:
                 break
-            end, n, asked = nxt, n + 1, asked + 1
+            end, n, asked = answered(nxt), n + 1, asked + 1
         out.append((start, end, asked))
         i = end
     return out
@@ -269,6 +278,8 @@ def find(toks: list) -> list[tuple[int, int]]:
         i = hit or i + 1
     taken = {k for i, j in found for k in range(i, j)}
     for i, j, _ in _exercise(text):
+        while i in taken:                            # its "#" can have gone with the sentence before
+            i += 1
         if unsure(i, j) and not taken & set(range(i, j)):
             found.append((i, j))
     if not found:

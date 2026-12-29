@@ -268,6 +268,14 @@ def test_invented_exercise_goes_unless_the_detector_read_it():
     assert remove_messages(printed) == (printed, [])
 
 
+def test_exercise_whose_heading_mark_went_with_the_line_above():
+    rows = [BLURRY[:-1] + " #", "1. What is the purpose of this image?", "Flour is two dollars."]
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if k == 2 else 0.2))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Flour is two dollars."}
+    assert log[0]["words"] == len(" ".join(rows[:2]).split())        # no word counted twice
+
+
 def test_exercise_with_answers_goes_whole():
     rows = ["1. What is the purpose of this image?", "The purpose of this image is to show a list of goods.",
             "It serves as a visual aid.", "--- 1. 1.1."]

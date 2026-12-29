@@ -183,10 +183,12 @@ ANSWERED = ("# 1. What is the purpose of this image?\nThe purpose of this image 
     (LIST, "", 4),
     (LIST.replace("\n", " "), "", 4),
     ("Lodge No. 4 meets on Friday.\n" + LIST, "Lodge No. 4 meets on Friday.", 4),
-    (ANSWERED, "", 3),
-    (ANSWERED.removeprefix("# "), "", 3),                       # after markup="plain"
-    (f"{ANSWERED}\n---\n{ANSWERED}\n# 1.1.", "", 6),
+    (ANSWERED, "", 1),
+    (ANSWERED.replace("simple", "uncluttered").replace("reference", "compare"), "", 1),    # reworded
+    (ANSWERED.removeprefix("# "), "", 1),                       # after markup="plain"
+    (f"{ANSWERED}\n---\n{ANSWERED}\n# 1.1.", "", 2),
     ("1. What is the purpose of the image?\n2. Flour, $5 a barrel.", "2. Flour, $5 a barrel.", 1),
+    (ANSWERED.split("\n")[0] + "\nThe Lodge meets on Friday.", "The Lodge meets on Friday.", 1),
 ])
 def test_invented_exercise_is_cut(text, kept, cut):
     assert strip_refusals(text) == (kept, cut)
@@ -201,7 +203,8 @@ def test_invented_exercise_is_cut(text, kept, cut):
     "Who makes the pictures small and great? KIMBALL, the Artist.",
     "What was the text of the sermon?",
     "What is it that's just the image of a cat but still it isn't a cat?",
-    "[Photo on Picture Page]", "[From new photograph.]",
+    "[Photo on Picture Page]", "[From new photograph.]", "[Pictures and Vaudeville]",
+    "[The photograph of J. Wilkes Booth, Exhibit No. 1, was shown to the witness.]",
     "What is the purpose of this image?",                       # no number: left alone
     "1. What is the purpose of the image of the saint?",
 ])
@@ -217,6 +220,8 @@ def test_printed_questions_about_pictures_are_kept(text):
     "[Image of a man seated in a chair, holding a book].",
     "  [image of a woman's profile]  ",
     "[IMAGE OF a decorative border with diamond patterns]",
+    "[Illustration of a woman in a long dress]",
+    "[Portrait of a man]",
 ])
 def test_a_picture_description_region_is_blanked(text):
     layout = drop_refusals(_layout(STORY, text))
