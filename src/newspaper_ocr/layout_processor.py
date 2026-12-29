@@ -369,6 +369,9 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
     def shared(a: BBox, b: BBox) -> int:
         return min(a.x1, b.x1) - max(a.x0, b.x0)
 
+    def apart(a: BBox, b: BBox) -> bool:            # side by side, though the boxes may touch
+        return shared(a, b) <= SPAN_COVER * min(a.width, b.width)
+
     def level(a: BBox, b: BBox) -> bool:            # in one row: half the lower one's height shared
         return min(a.y1, b.y1) - max(a.y0, b.y0) >= 0.5 * max(1, min(a.height, b.height))
     bodies = [i for i, r in enumerate(regions) if role(r.label) == BODY and r.label != "author"]
@@ -378,7 +381,7 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
         head = regions[h]
         top, height = head.bbox.y1, max(head.bbox.height, 1)
         beside = [regions[i].bbox for i in heads if i != h and level(regions[i].bbox, head.bbox)
-                  and shared(regions[i].bbox, head.bbox) <= SPAN_COVER * min(regions[i].bbox.width, head.bbox.width)]
+                  and apart(regions[i].bbox, head.bbox)]
         under = [i for i in bodies
                  if shared(head.bbox, regions[i].bbox) >= SPAN_COVER * max(regions[i].bbox.width, 1)
                  and -SPAN_ABOVE * height <= regions[i].bbox.y0 - top <= SPAN_BELOW * height
@@ -408,11 +411,12 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
         for i in sorted(between, key=lambda i: regions[i].bbox.y0):
             r = regions[i]
             # side by side, or under another headline of the row, they are the columns' own headings
-            if any(j != i and shared(regions[j].bbox, r.bbox) <= 0 and level(regions[j].bbox, r.bbox)
+            if any(j != i and apart(regions[j].bbox, r.bbox) and level(regions[j].bbox, r.bbox)
                    and left <= (regions[j].bbox.x0 + regions[j].bbox.x1) / 2 <= right for j in titles):
                 continue
-            nearest = max((j for j in heads if j != i and shared(regions[j].bbox, r.bbox) > 0
-                           and regions[j].bbox.y0 < r.bbox.y0), key=lambda j: regions[j].bbox.y1, default=h)
+            nearest = max((j for j in heads if j != i and not apart(regions[j].bbox, r.bbox)
+                           and regions[j].bbox.y0 < r.bbox.y0),
+                          key=lambda j: (regions[j].bbox.y1, shared(regions[j].bbox, r.bbox)), default=h)
             if nearest != h and out.get(nearest) != under:
                 continue
             # a deck is centred under its headline; a heading over one of the columns isn't
@@ -956,10 +960,11 @@ class LayoutProcessor:
         boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=float)
         floats = np.asarray([r.label in FLOAT_LABELS for r in regions])
         captions = np.asarray([r.label in CAPTION_LABELS for r in regions])
-        if self.span_headlines:                 # each headline as wide as the columns under it
+        if self.span_headlines:                 # each headline as wide as the columns under it, and above them all
             for h, under in headline_spans(regions).items():
                 boxes[h, 0] = min(boxes[h, 0], boxes[under, 0].min())
                 boxes[h, 2] = max(boxes[h, 2], boxes[under, 2].max())
+                boxes[h, 3] = max(boxes[h, 1] + 1, min(boxes[h, 3], boxes[under, 1].min()))
         return [regions[i] for i in reading_order(boxes, floats, captions)]
 
     # ------------------------------------------------------------------

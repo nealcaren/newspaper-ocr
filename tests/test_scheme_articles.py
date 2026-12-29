@@ -139,3 +139,23 @@ def test_a_headline_moved_to_the_first_column_stays_out_of_the_others_crops():
     arts = [[lap, _r("article", 0, 80, 320, 900)], [x]]
     for kw in ({}, {"span_headlines": True}):
         assert Image.open(io.BytesIO(A.crops(page, arts, **kw)[2].jpeg)).getpixel((18, 20)) < 50
+
+
+def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed():
+    import io
+
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    page = Image.new("RGB", (1700, 900), "black")
+    regions = [_r("headline", 240, 0, 1600, 100), _r("author", 800, 80, 1000, 110),
+               *(_r("article", x, 90 if x == 680 else 94, x + 320, 900) for x in (0, 340, 680, 1020, 1360))]
+    masked = {}
+    for on in (False, True):
+        order = LayoutProcessor(overlaps="keep", span_headlines=on)._reading_order(regions)
+        arts = A.group_as(order, span_headlines=on)
+        for c in A.crops(page, arts, span_headlines=on):
+            if c.kind == "article":
+                b = c.region.bbox
+                im = Image.open(io.BytesIO(c.jpeg))
+                masked[on, b.x0] = im.getpixel((60 + A.PAD, 97 - b.y0 + A.PAD)) > 200
+    assert [x for x in (340, 680, 1020, 1360) if masked[False, x]] == [680]
+    assert [x for x in (340, 680, 1020, 1360) if masked[True, x]] == [680]

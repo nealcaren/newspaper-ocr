@@ -114,7 +114,10 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
     if span_headlines and mask:
-        moved = {id(art[-1]): art[:-1] for art in group_as([g for art in articles for g in art], reach=reach)}
+        # in the order they would have without it, which settles which of two boxes equally near a headline has it
+        from newspaper_ocr.layout_processor import LayoutProcessor
+        before = LayoutProcessor(overlaps="keep")._reading_order([g for art in articles for g in art])
+        moved = {id(art[-1]): art[:-1] for art in group_as(before, reach=reach)}
     out = []
     for i, art in enumerate(articles):
         for j, g in enumerate(art):

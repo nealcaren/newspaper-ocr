@@ -1045,3 +1045,22 @@ def test_a_deck_or_byline_goes_with_its_headline():
     named = {**_COLS, "by": ("author", 420, 60, 580, 74), "deck": ("headline", 355, 42, 645, 58),
              "h": ("headline", 256, 0, 744, 40)}
     assert _span_names(named) == {"h": abc, "deck": abc, "by": abc}
+    # headings whose boxes touch are still side by side, the columns' own
+    low = {k: (l, x0, 112, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}
+    assert _span_names({"h": ("headline", 0, 0, 1000, 70), "own": ("headline", 350, 76, 661, 100),
+                        "own2": ("headline", 660, 76, 990, 100), **low}) == {"h": abc}
+    # a byline goes with the headline it is under, not one its box touches, whatever the order
+    cols = {k: (l, x0, 80, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}
+    for y1 in (50, 51):
+        named = {"h": ("headline", 0, 0, 656, 50), "h2": ("headline", 670, 0, 1000, y1),
+                 "by": ("author", 355, 55, 671, 74), **cols}
+        for n in (named, dict(reversed(named.items()))):
+            assert _span_names(n) == {"h": ["a", "b"], "by": ["a", "b"]}
+
+
+def test_a_byline_that_dips_into_a_column_is_still_read_before_it():
+    named = {"h": ("headline", 256, 0, 744, 50), "by": ("author", 400, 54, 600, 86), "a": ("article", 0, 88, 320, 900),
+             "b": ("article", 340, 68, 660, 900), "c": ("article", 690, 88, 1010, 900)}
+    regions = [_region(*b, label=l) for l, *b in named.values()]
+    out = LayoutProcessor(overlaps="keep", span_headlines=True)._reading_order(regions)
+    assert [list(named)[next(i for i, r in enumerate(regions) if r is o)] for o in out] == ["h", "by", "a", "b", "c"]
