@@ -378,12 +378,11 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
         head = regions[h]
         top, height = head.bbox.y1, max(head.bbox.height, 1)
         beside = [regions[i].bbox for i in heads if i != h and level(regions[i].bbox, head.bbox)
-                  and shared(regions[i].bbox, head.bbox) <= 0]
+                  and shared(regions[i].bbox, head.bbox) <= SPAN_COVER * min(regions[i].bbox.width, head.bbox.width)]
         under = [i for i in bodies
                  if shared(head.bbox, regions[i].bbox) >= SPAN_COVER * max(regions[i].bbox.width, 1)
                  and -SPAN_ABOVE * height <= regions[i].bbox.y0 - top <= SPAN_BELOW * height
-                 and not any(shared(b, regions[i].bbox) >= max(0.5 * b.width, shared(head.bbox, regions[i].bbox))
-                             for b in beside)]
+                 and not any(shared(b, regions[i].bbox) >= shared(head.bbox, regions[i].bbox) for b in beside)]
         under.sort(key=lambda i: regions[i].bbox.x0)
         pairs = [(regions[i].bbox, regions[j].bbox) for i, j in zip(under, under[1:])]
         if not pairs or any(shared(a, b) > SPAN_COVER * min(a.width, b.width) for a, b in pairs):
@@ -395,7 +394,7 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
                and -SPAN_ABOVE * height <= r.bbox.y0 - top <= SPAN_BELOW * height for r in regions):
             continue
         out[h] = under
-    for h, under in list(out.items()):
+    for h, under in sorted(out.items(), key=lambda x: regions[x[0]].bbox.y0):
         # a byline or deck between the headline and its columns stands over them too
         head = regions[h].bbox
         left, right = regions[under[0]].bbox.x0, max(regions[i].bbox.x1 for i in under)
@@ -403,10 +402,10 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
         titles = [i for i, r in enumerate(regions) if r.label == "author" or i in heads]
         # a byline may dip further below the first line of a column than a deck (whose place a column's own heading,
         # level with the text beside it, can take)
-        between = [i for i in titles if i not in out and regions[i].bbox.y0 >= head.y0
+        between = [i for i in titles if i != h and set(out.get(i, ())) < set(under) and regions[i].bbox.y0 >= head.y0
                    and regions[i].bbox.y0 + (0.25 if regions[i].label == "author" else 0.5) * regions[i].bbox.height
                    < first_line and left <= (regions[i].bbox.x0 + regions[i].bbox.x1) / 2 <= right]
-        for i in between:
+        for i in sorted(between, key=lambda i: regions[i].bbox.y0):
             r = regions[i]
             # side by side, or under another headline of the row, they are the columns' own headings
             if any(j != i and shared(regions[j].bbox, r.bbox) <= 0 and level(regions[j].bbox, r.bbox)

@@ -125,7 +125,17 @@ def test_a_headline_moved_to_the_first_column_stays_out_of_the_others_crops():
         return Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50           # in the headline's bottom 25 px
     assert dark() and dark(mask=False, span_headlines=True)
     assert not dark(span_headlines=True)
-    # a heading inside its own column isn't touched: only one that runs past the column's side
-    own = _r("headline", 350, 60, 650, 140)
-    c = A.crops(page, [[own], [b2]], span_headlines=True)[1]
-    assert Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50
+    # so is a deck narrower than the column it moved from
+    page.paste((0, 0, 0), (355, 65, 645, 100))
+    h, deck = _r("headline", 256, 0, 744, 60), _r("headline", 355, 65, 645, 100)
+    c1, c2, c3 = (_r("article", x, 87, x + 320, 900) for x in (0, 340, 680))
+    arts = A.group_as([h, deck, c1, c2, c3], span_headlines=True)
+    assert arts == [[h, deck, c1], [c2], [c3]]
+    c = A.crops(page, arts, span_headlines=True)[3]
+    assert c.region is c2 and Image.open(io.BytesIO(c.jpeg)).getpixel((160, 20)) > 200
+    # a heading that only laps a box it never belonged to blanks nothing there
+    page = Image.new("RGB", (1000, 900), "black")
+    x, lap = _r("article", 340, 50, 660, 900), _r("headline", 0, 0, 356, 70)
+    arts = [[lap, _r("article", 0, 80, 320, 900)], [x]]
+    for kw in ({}, {"span_headlines": True}):
+        assert Image.open(io.BytesIO(A.crops(page, arts, **kw)[2].jpeg)).getpixel((18, 20)) < 50

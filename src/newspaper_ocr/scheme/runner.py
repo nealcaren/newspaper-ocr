@@ -284,7 +284,8 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
-                        mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines)
+                        mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
+                        reach=profile.reach)
         src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
@@ -382,7 +383,7 @@ def _cut_crops(p, profile: Profile):
     t0 = time.monotonic()
     try:
         c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
-                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines)
+                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach)
         for x in c:
             x.region = None
         p.crops = c

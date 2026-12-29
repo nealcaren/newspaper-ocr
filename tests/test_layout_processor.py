@@ -1000,6 +1000,12 @@ def test_a_column_with_its_own_headline_beside_is_not_spanned():
     # a small byline beside the headline doesn't take the column the headline runs into (chicago-defender 1921-12-03)
     assert _span_names({"h": ("headline", 10, 0, 520, 50), "by": ("headline", 560, 0, 640, 50),
                         "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {"h": ["x", "y"]}
+    # boxes that touch by a few pixels are still side by side
+    assert _span_names({"h1": ("headline", 0, 0, 287, 50), "h2": ("headline", 280, 0, 660, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {}
+    # a column goes to the headline that covers more of it
+    assert _span_names({"h1": ("headline", 0, 0, 620, 50), "h2": ("headline", 626, 0, 1000, 50),
+                        **{k: (l, x0, 60, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}}) == {"h1": ["a", "b"]}
 
 
 def test_a_banner_leaves_each_columns_own_headings_alone():
@@ -1031,3 +1037,11 @@ def test_a_deck_or_byline_goes_with_its_headline():
     # and one in a row of headings, though the others start a little lower (california-eagle 1917-04-07)
     assert _span_names({**head, "own": ("headline", 355, 55, 645, 75), "own2": ("headline", 700, 63, 980, 95), **_COLS,
                         "c": ("article", 680, 97, 1000, 900)}) == {"h": abc}
+    # a deck that spans fewer of the columns by itself
+    four = {**{k: (l, x0, 100, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}, "d": ("article", 1020, 100, 1340, 900)}
+    assert _span_names({"h": ("headline", 240, 0, 1100, 60), "deck": ("headline", 410, 65, 930, 90), **four}) == {
+        "h": [*abc, "d"], "deck": [*abc, "d"]}
+    # whatever order the regions come in
+    named = {**_COLS, "by": ("author", 420, 60, 580, 74), "deck": ("headline", 355, 42, 645, 58),
+             "h": ("headline", 256, 0, 744, 40)}
+    assert _span_names(named) == {"h": abc, "deck": abc, "by": abc}

@@ -929,9 +929,10 @@ box that starts right below it (from a quarter of its height above its bottom to
 covers at least a tenth of, when two or more stand side by side. A column that a headline beside this one covers more
 of isn't spanned, and nothing is when something else starts under the headline further left (that would be a line across the
 page, such as a date line). The headline also joins the first of those columns as its article, whatever `reach` is,
-instead of the nearest one it covers half of. A byline or centred deck between it and the columns goes with it; headings
-side by side there are the columns' own. Where such a headline dips into the top of another column, it is whited out of
-that column's crop, as it is in its own article's. A column that runs past the headline is read in full, as before.
+instead of the nearest one it covers half of (unless that column's top is a gap the layout filled in, which can't own a
+headline: it then joins as before). A byline or centred deck that stands alone between it and the columns goes with it;
+headings side by side there are the columns' own. A headline that moves to another article this way is still whited out
+of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
