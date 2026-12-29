@@ -163,7 +163,8 @@ def test_scheme_steps(tmp_path):
                        describe=True)
     assert out["json"]["regions"][1]["status"] == "described" and out["alto"].count("<TextBlock ") == 1
     assert out["json"]["regions"][1]["raw_text"] == "A farm scene with a barn and a fence."
-    assert P.get("newsprint-2026").trim_spill is False and P.get("newsprint-2026").blank_descriptions is False
+    prof = P.get("newsprint-2026")
+    assert prof.trim_spill is True and prof.messages is True and prof.blank_descriptions is False
 
 
 def test_fixer_safeguards(tmp_path):
@@ -397,3 +398,25 @@ def test_fixer_keeps_messages_docTR_read(tmp_path):
     # the same words, found on the page by the word detector: printed, not a message (check-alto's veto)
     d, _ = _page_with(tmp_path, [MSG], _words(MSG, 105, 105, wpx=50))
     assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_messages_removed_while_reading():
+    arts = [[Region(bbox=BBox(100, 100 + 120 * k, 800, 200 + 120 * k), image=None, label="article")] for k in range(3)]
+    texts = [BODY, MSG, "THE WEEKLY NEWS " + MSG]
+    det = Det(_words(BODY, 105, 105) + _words("x " * 11, 105, 225) + _words("THE WEEKLY NEWS", 105, 345)
+              + _words("y " * 11, 300, 345))
+    kw = dict(page_path="p/page_01.jpg")
+    reads = {(k, 0): Read(t) for k, t in enumerate(texts)}
+    plain = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, det, **kw)
+    out = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, det, messages=True, **kw)
+    regs = out["json"]["regions"]
+    assert regs[1]["status"] == "message" and regs[1]["raw_text"] == MSG and regs[1]["fixes"] == ["message"]
+    assert regs[2]["text"] == "THE WEEKLY NEWS" and "blurry" not in out["alto"]
+    assert [r["i"] for r in out["words"]["regions"]] == [0, 2]
+    assert plain["json"]["regions"][1]["text"] == MSG                    # off: as before
+    # no word positions, no veto: nothing is removed
+    bare = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, None, messages=True, **kw)
+    assert bare["json"]["regions"][1]["text"] == MSG
+    # alto=False still finds them, and writes no ALTO
+    no_alto = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, det, messages=True, alto=False, **kw)
+    assert no_alto["json"]["regions"][1]["status"] == "message" and "alto" not in no_alto

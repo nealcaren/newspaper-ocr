@@ -49,7 +49,7 @@ class Profile:
     # after reading
     markup: str = "plain"                       # "plain": GLM's markdown/LaTeX to plain text (raw read kept); "keep"
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
-    trim_spill: bool = False                    # a heading's tail that is the first line of the region below: cut
+    trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
     duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
                                                 # (docTR words: experimental, precision 0.37 against LoC's runs)
@@ -59,6 +59,7 @@ class Profile:
     # added later (last, so positional arguments keep their meaning)
     span_headlines: bool = False                # a headline spans every column that starts right below it
     mask_nested: bool = False                   # another article's heading inside a box whited out of its crop
+    messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
 
     def __post_init__(self):
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
@@ -141,7 +142,10 @@ PROFILES = {
     # near-blank page read "1. 什么是区块链?" twenty times.
     # 2026-12-30b: markup "plain": GLM's markdown and LaTeX (**bold**, # headings, \frac, tables) converted as the
     # page command does; the scheme never had it (DP sample: **bold** on 1.9% of pages, LaTeX 0.9%).
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30b"),
+    # 2026-12-30c: the model's messages removed while reading (check-alto's detection, after word placement; DP had
+    # 7,903 such regions), and the heading-spill trim on (neighbour masking leaves ~1% of spill; the trim, with its
+    # last-line guard, took 30 of 30 right).  Default output is now what the DP final pass makes.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30c"),
 }
 
 

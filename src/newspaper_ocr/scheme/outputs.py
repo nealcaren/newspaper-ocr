@@ -52,7 +52,7 @@ def _flags(read) -> list[str]:
 
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
-                 alto: bool = True, alto_settings: str = "", describe: bool = False) -> dict:
+                 alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), and ``sources`` (words by how their box
     was found).
 
@@ -143,7 +143,16 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                processed_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ocr_backend="glm-ocr",
                pipeline=dict(pipeline or {}), regions=regions)
     out = dict(json=doc, words=dict(width=W, height=H, regions=wregs), sources=src)
-    if alto:
+    if alto or (messages and words is not None):
         name = file_name if file_name is not None else page_path.split("/")[-1]
         out["alto"] = AltoFormatter(units="pixel", file_name=name, settings=alto_settings).format(lay)
+    if messages and words is not None:
+        # the model's messages ("The image provided is too blurry..."), found as check-alto finds them (it needs
+        # the words' confidences: a message docTR read on the page is printed) and taken out of all three files
+        # by scheme-fix's own code; the raw read is kept
+        from newspaper_ocr.scheme.fixes import fix_page
+        out["json"], out["words"], out["alto"], _ = fix_page(out["json"], out["words"], out["alto"], trim=False,
+                                                             messages=True)
+    if not alto:
+        out.pop("alto", None)
     return out
