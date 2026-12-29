@@ -10,6 +10,7 @@ from newspaper_ocr.detectors.as_yolo import (
     LAYOUT_INPUT_SIZE,
     LINE_INPUT_SIZE,
     AsYoloDetector,
+    _lengthen,
     _letterbox,
     _model_input_spec,
     _resolve_model_path,
@@ -261,6 +262,59 @@ def test_boxes_land_where_the_print_is(w, h):
         (_, _, _, y, _), = _run_line_detection(_FindsTheBlackBox(), "images", crops, size=640)
         px = max(1, max(w, h) / 640) + 2
         assert abs(y[1] - box[1]) <= px and abs(y[3] - box[3]) <= px, (y, box)
+
+
+class _Capped:
+    """A model that finds the black columns in its square, none of its boxes over 960 px tall (as the real one)."""
+
+    def __init__(self):
+        self.runs = 0
+
+    def run(self, _, feed):
+        self.runs += 1
+        im = next(iter(feed.values()))[0].max(axis=0) < 0.1
+        cols = np.flatnonzero(np.diff(np.concatenate([[0], im.any(axis=0).astype(int), [0]])))
+        boxes = []
+        for x0, x1 in zip(cols[::2], cols[1::2]):
+            rows = np.flatnonzero(np.diff(np.concatenate([[0], im[:, x0:x1].any(axis=1).astype(int), [0]])))
+            for y0, y1 in zip(rows[::2], rows[1::2]):
+                boxes.append((x0, y0, x1, min(y1, y0 + 960)))
+        out = np.zeros((1, 4 + 9, len(boxes)), dtype=np.float32)
+        for k, (x0, y0, x1, y1) in enumerate(boxes):
+            out[0, :5, k] = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0.9
+        return [out]
+
+
+def _columns(*boxes, size=(2000, 2560)):
+    page = np.full((size[1], size[0], 3), 255, dtype=np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        page[y0:y1, x0:x1] = 0
+    return page
+
+
+def test_a_column_taller_than_the_model_can_draw_is_read_to_its_end():
+    model = _Capped()
+    full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
+    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full, short), 1280)]
+    assert model.runs == 2 and len(got) == 2
+    assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
+    model = _Capped()                                                       # nothing tall: one look, as before
+    _run_layout_detection(model, "images", _columns(short), 1280)
+    assert model.runs == 1
+
+
+def test_a_lengthened_box_stops_at_the_region_below():
+    tall, below, beside = ("article", (100, 100, 400, 2020)), ("headline", (90, 2200, 410, 2260)), ("article", (600, 2100, 900, 2500))
+    again = [("article", (102, 90, 399, 2500))]
+    assert _lengthen([tall, below, beside], again, 1792) == [("article", (100, 90, 400, 2200)), below, beside]
+    header, across = ("newspaper_header", (0, 60, 900, 130)), ("article", (100, 1990, 400, 2300))
+    assert _lengthen([tall, header], again, 1792) == [("article", (100, 100, 400, 2500)), header]
+    assert _lengthen([tall, across], again, 1792) == [("article", (100, 90, 400, 2020)), across]
+    assert _lengthen([tall], [("article", (300, 90, 700, 2500))], 1792) == [tall]        # another column
+    assert _lengthen([tall], [("table", (100, 90, 400, 2500))], 1792) == [tall]          # another kind
+    assert _lengthen([tall], [("article", (100, 100, 400, 1500))], 1792) == [tall]       # never shorter
+    ads = [("cartoon_or_advertisement", (100, 90, 400, 2500))]                           # classified ads: either kind
+    assert _lengthen([tall], ads, 1792) == [("article", (100, 90, 400, 2500))]
 
 
 @pytest.mark.skipif(not _MODELS_AVAILABLE, reason="ONNX models not found")
