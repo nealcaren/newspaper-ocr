@@ -74,7 +74,18 @@ def test_replay_notices_a_changed_fixer_rule(rec, monkeypatch):
 def test_replaying_the_servers_replies(rec, monkeypatch):
     assert R.check(rec, requests=True) == []
     monkeypatch.setattr(G.ServerReader, "max_tokens_for", lambda self, jpeg, scale=None: 7)
-    assert R.check(rec, requests=True)                                  # other requests than were recorded
+    diff = R.check(rec, requests=True)                                  # other requests than were recorded
+    assert "requests that weren't recorded" in diff[-1]
+    with pytest.raises(RuntimeError):
+        R.check(rec, requests=True, update=True)
+
+
+def test_a_missing_reply_is_reported_but_a_recorded_failure_is_not(rec):
+    replies = R._load(rec / "replies.json.gz")
+    assert None in replies.values()                                     # the failed read, which fails again
+    del replies[next(k for k, r in replies.items() if r is None)]       # not recorded: the same files, but reported
+    R._save(rec / "replies.json.gz", replies)
+    assert R.check(rec, requests=True) == ["(1 requests that weren't recorded)"]
 
 
 def test_recordings_are_never_overwritten(rec):

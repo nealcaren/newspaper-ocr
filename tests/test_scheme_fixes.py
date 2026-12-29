@@ -436,9 +436,11 @@ def test_shards_fix_every_page_once(tmp_path, monkeypatch):
     for n in (2, 3):                                                    # three pages of the same text
         for end in (".json", ".words.json", ".xml"):
             (d / f"page_0{n}{end}").write_text((d / f"page_01{end}").read_text())
+    inside = CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--summary-json", str(tmp_path / "site/s.json")])
+    assert inside.exit_code == 2 and "inside SITE" in inside.output     # it would pass for a page
     got = []
     for i in range(2):
-        out = tmp_path / f"s{i}.json"
+        out = tmp_path / f"sums/s{i}.json"
         r = CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", f"{i}/2", "--summary-json", str(out)])
         assert r.exit_code == 0, r.output
         got.append(json.loads(out.read_text()))

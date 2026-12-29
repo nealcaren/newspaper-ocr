@@ -566,6 +566,12 @@ def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_ru
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
     import json
     from newspaper_ocr.scheme.fixes import fix_tree
+    for name, f in (("--summary-json", summary_json), ("--report", report)):
+        if f and Path(f).suffix == ".json" and Path(site).resolve() in Path(f).resolve().parents:
+            raise click.UsageError(f"{name} can't be a .json file inside SITE: shards running at once would count it "
+                                   "as a page and miss others.")
+        if f:
+            Path(f).resolve().parent.mkdir(parents=True, exist_ok=True)
     if summary_json:                                       # an earlier run's must not pass for this one's
         Path(summary_json).unlink(missing_ok=True)
     counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
@@ -609,6 +615,8 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
     lines = lambda f: [ln.strip() for ln in f if ln.strip()]
     pages = lines(expected) if expected is not None else None
     part = _parse_shard(shard) if shard else None
+    if report:
+        Path(report).resolve().parent.mkdir(parents=True, exist_ok=True)
     out = open(report, "w", encoding="utf-8") if report else None
     try:
         t = (compare(site, against, pages, part, out) if against else
@@ -620,6 +628,9 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
         if out:
             out.close()
     click.echo(json.dumps(t))
+    if t["of"] and not t["pages"] and not t.get("unsound"):
+        click.echo("No pages in this shard.", err=True)    # more shards than pages: nothing wrong
+        return
     if against:
         if not t["pages"]:
             click.echo("No sound page is in both trees.", err=True)

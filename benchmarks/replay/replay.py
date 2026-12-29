@@ -104,15 +104,21 @@ def recorded_replies(reader, replies: dict, live: bool):
     """*reader* with each request's reply kept in *replies*, by what was sent; without *live* only those are given.
     A request sent twice gets one reply, so the recording has one answer for it."""
     post, lock = reader._post, threading.Lock()
+    reader.missed = []                                     # the reader takes any error for a failed request
 
     def _post(body):
         k = _sha(json.dumps(body, sort_keys=True).encode())
-        if k not in replies:
+        if replies.get(k) is None:                         # None: it failed when recorded, so it fails again
             if not live:
+                if k not in replies:
+                    with lock:
+                        reader.missed.append(k)
                 raise NotRecorded("the reader sent a request that wasn't recorded")
+            with lock:
+                replies.setdefault(k, None)
             c = post(body)["choices"][0]
             with lock:
-                replies.setdefault(k, [c["message"]["content"], c.get("finish_reason")])
+                replies[k] = replies[k] or [c["message"]["content"], c.get("finish_reason")]
         text, finish = replies[k]
         return {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
     reader._post = _post
@@ -300,8 +306,12 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
         got = {f.relative_to(new).as_posix(): f for f in new.rglob("*") if f.is_file()}
         diff = sorted(k for k in old.keys() | got.keys()
                       if k not in old or k not in got or old[k].read_bytes() != got[k].read_bytes())
+        missed = len(set(getattr(reader.reader, "missed", ())))
+        if missed:                                         # a failed read can still give the same files
+            diff.append(f"({missed} requests that weren't recorded)")
+            failed.append(diff[-1])
         if update and failed:
-            raise RuntimeError(f"{len(failed)} pages failed, so the expected files are left as they were")
+            raise RuntimeError(f"{len(failed)} pages or requests failed, so the expected files are left as they were")
         if update and diff:
             shutil.copytree(new, rec / "expected.new")
             shutil.rmtree(rec / "expected")
