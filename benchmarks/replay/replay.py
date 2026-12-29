@@ -111,7 +111,8 @@ def recorded_replies(reader, replies: dict, live: bool):
         if replies.get(k) is None:                         # None: it failed when recorded, so it fails again
             if not live:
                 if k not in replies:
-                    reader.missed.append(k)
+                    with lock:
+                        reader.missed.append(k)
                 raise NotRecorded("the reader sent a request that wasn't recorded")
             with lock:
                 replies.setdefault(k, None)
