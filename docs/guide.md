@@ -914,6 +914,12 @@ measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
 wait.
 
+**Neighbours masked in the pad** (`mask_neighbours`, on in `newsprint-2026` since 2026-12-29c): other regions are
+whited out where they fall in a crop's 12-px pad, never inside its own box. A thin heading keeps its white margin
+but can't take in the first line below it. On Dangerous Press (47 silver pages, 2×) type F1 went 0.8290 → 0.8297
+and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
+before this read as unmasked, so `--no-mask-neighbours` to use them.
+
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail

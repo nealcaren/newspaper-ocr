@@ -907,13 +907,14 @@ def test_older_shards_read_with_new_defaults(tmp_path):
     import pyarrow.parquet as pq
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
-    runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
+    runner.write_crops(pages, shard, P.get("newsprint-2026", mask_neighbours=False), workers=0, detector=Det())
     t = pq.read_table(shard)
     meta = dict(t.schema.metadata)
     prof = json.loads(meta[b"profile"])
     prof.pop("mask_neighbours")                                       # a shard from before the setting existed
     meta[b"profile"] = json.dumps(prof).encode()
     pq.write_table(t.replace_schema_metadata(meta), shard)
-    assert len(list(runner._shard_pages([shard], P.get("newsprint-2026")))) == 1
+    # cut before the setting existed: unmasked, whatever today's default is
+    assert len(list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=False)))) == 1
     with pytest.raises(ValueError):
         list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=True)))
