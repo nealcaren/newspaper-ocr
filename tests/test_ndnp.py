@@ -387,7 +387,7 @@ def test_with_the_ndnp_profile(tmp_path, monkeypatch):
     texts = {"masthead": "THE EVENING NEWS", "article": "North Carolina", "page_number": "4"}
 
     class Reader:
-        concurrency = 1
+        concurrency, max_error_share = 1, 0.05
 
         def read_all(self, jpegs, ex, scales, max_error_share):
             return [Read(texts[k]) for k in self.order]
@@ -439,3 +439,45 @@ def test_an_old_page_without_a_size_has_no_census():
     old = _old_alto(2400, 3600)
     assert [w.text for w in alto_census(old.encode(), 600, 900)] == ["Tobacco"]
     assert alto_census(old.replace(' WIDTH="2400" HEIGHT="3600"', "").encode(), 600, 900) == []
+
+
+def test_a_dead_server_stops_the_batch(tmp_path):
+    from newspaper_ocr.recognizers.server import ServerFailing
+    src, log = tmp_path / "batch", tmp_path / "log.jsonl"
+    issue = _bag(src)
+    (issue / "0002.xml").write_text(_old_alto(2400, 3600))
+
+    class Down:
+        def analyze(self, path):
+            raise ServerFailing("20 of the last 20 regions could not be read")
+    with pytest.raises(ServerFailing):
+        ndnp.reocr_batch(Down(), src, tmp_path / "new", log_path=log, copy_rest=True)
+    assert [json.loads(x)["status"] for x in log.read_text().splitlines()] == ["error"]      # logged, and no other tried
+    assert not (tmp_path / "new").exists()
+
+
+def test_unread_regions_are_logged(tmp_path):
+    class Pipe(_Pipe):
+        def analyze(self, path):
+            page = super().analyze(path)
+            page.regions.append(Region(bbox=BBox(0, 200, 50, 250), image=None, label="article", status="error"))
+            return page
+    src, log = tmp_path / "batch", tmp_path / "log.jsonl"
+    _bag(src)
+    ndnp.reocr_batch(Pipe(), src, tmp_path / "new", merge=False, log_path=log)
+    assert json.loads(log.read_text().splitlines()[0])["unread"] == 1
+
+
+def test_the_batch_under_another_name_is_refused(tmp_path):
+    src = tmp_path / "batch"
+    _bag(src)
+    (tmp_path / "BATCH").symlink_to(src)
+    assert ndnp._inside(tmp_path / "BATCH" / "new", src) and not ndnp._inside(tmp_path / "other", src)
+    import os
+    real = os.path.samefile                              # a Mac's file system: DIE is die
+    os.path.samefile = lambda a, b: str(a).lower() == str(b).lower()
+    try:
+        (tmp_path / "Batch").mkdir()
+        assert ndnp._inside(tmp_path / "Batch", src)
+    finally:
+        os.path.samefile = real

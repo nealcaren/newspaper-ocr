@@ -173,6 +173,8 @@ def reocr_page(pipe, image: Path, alto: Path, out: Path, merge: bool = True, dpi
     os.replace(tmp, out)
     rec = dict(words=words, merged=merged, dpi=[round(d, 2) for d in res] if res else None,
                unit=old.unit, physical_img_nr=old.physical_img_nr)
+    if unread := sum(r.status in ("error", "timeout") for r in layout.regions):
+        rec["unread"] = unread                           # regions whose read failed: not in the file
     if merge_note:
         rec["merge"] = merge_note
     return rec
@@ -218,11 +220,9 @@ class Summary:
 
 
 def _inside(a: Path, b: Path) -> bool:
-    try:
-        a.resolve().relative_to(b.resolve())
-        return True
-    except ValueError:
-        return False
+    """Whether *a* is *b* or below it (the same folder under another name too: ``DIE`` is ``die`` on a Mac)."""
+    a, b = a.resolve(), b.resolve()
+    return any(p == b or (p.exists() and b.exists() and os.path.samefile(p, b)) for p in (a, *a.parents))
 
 
 def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool = False,
@@ -231,12 +231,14 @@ def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool
     """Re-OCR every page of the NDNP batch in *batch_dir* into *outdir* (see the module docstring).
 
     *pipe* is a :class:`~newspaper_ocr.pipeline.Pipeline`, normally with word geometry on; its own
-    formatter isn't used.  Each page is written atomically, a failing page is logged and skipped, and with
+    formatter isn't used.  Each page is written atomically, a failing page is logged and skipped (a profile's
+    server that is down stops the run: :class:`~newspaper_ocr.recognizers.server.ServerFailing`), and with
     *skip_existing* a page whose new ALTO (one newspaper-ocr wrote) exists is left alone.  *files* limits the
     run to those page images; *dpi* is used only for an old ALTO that gives no page size.  *log_path* gets one
     JSON line per page (status, seconds, words written, words merged from the old file, resolution used).
     """
     from newspaper_ocr.batch import shard_inputs
+    from newspaper_ocr.recognizers.server import ServerFailing
     t0 = time.monotonic()
     batch_dir, outdir = Path(batch_dir), Path(outdir)
     if _inside(outdir, batch_dir) or _inside(batch_dir, outdir):
@@ -252,6 +254,7 @@ def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool
     if log_path:
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         log = open(log_path, "a", encoding="utf-8")
+    stop = None                                          # raised once the page is logged
     try:
         for image, alto in pages:
             rel = (alto or image.with_suffix(".xml")).relative_to(batch_dir)
@@ -274,6 +277,8 @@ def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool
                 except BadAlto as e:
                     rec.update(status="bad_alto", error=str(e))
                 except Exception as e:  # one bad page must not end the run
+                    if isinstance(e, ServerFailing):     # but a server that is down would fail them all
+                        stop = e
                     rec.update(status="error", error=f"{type(e).__name__}: {e}",
                                traceback="".join(traceback.format_exception(type(e), e, e.__traceback__))[-2000:])
             rec["seconds"] = round(time.monotonic() - t1, 2)
@@ -283,6 +288,8 @@ def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool
                 log.flush()
             if on_page:
                 on_page(rec)
+            if stop is not None:
+                raise stop
     finally:
         if log:
             log.close()

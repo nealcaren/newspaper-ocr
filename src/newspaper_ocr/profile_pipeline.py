@@ -7,6 +7,7 @@ process, and comes out as a :class:`~newspaper_ocr.models.PageLayout` for any of
 from __future__ import annotations
 
 import logging
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class ProfilePipeline(Pipeline):
         self.formatter = FORMATTERS.get(output)() if isinstance(output, str) else output
         self.detector = self.words = self.reader = None
         self._made = set()                                 # which of them load() made
+        self._recent = deque(maxlen=500)                   # the last regions' reads: failed or not
 
     def __getstate__(self):                                # loaded models stay here: a copy loads its own
         return {**self.__dict__, **dict.fromkeys(self._made), "_made": set()}
@@ -74,7 +76,9 @@ class ProfilePipeline(Pipeline):
 
     def analyze(self, image):
         """A page (a path, or an open image) read, in the pixels of the image given.  Raises RuntimeError when its
-        layout failed or none of its regions could be read; single failed regions have status ``error``."""
+        layout failed, or more than one of its regions and the reader's ``max_error_share`` (5%) of them could not be
+        read; up to that, failed regions have status ``error``.  Raises :class:`~.recognizers.server.ServerFailing`,
+        which stops a batch, when over that share of the last 500 regions failed (from 20 on), as ``run`` does."""
         from newspaper_ocr import runner
         self.load()
         full = self._load_image(image)
@@ -89,6 +93,7 @@ class ProfilePipeline(Pipeline):
 
     def _read(self, p, name: str) -> list:
         from newspaper_ocr import runner
+        from newspaper_ocr.recognizers.server import ServerFailing
         auto = self.profile.scale == "auto"
         p.scale = self.profile.scale
         if auto:                                           # as run does: measured, or else from the page's words
@@ -104,9 +109,17 @@ class ProfilePipeline(Pipeline):
         with ThreadPoolExecutor(max(1, self.reader.concurrency)) as ex:
             reads = self.reader.read_all([c.jpeg for c in p.crops], ex, [p.scale] * len(p.crops) if auto else None,
                                          max_error_share=1.0)
-        failed = sum(r.failed for r in reads)
-        if failed and failed == len(reads):
-            raise RuntimeError("no region could be read" + (f": is the server at {self.server} up?" if self.server else ""))
+        failed, share = sum(r.failed for r in reads), self.reader.max_error_share
+        self._recent.extend(r.failed for r in reads)
+        up = f": is the server at {self.server} up?" if self.server else ""
+        if len(self._recent) >= 20 and sum(self._recent) > share * len(self._recent):
+            n, bad = len(self._recent), sum(self._recent)
+            self._recent.clear()                           # a later try, with the server back, starts afresh
+            raise ServerFailing(f"{bad} of the last {n} regions could not be read{up}")
+        if failed == len(reads) or failed > max(1, share * len(reads)):
+            if failed:
+                raise RuntimeError(f"{'no region' if failed == len(reads) else f'{failed} of {len(reads)} regions'} "
+                                   f"could {'' if failed == len(reads) else 'not '}be read{up}")
         if failed:
             logging.getLogger(__name__).warning("%s: %d of %d regions could not be read", name, failed, len(reads))
         return reads

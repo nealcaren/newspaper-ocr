@@ -252,3 +252,17 @@ def test_the_profile_keeps_a_dateline_printed_past_its_box():
         return sum(crop.getpixel((100, y)) < 128 for y in range(crop.height))
     prof = P.get("newsprint-2026")
     assert ink_rows(prof.pad_frac) == 26 and ink_rows(0.5) == 24
+
+
+def test_a_mastheads_crop_leaves_out_the_page_number_in_it():
+    import io
+    page = Image.new("L", (400, 300), 255)
+    page.paste(0, (20, 30, 40, 45))                                         # the page number, inside the masthead's box
+    page.paste(0, (100, 20, 300, 60))
+    regs = [Region(bbox=BBox(10, 10, 390, 70), image=None, label="masthead"),
+            Region(bbox=BBox(15, 25, 45, 50), image=None, label="page_number")]
+    arts = A.group_as(regs, furniture=True)
+    assert [a[0].label for a in arts] == ["masthead", "page_number"] and A.group_as(regs) == []
+    got = {c.region.label: Image.open(io.BytesIO(c.jpeg)) for c in A.crops(page, arts)}
+    assert got["masthead"].getpixel((30, 37)) > 200 and got["masthead"].getpixel((200, 40)) < 60
+    assert got["page_number"].getpixel((30 - 3, 37 - 13)) < 60

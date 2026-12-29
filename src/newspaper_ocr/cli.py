@@ -245,6 +245,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
 
     if outdir:
         from newspaper_ocr.batch import run_batch
+        from newspaper_ocr.recognizers.server import ServerFailing
 
         def progress(record):
             page = f" p{record['page']}" if record["page"] else ""
@@ -253,11 +254,14 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
                 line += f"  {record['error']}"
             click.echo(line, err=True)
 
-        summary = run_batch(
-            pipe, images, outdir, output, pages=pages, rotate=int(rotate), dpi=dpi,
-            skip_existing=skip_existing, log_path=log_path, input_root=input_root,
-            on_page=progress,
-        )
+        try:
+            summary = run_batch(
+                pipe, images, outdir, output, pages=pages, rotate=int(rotate), dpi=dpi,
+                skip_existing=skip_existing, log_path=log_path, input_root=input_root,
+                on_page=progress,
+            )
+        except ServerFailing as e:
+            raise click.ClickException(f"stopped: {e} (the pages written so far stay; --skip-existing goes on from them)") from e
         counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
         click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}", err=True)
         if summary.errors:
@@ -382,7 +386,9 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
     To reload into Open ONI: purge_batch, then load_batch.
     """
     from newspaper_ocr.ndnp import reocr_batch
+    from newspaper_ocr.recognizers.server import ServerFailing
     _check_profile_options(profile_name, server)
+    part = _parse_shard(shard) if shard else None
     pipe = _profile_pipeline(profile_name, server) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
@@ -398,10 +404,13 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
             line += f"  {rec['error']}"
         click.echo(line, err=True)
 
-    summary = reocr_batch(pipe, batch_dir, outdir, merge=not no_merge, skip_existing=skip_existing,
-                          log_path=log_path, shard=_parse_shard(shard) if shard else None,
-                          copy_rest=copy_rest, on_page=progress, dpi=dpi,
-                          files=[ln.strip() for ln in files_from if ln.strip()] if files_from else None)
+    try:
+        summary = reocr_batch(pipe, batch_dir, outdir, merge=not no_merge, skip_existing=skip_existing,
+                              log_path=log_path, shard=part,
+                              copy_rest=copy_rest, on_page=progress, dpi=dpi,
+                              files=[ln.strip() for ln in files_from if ln.strip()] if files_from else None)
+    except ServerFailing as e:
+        raise click.ClickException(f"stopped: {e} (the pages written so far stay; --skip-existing goes on from them)") from e
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'no pages'}; {summary.words} words written, "
                f"{summary.merged} merged from the old ALTO", err=True)
