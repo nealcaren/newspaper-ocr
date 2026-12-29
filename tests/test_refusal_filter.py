@@ -188,6 +188,9 @@ ANSWERED = ("# 1. What is the purpose of this image?\nThe purpose of this image 
     (ANSWERED.removeprefix("# "), "", 1),                       # after markup="plain"
     (f"{ANSWERED}\n---\n{ANSWERED}\n# 1.1.", "", 2),
     ("1. What is the purpose of the image?\n2. Flour, $5 a barrel.", "2. Flour, $5 a barrel.", 1),
+    ("1. What is the purpose of the image?\n2. Flour is $5. Who buys flour?", "2. Flour is $5. Who buys flour?", 1),
+    ("1. What is the purpose of the image?\n2. Is this a photo\nLodge meets Friday", "2. Is this a photo\nLodge meets Friday", 1),
+    ("1. What is the purpose of the image?\n1. 2. 3.", "1. 2. 3.", 1),
     (ANSWERED.split("\n")[0] + "\nThe Lodge meets on Friday.", "The Lodge meets on Friday.", 1),
 ])
 def test_invented_exercise_is_cut(text, kept, cut):

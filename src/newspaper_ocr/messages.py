@@ -55,6 +55,7 @@ import re
 
 from newspaper_ocr.refusal_sentences import REFUSALS
 
+_TOKEN = re.compile(r"\S+")
 _BREAK = re.compile(r"(?<=[.!?:])(\s+)")
 # Not a sentence end: a title, an abbreviation or an initial ("Mr. Smith at No. 4").
 _ABBREV = re.compile(
@@ -124,8 +125,9 @@ _ANSWERS = (("the purpose of this image is ", "the purpose of the image is "), (
 _ASKS = re.compile(r"(what|who|whom|whose|where|when|why|how|which|is|are|does|do|did|can|could|should|would) ")
 
 
-def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
-    """Invented exercises in a region's tokens: (first, last + 1, questions) of each."""
+def _exercise(text: list[str], line=None) -> list[tuple[list[tuple[int, int]], bool]]:
+    """Invented exercises in a region's tokens: (first, last + 1) of each question, with its answer, and whether the
+    last one is cut off.  *line* gives each token's line in the text, where that is known."""
     def number(i):
         m = _NUMBER.fullmatch(text[i]) if i < len(text) else None
         return int(m[1]) if m else None
@@ -135,8 +137,16 @@ def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
             if number(j) is not None:
                 return 0
             if re.search(r"\?[\"'”’)\]*]*$", text[j]):
-                return j + 1
+                return j + 1 if _ASKS.match(normalize(" ".join(text[i + 1:j + 1])) + " ") else 0
+            if _STOP.search(text[j]):             # a sentence that isn't one: print ("2. Flour, $5. Who buys it?")
+                return 0
         return 0
+
+    def cut_off(i):                               # the last item can be ("10. How does the image")
+        rest = text[i + 1:]
+        return (0 < len(rest) <= 20 and _ASKS.match(normalize(" ".join(rest)) + " ")
+                and not any(_STOP.search(t) or _NUMBER.fullmatch(t) for t in rest)
+                and (line is None or line[i] == line[-1]))
 
     def answered(i):                              # past the model's own answer standing at i, if one does
         for says in _ANSWERS:
@@ -152,18 +162,42 @@ def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
             i += 1
             continue
         start = i - 1 if i and re.fullmatch(r"#{1,6}", text[i - 1]) else i
-        n, asked, end = number(i), 1, answered(end)
-        while number(end) == n + 1:
+        n, end, cut = number(i), answered(end), False
+        items = [(start, end)]
+        while not cut and number(end) == n + 1:
             nxt = question(end)
-            # the last one can be cut off ("10. How does the image")
-            if not nxt and len(text) - end <= 20 and _ASKS.match(normalize(" ".join(text[end + 1:])) + " "):
-                nxt = len(text)
+            if not nxt and cut_off(end):
+                nxt, cut = len(text), True
             if not nxt:
                 break
-            end, n, asked = answered(nxt), n + 1, asked + 1
-        out.append((start, end, asked))
+            nxt = answered(nxt)
+            items.append((end, nxt))
+            end, n = nxt, n + 1
+        out.append((items, cut))
         i = end
     return out
+
+
+def drop_tokens(text: str, gone: set) -> str:
+    """*text* without its tokens at these indices.  Only the gaps where tokens went change: each run of removed
+    tokens and the whitespace around it becomes one separator (a newline if either side had one, else a tab if
+    either did, else a space), or nothing at the text's start or end.  The rest (empty table cells, paragraph
+    breaks) stays as it was."""
+    toks = list(_TOKEN.finditer(text))
+    keep = [k for k in range(len(toks)) if k not in gone]
+    if not keep:
+        return ""
+    out = [text[:toks[keep[0]].start()] if keep[0] == 0 else ""]
+    for a, b in zip(keep, keep[1:]):
+        out.append(toks[a].group())
+        if b == a + 1:
+            out.append(text[toks[a].end():toks[b].start()])
+        else:
+            gap = text[toks[a].end():toks[b].start()]
+            out.append("\n" if "\n" in gap else "\t" if "\t" in gap else " ")
+    out.append(toks[keep[-1]].group())
+    out.append(text[toks[keep[-1]].end():] if keep[-1] == len(toks) - 1 else "")
+    return "".join(out)
 
 
 def strip_refusals(text: str) -> tuple[str, int]:
@@ -175,10 +209,10 @@ def strip_refusals(text: str) -> tuple[str, int]:
     if not text:
         return text, 0
     whole, out, cut = text, [], 0
-    if exercises := _exercise(text.split()):
-        from newspaper_ocr.verdict import drop_tokens
-        text = drop_tokens(text, {k for i, j, _ in exercises for k in range(i, j)})
-        cut = sum(n for _, _, n in exercises)
+    lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
+    if exercises := [span for items, _ in _exercise(text.split(), lines) for span in items]:
+        text = drop_tokens(text, {k for i, j in exercises for k in range(i, j)})
+        cut = len(exercises)
     for line in text.split("\n"):
         if _IMAGE_LINE.match(line):
             cut += 1
@@ -194,7 +228,9 @@ def strip_refusals(text: str) -> tuple[str, int]:
     if not cut:
         return whole, 0
     rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
-    if _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()):
+    # an exercise can leave its rules and its own number behind; two different numbers can be a printed list
+    if _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
+            {t for t in rest.split() if _NUMBER.fullmatch(t)}) <= 1:
         rest = ""
     return rest, cut
 
@@ -256,7 +292,8 @@ def find(toks: list) -> list[tuple[int, int]]:
         return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
 
     def pictured(i):               # where a bracketed picture description starting at i ends, or 0
-        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper()):
+        # after a heading or a name is fine, inside a sentence ("See the [Image of ...") is not
+        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper() and not text[i - 1][:1].islower()):
             return 0
         j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
         if j is None or not _PICTURE_NOTE.fullmatch(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
@@ -285,14 +322,17 @@ def find(toks: list) -> list[tuple[int, int]]:
             found.append((i, hit))
         i = hit or i + 1
     taken = {k for i, j in found for k in range(i, j)}
-    for i, j, _ in _exercise(text):
-        if not unsure(i, j):
-            continue
-        for k in range(i, j + 1):                    # what the listed sentences left of it (its answer can be one)
-            if k == j or k in taken:
-                if k > i:
-                    found.append((i, k))
-                i = k + 1
+    for items, cut in _exercise(text):
+        gone: list[int] = []
+        for i, j in items:                           # up to the first one the detector read on the page
+            if not unsure(i, j) or cut and j == len(toks) and any(w.wc >= 0.995 for t in toks[i:j] for w in t.words):
+                break
+            gone += [k for k in range(i, j) if k not in taken]       # a listed sentence can have had its answer
+        for k in gone:
+            if found and found[-1][1] == k and k - 1 in gone:
+                found[-1] = (found[-1][0], k + 1)
+            else:
+                found.append((k, k + 1))
     if not found:
         return []
     # the sentences around a message that go on about the image

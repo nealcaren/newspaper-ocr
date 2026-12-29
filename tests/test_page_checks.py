@@ -251,6 +251,8 @@ def test_picture_description_goes(rows, left):
     (PICTURE, 1.0),                                                               # printed: the detector read it
     ("See the [Image of the late Bishop Turner] on page 4.", 0.2),
     ("The [image of God] is in every man.", 0.2),
+    ("See the [Image of the late Bishop Turner].", 0.2),
+    ("See the [Image of the late Bishop Turner] (1890).", 0.2),
     ("[Image: Hopkins House, Where Washington Stayed.]", 0.2),                    # a printed caption
     ("[Illustration]", 0.2),
     ("[Picture of coffin, skull, and cross-bones.]", 1.0),
@@ -287,6 +289,33 @@ def test_exercise_whose_answer_is_a_listed_sentence_goes_whole():
     clean, log = remove_messages(xml)
     assert _blocks(clean) == {"TB.1": "Lodge No. 4 meets."}
     assert log[0]["words"] == len(" ".join(rows[1:]).split()) and sum(len(t.split()) for t in log[0]["text"]) == log[0]["words"]
+
+
+@pytest.mark.parametrize("rows, left", [
+    # the print after an exercise stays: a statement, a question not asked like the model's, words the detector read
+    (["1. What is the purpose of the image?", "2. Flour is $5 a barrel. Who buys flour?"],
+     "2. Flour is $5 a barrel. Who buys flour?"),
+    (["1. What is the purpose of the image?", "2. Is this a photo", "Lodge meets Friday."],
+     "2. Is this a photo Lodge meets Friday."),
+    (["1. What is the purpose of the image?", "2. How does the image", "LODGE NOTICES"], "2. How does the image LODGE NOTICES"),
+])
+def test_print_after_an_exercise_stays(rows, left):
+    seen = {"LODGE", "NOTICES"}
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if rows[k].split()[i] in seen else 0.2))
+    assert _blocks(remove_messages(xml)[0]) == {"TB.1": left}
+
+
+def test_spans_are_in_order_and_never_overlap():
+    from newspaper_ocr.messages import find
+    from newspaper_ocr.page_checks import _parse
+    rows = ["THE NEWS", BLURRY + " #", "1. What is the purpose of this image?", "The purpose of this image is to provide a "
+            "clean and simple layout for a list of items, likely related to a product or service.",
+            "2. What is the main theme of the image?", PICTURE, PIXELS, "Flour is two dollars."]
+    spans = find(_parse(_alto(_region(rows, 100, 100, wc=0.2)))[0].tokens)
+    assert len(spans) >= 3 and all(a < b for a, b in spans) and all(x[1] <= y[0] for x, y in zip(spans, spans[1:]))
+    toks = " ".join(rows).split()
+    assert " ".join(t for k, t in enumerate(toks) if not any(a <= k < b for a, b in spans)) == \
+        "THE NEWS Flour is two dollars."
 
 
 def test_exercise_with_answers_goes_whole():

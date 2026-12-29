@@ -44,6 +44,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
+from newspaper_ocr import messages
+from newspaper_ocr.messages import drop_tokens  # noqa: F401 - re-exported
+
 #: Region statuses these rules blank a region with (its text is empty, its read is in ``raw_text``).
 BLANKED = frozenset({"implausible", "described", "foreign_script", "message"})
 HEADINGS = {"headline", "author", "title"}
@@ -187,7 +190,6 @@ def message_spans(alto: str) -> dict:
     """{TextBlock ID: (number of String tokens, [(first, last + 1) token spans])} of the model's messages in an
     ALTO file, found exactly as ``check-alto`` finds them (:func:`~newspaper_ocr.page_checks.remove_messages`: a
     listed message the word detector didn't support, what goes on about the image, the lists it ran on with)."""
-    from newspaper_ocr import messages
     from newspaper_ocr.page_checks import _parse
     out = {}
     for b in _parse(alto):
@@ -195,28 +197,6 @@ def message_spans(alto: str) -> dict:
         if spans:
             out[b.id] = (len(b.tokens), spans, any(len(t.words) > 1 for t in b.tokens))
     return out
-
-
-def drop_tokens(text: str, gone: set) -> str:
-    """*text* without its tokens at these indices.  Only the gaps where tokens went change: each run of removed
-    tokens and the whitespace around it becomes one separator (a newline if either side had one, else a tab if
-    either did, else a space), or nothing at the text's start or end.  The rest (empty table cells, paragraph
-    breaks) stays as it was."""
-    toks = list(_TOKEN.finditer(text))
-    keep = [k for k in range(len(toks)) if k not in gone]
-    if not keep:
-        return ""
-    out = [text[:toks[keep[0]].start()] if keep[0] == 0 else ""]
-    for a, b in zip(keep, keep[1:]):
-        out.append(toks[a].group())
-        if b == a + 1:
-            out.append(text[toks[a].end():toks[b].start()])
-        else:
-            gap = text[toks[a].end():toks[b].start()]
-            out.append("\n" if "\n" in gap else "\t" if "\t" in gap else " ")
-    out.append(toks[keep[-1]].group())
-    out.append(text[toks[keep[-1]].end():] if keep[-1] == len(toks) - 1 else "")
-    return "".join(out)
 
 
 # --- the two phases ---------------------------------------------------------------------------------------------
