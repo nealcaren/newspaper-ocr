@@ -908,3 +908,159 @@ def test_keep_fills_a_gap_when_dropping_empty_boxes_would_leave_too_few():
     gaps = [r.bbox.to_tuple() for r in out if r.source == "gap"]
     assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
     assert all(r.lines or r.source == "gap" for r in out)                     # the empties still go
+
+
+# ---------------------------------------------------------------------------
+# span_headlines: centred headlines over stacked stories
+# ---------------------------------------------------------------------------
+
+#: Three columns, two stories: the second headline covers the middle column
+#: and a fifth of each outer one.
+STACKED = {
+    "head1": ("headline", 200, 0, 800, 50),
+    "a1": ("article", 0, 60, 320, 900), "a2": ("article", 340, 60, 660, 900), "a3": ("article", 680, 60, 1000, 900),
+    "head2": ("headline", 256, 920, 744, 970), "by": ("author", 400, 965, 600, 985),
+    "b1": ("article", 0, 990, 320, 1900), "b2": ("article", 340, 990, 660, 1900), "b3": ("article", 680, 990, 1000, 1900),
+}
+#: An ordinary page: stories run down full columns, and headlines sit inside
+#: single columns, one overhanging its neighbour's edge.
+FULL_COLUMNS = {
+    "c1": ("article", 0, 0, 320, 1900),
+    "h2": ("headline", 330, 0, 670, 50), "c2": ("article", 340, 60, 660, 1000),
+    "h2b": ("headline", 290, 1010, 700, 1060), "c2b": ("article", 340, 1070, 660, 1900),
+    "c3": ("article", 680, 0, 1000, 1040), "h3": ("headline", 690, 1300, 990, 1350), "c3b": ("article", 680, 1360, 1000, 1900),
+}
+
+
+def _spanned(named, **kw):
+    regions = [_region(*box, label=label, text=name) for name, (label, *box) in named.items()]
+    return [r.text for r in LayoutProcessor(overlaps="keep", **kw)._reading_order(regions[::-1])]
+
+
+def test_centred_headline_closes_the_story_above_all_its_columns():
+    order = _spanned(STACKED, span_headlines=True)
+    assert order == ["head1", "a1", "a2", "a3", "head2", "by", "b1", "b2", "b3"]
+    # off by default: the outer column runs through both stories
+    default = _spanned(STACKED)
+    assert default == _spanned(STACKED, span_headlines=False)
+    assert default.index("b1") < default.index("a2")
+
+
+def test_span_headlines_leaves_full_columns_alone():
+    order = _spanned(FULL_COLUMNS, span_headlines=True)
+    assert order == _spanned(FULL_COLUMNS)
+    assert order == ["c1", "h2", "c2", "h2b", "c2b", "c3", "h3", "c3b"]
+
+
+def test_headline_spans():
+    from newspaper_ocr.layout_processor import headline_spans
+
+    def spans(named):
+        names = list(named)
+        found = headline_spans([_region(*box, label=label) for label, *box in named.values()])
+        return {names[h]: [names[i] for i in under] for h, under in found.items()}
+    assert spans(STACKED) == {"head1": ["a1", "a2", "a3"], "head2": ["b1", "b2", "b3"],
+                              "by": ["b1", "b2", "b3"]}
+    assert spans(FULL_COLUMNS) == {}
+    # a column running past the headline isn't spanned; the two that start under it are
+    assert spans({**{k: v for k, v in STACKED.items() if k not in ("a1", "b1")},
+                  "c1": ("article", 0, 60, 320, 1900)})["head2"] == ["b2", "b3"]
+    # overlapping boxes under a headline aren't columns
+    assert spans({"h": ("headline", 0, 0, 300, 50), "x": ("article", 0, 60, 300, 500),
+                  "y": ("article", 10, 60, 290, 200)}) == {}
+    # a line across the page whose first column opens with its own headline
+    assert spans({"line": ("headline", 100, 0, 900, 40), "h1": ("headline", 0, 50, 320, 90),
+                  "c1": ("article", 0, 100, 320, 900), "c2": ("article", 340, 50, 660, 900),
+                  "c3": ("article", 680, 50, 1000, 900)}) == {}
+    # neither a masthead nor ads
+    assert spans({"m": ("masthead", 0, 0, 1000, 50), "x": ("article", 0, 60, 480, 500),
+                  "y": ("article", 500, 60, 1000, 500)}) == {}
+    assert spans({"h": ("headline", 0, 0, 1000, 50), "x": ("cartoon_or_advertisement", 0, 60, 480, 500),
+                  "y": ("cartoon_or_advertisement", 500, 60, 1000, 500)}) == {}
+
+
+def _span_names(named):
+    from newspaper_ocr.layout_processor import headline_spans
+    names = list(named)
+    found = headline_spans([_region(*box, label=label) for label, *box in named.values()])
+    return {names[h]: [names[i] for i in under] for h, under in found.items()}
+
+
+_COLS = {"a": ("article", 0, 80, 320, 900), "b": ("article", 340, 80, 660, 900), "c": ("article", 680, 80, 1000, 900)}
+
+
+def test_a_column_with_its_own_headline_beside_is_not_spanned():
+    assert _span_names({"h1": ("headline", 0, 0, 280, 50), "h2": ("headline", 286, 0, 660, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {}
+    # nor across an ad between two columns with headlines of their own
+    assert _span_names({"l": ("headline", 0, 0, 250, 50), "m": ("headline", 256, 0, 744, 50),
+                        "r": ("headline", 750, 0, 1000, 50), "x": ("article", 0, 60, 320, 900),
+                        "ad": ("cartoon_or_advertisement", 340, 60, 660, 900),
+                        "y": ("article", 680, 60, 1000, 900)}) == {}
+    # a small byline beside the headline doesn't take the column the headline runs into (chicago-defender 1921-12-03)
+    assert _span_names({"h": ("headline", 10, 0, 520, 50), "by": ("headline", 560, 0, 640, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {"h": ["x", "y"]}
+    # boxes that touch by a few pixels are still side by side
+    assert _span_names({"h1": ("headline", 0, 0, 287, 50), "h2": ("headline", 280, 0, 660, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {}
+    # a column goes to the headline that covers more of it
+    assert _span_names({"h1": ("headline", 0, 0, 620, 50), "h2": ("headline", 626, 0, 1000, 50),
+                        **{k: (l, x0, 60, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}}) == {"h1": ["a", "b"]}
+
+
+def test_a_banner_leaves_each_columns_own_headings_alone():
+    # palmetto-leader 1925-08-01 p. 1: a banner over the page, a headline over each column, a byline under one of them
+    found = _span_names({"banner": ("headline", 0, 0, 1000, 70),
+                         "h1": ("headline", 10, 76, 310, 100), "h2": ("headline", 350, 76, 650, 100),
+                         "h3": ("headline", 690, 76, 990, 95), "by": ("author", 760, 98, 900, 108),
+                         "x": ("article", 0, 112, 320, 900), "y": ("article", 340, 112, 660, 900),
+                         "z": ("article", 680, 112, 1000, 900)})
+    assert found == {"banner": ["x", "y", "z"]}
+
+
+def test_a_deck_or_byline_goes_with_its_headline():
+    head = {"h": ("headline", 256, 0, 744, 50)}
+    abc = ["a", "b", "c"]
+    assert _span_names({**head, "deck": ("headline", 355, 55, 645, 74), **_COLS}) == {"h": abc, "deck": abc}
+    # a byline a few pixels below the top of a column beside it
+    assert _span_names({**head, "by": ("author", 355, 55, 645, 74), **_COLS,
+                        "a": ("article", 0, 61, 320, 900)}) == {"h": abc, "by": abc}
+    # a byline under the deck
+    assert _span_names({"h": ("headline", 256, 0, 744, 40), "deck": ("headline", 355, 42, 645, 58),
+                        "by": ("author", 420, 60, 580, 74), **_COLS}) == {"h": abc, "deck": abc, "by": abc}
+    # one heading over one of two columns is that column's
+    assert _span_names({"h": ("headline", 0, 0, 660, 50), "own": ("headline", 350, 55, 650, 74),
+                        "a": _COLS["a"], "b": _COLS["b"]}) == {"h": ["a", "b"]}
+    # so is a centred one level with the first lines of the others (cleveland-gazette 1928-12-08)
+    assert _span_names({**head, "own": ("headline", 355, 72, 645, 91), **_COLS,
+                        "b": ("article", 340, 94, 660, 900)}) == {"h": abc}
+    # and one in a row of headings, though the others start a little lower (california-eagle 1917-04-07)
+    assert _span_names({**head, "own": ("headline", 355, 55, 645, 75), "own2": ("headline", 700, 63, 980, 95), **_COLS,
+                        "c": ("article", 680, 97, 1000, 900)}) == {"h": abc}
+    # a deck that spans fewer of the columns by itself
+    four = {**{k: (l, x0, 100, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}, "d": ("article", 1020, 100, 1340, 900)}
+    assert _span_names({"h": ("headline", 240, 0, 1100, 60), "deck": ("headline", 410, 65, 930, 90), **four}) == {
+        "h": [*abc, "d"], "deck": [*abc, "d"]}
+    # whatever order the regions come in
+    named = {**_COLS, "by": ("author", 420, 60, 580, 74), "deck": ("headline", 355, 42, 645, 58),
+             "h": ("headline", 256, 0, 744, 40)}
+    assert _span_names(named) == {"h": abc, "deck": abc, "by": abc}
+    # headings whose boxes touch are still side by side, the columns' own
+    low = {k: (l, x0, 112, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}
+    assert _span_names({"h": ("headline", 0, 0, 1000, 70), "own": ("headline", 350, 76, 661, 100),
+                        "own2": ("headline", 660, 76, 990, 100), **low}) == {"h": abc}
+    # a byline goes with the headline it is under, not one its box touches, whatever the order
+    cols = {k: (l, x0, 80, x1, y1) for k, (l, x0, _, x1, y1) in _COLS.items()}
+    for y1 in (50, 51):
+        named = {"h": ("headline", 0, 0, 656, 50), "h2": ("headline", 670, 0, 1000, y1),
+                 "by": ("author", 355, 55, 671, 74), **cols}
+        for n in (named, dict(reversed(named.items()))):
+            assert _span_names(n) == {"h": ["a", "b"], "by": ["a", "b"]}
+
+
+def test_a_byline_that_dips_into_a_column_is_still_read_before_it():
+    named = {"h": ("headline", 256, 0, 744, 50), "by": ("author", 400, 54, 600, 86), "a": ("article", 0, 88, 320, 900),
+             "b": ("article", 340, 68, 660, 900), "c": ("article", 690, 88, 1010, 900)}
+    regions = [_region(*b, label=l) for l, *b in named.values()]
+    out = LayoutProcessor(overlaps="keep", span_headlines=True)._reading_order(regions)
+    assert [list(named)[next(i for i, r in enumerate(regions) if r is o)] for o in out] == ["h", "by", "a", "b", "c"]

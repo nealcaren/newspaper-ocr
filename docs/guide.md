@@ -908,7 +908,8 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `mask_nested`). With layout split out, a GPU job needs roughly one core per docTR process
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`).
+With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
@@ -932,6 +933,20 @@ heading's words out of a sentence that repeats them. As with an article's own he
 back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
 crops, so crop shards must be made with the same value.
+
+**Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
+reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
+half of. A centred headline over three columns can cover the middle one and a fifth of the others, so on a page of
+stacked stories the sorter ran down the outer columns through both stories. With this on, a headline spans every body
+box that starts right below it (from a quarter of its height above its bottom to its whole height below) and that it
+covers at least a tenth of, when two or more stand side by side. A column that a headline beside this one covers more
+of isn't spanned, and nothing is when something else starts under the headline further left (that would be a line across the
+page, such as a date line). The headline also joins the first of those columns as its article, whatever `reach` is,
+instead of the nearest one it covers half of (unless that column's top is a gap the layout filled in, which can't own a
+headline: it then joins as before). A byline or centred deck that stands alone between it and the columns goes with it;
+headings side by side there are the columns' own. A headline that moves to another article this way is still whited out
+of the box it would have joined. A column that runs past the headline is read in full, as before.
+Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):

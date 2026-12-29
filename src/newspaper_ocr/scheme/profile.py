@@ -55,7 +55,8 @@ class Profile:
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
-    # crops, added later (last, so positional arguments keep their meaning)
+    # added later (last, so positional arguments keep their meaning)
+    span_headlines: bool = False                # a headline spans every column that starts right below it
     mask_nested: bool = False                   # another article's heading inside a box whited out of its crop
 
     def __post_init__(self):

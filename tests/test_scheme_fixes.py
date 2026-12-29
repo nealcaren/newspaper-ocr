@@ -11,7 +11,7 @@ from newspaper_ocr.scheme.outputs import page_outputs
 from newspaper_ocr.scheme.reader import Read
 from newspaper_ocr.word_geometry import DetWord
 
-HEAD = "Boxing Instructor at Jones' A. C. New Orleans Joe Gans is going to be"
+HEAD = "Boxing Instructor at Jones' A. C.\nNew Orleans Joe Gans is going to be"
 BODY = "New Orleans Joe Gans is going to be the boxing instructor at the club this winter"
 
 
@@ -20,7 +20,10 @@ def test_spill_length_and_trim():
     assert F.spill_length("A short head", "Different body text here") == 0
     assert F.spill_length("Joe Gans is", "Joe Gans is coming") == 0      # would leave nothing: not trimmed
     assert F.spill_length("Head line. two words", "two words follow") == 0   # under 3 tokens
-    assert F.spill_length("THE NEWS New Orleans, Joe", "new orleans joe gans") == 3   # case and punctuation aside
+    assert F.spill_length("THE NEWS\nNew Orleans, Joe", "new orleans joe gans") == 3
+    assert F.spill_length("WHO IS GARVEY?\nGarvey is coming", "Garvey is coming to town") == 3
+    assert F.spill_length("WHAT ABOUT\nMARCUS GARVEY?", "MARCUS GARVEY? is the man") == 2 * 0   # under 3 tokens
+    assert F.spill_length("WHO IS MARCUS GARVEY?", "IS MARCUS GARVEY? the man") == 0   # mid-line: the heading's own   # case and punctuation aside
     assert F.trim_tail(HEAD, 8) == "Boxing Instructor at Jones' A. C."
 
 
@@ -41,7 +44,7 @@ def test_is_description():
     assert F.is_description("The illustration shows a man on horseback. He wears a hat.", ad, 0.0)
     assert not F.is_description("A farm scene with a barn.", "article")               # not a picture region
     assert not F.is_description("A GREAT SALE of shoes at $1.50 a pair.", ad)          # prices: an ad's own text
-    assert not F.is_description("A farm scene with a barn.", ad, anchor_share=0.6)      # docTR read the same words
+    assert not F.is_description("A farm scene with a barn.", ad, detected_share=0.6)      # docTR read the same words
     assert not F.is_description("Buy now. Best prices. All sizes. Come early.", ad)     # not a description
     assert not F.is_description("A picture " + "of things " * 30 + ".", ad)            # too long
 
@@ -120,7 +123,7 @@ def test_dry_run_and_descriptions(tmp_path):
     desc = "A farm scene with a barn, a house, and a fence."
     arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
             [Region(bbox=BBox(100, 140, 800, 400), image=None, label="cartoon_or_advertisement")]]
-    det = Det(_words("BIG SALE", 105, 105) + _words("zq xv kk pp ww tt rr", 105, 150))
+    det = Det(_words("BIG SALE", 105, 105))                             # no word boxes over the picture
     out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read("BIG SALE"), (1, 0): Read(desc)}, det)
     (d / "page_01.json").write_text(json.dumps(out["json"]))
     (d / "page_01.words.json").write_text(json.dumps(out["words"]))
@@ -181,8 +184,8 @@ def test_fixer_finishes_an_interrupted_run_and_is_idempotent(tmp_path):
 
 
 def test_repeated_tail_trimmed_once(tmp_path):
-    rep = "Head one two three one two three"
-    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text=rep, fixes=["spill_trim:k=3"]),
+    rep = "Head one two three\none two three"
+    regs = [dict(label="headline", bbox=(100, 100, 500, 130), text="Head one two three\none two three", fixes=["spill_trim:k=3"]),
             dict(label="article", bbox=(100, 140, 500, 800), text="one two three end")]
     doc, _, _, changes = F.fix_page(dict(regions=regs), dict(regions=[]), "<alto><softwareName>newspaper-ocr"
                                     "</softwareName><MeasurementUnit>pixel</MeasurementUnit></alto>")
@@ -255,3 +258,11 @@ def test_fixer_blanks_foreign_regions(tmp_path):
     # a later spill trim still finds the headline's block (TB.1) and the blanked region's numbering holds
     alto = (d / "page_01.xml").read_text()
     assert 'ID="TB.1"' in alto
+
+
+def test_printed_captions_are_not_descriptions():
+    ad = "cartoon_or_advertisement"
+    cap = "This photograph shows one of the boats of a transport loaded with American troops landing in a French port."
+    assert F.is_description(cap, ad, 0.0)                                # over a picture: invented
+    assert not F.is_description(cap, ad, 0.6)                            # on docTR's word boxes: printed
+    assert not F.is_description(cap, "image_caption", 0.0)               # captions are never blanked

@@ -887,16 +887,16 @@ def test_trim_spill_step(tmp_path):
         def _post(self, body):
             url = body["messages"][0]["content"][0]["image_url"]["url"]
             h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).height
-            text = "BRIDGE BONDS The council met last" if h < 100 else BODY
+            text = "BRIDGE BONDS\nThe council met last" if h < 100 else BODY
             return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
-    for on, want in ((False, "BRIDGE BONDS The council met last"), (True, "BRIDGE BONDS")):
+    for on, want in ((False, "BRIDGE BONDS\nThe council met last"), (True, "BRIDGE BONDS")):
         out = tmp_path / f"o{on}"
         runner.run(pages, out, P.get("newsprint-2026", trim_spill=on), workers=0, detector=Det(),
                    reader=Spill(concurrency=2), words=Words())
         doc = json.loads((out / "0000.json").read_text())
         assert doc["regions"][0]["text"] == want and doc["regions"][1]["text"] == BODY
         if on:
-            assert doc["regions"][0]["raw_text"] == "BRIDGE BONDS The council met last"
+            assert doc["regions"][0]["raw_text"] == "BRIDGE BONDS\nThe council met last"
             assert doc["regions"][0]["fixes"] == ["spill_trim:k=4"]
         else:
             assert "raw_text" not in doc["regions"][0]
@@ -920,15 +920,18 @@ def test_older_shards_read_with_new_defaults(tmp_path):
         list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=True)))
 
 
-def test_mask_nested_is_off_and_a_layout_setting(tmp_path):
+@pytest.mark.parametrize("name", ["span_headlines", "mask_nested"])
+def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
-    assert P.get("newsprint-2026").mask_nested is False
+    assert getattr(P.get("newsprint-2026"), name) is False
+    # added last: arguments given by position keep their meaning
+    assert P.Profile("p", "1", 1, True, True, 150, 12, None, True, "my-model").model == "my-model"
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
     assert len(list(runner._shard_pages([shard], P.get("newsprint-2026")))) == 1
-    with pytest.raises(ValueError, match="mask_nested"):
-        list(runner._shard_pages([shard], P.get("newsprint-2026", mask_nested=True)))
+    with pytest.raises(ValueError, match=name):
+        list(runner._shard_pages([shard], P.get("newsprint-2026", **{name: True})))
 
 
 def test_foreign_script_step(tmp_path):
