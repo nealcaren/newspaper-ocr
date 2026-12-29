@@ -160,9 +160,15 @@ def test_mask_nested_leaves_boxes_that_cut_real_print():
     assert A.nested_headings(page, ad, [_r("headline", 920, 809, 1565, 856)]) == []      # between the G and I of GIFTS
     ad = _r("cartoon_or_advertisement", 59, 1911, 909, 2735)
     assert A.nested_headings(page, ad, [_r("headline", 92, 1911, 840, 1951)]) == []      # through FAMOUS
-    # white print on faded black
-    page = Image.new("L", (1000, 900), 230)
-    page.paste(95, (100, 100, 700, 400))
-    page.paste(255, (150, 160, 500, 190))
-    page.paste(255, (150, 215, 500, 240))
-    assert A.nested_headings(page, _r("article", 100, 100, 700, 400), [_r("headline", 140, 148, 540, 225)]) == []
+    # white print on faded black, or on grey
+    for ground in (95, 179):
+        page = Image.new("L", (1000, 900), 230)
+        page.paste(ground, (100, 100, 700, 400))
+        page.paste(255, (150, 160, 500, 190))
+        page.paste(255, (150, 215, 500, 240))
+        assert A.nested_headings(page, _r("article", 100, 100, 700, 400), [_r("headline", 140, 148, 540, 225)]) == []
+    # a faded scan, with the boxes the detector finds on it: the headline cuts through "CTS."
+    page = Image.open(Path(__file__).parent / "fixtures" / "sample_page_2800.jpg").convert("L").resize((972, 1400))
+    faded = page.point([round(220 - (220 - v) * 0.27) for v in range(256)])
+    ad, h = _r("cartoon_or_advertisement", 378, 293, 834, 789), _r("headline", 413, 404, 578, 430)
+    assert A.nested_headings(faded, ad, [h]) == []

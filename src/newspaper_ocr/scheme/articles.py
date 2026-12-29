@@ -102,8 +102,9 @@ NESTED_EDGE_INK = 0.005
 def _clean_edges(page, box, region) -> bool:
     """Whether a heading's box cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
     must run together within 3 px of the top edge and of the bottom one.  Beside it a strip a third of its height (4 to
-    24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is darker than 0.7 of the
-    paper; a heading on a ground darker than the page's paper isn't judged, and never clean."""
+    24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is
+    told from the paper by the heading's own contrast, so faded print counts; a heading too faint to tell, printed light
+    on dark, or on a ground darker than the page's paper is never clean."""
     import numpy as np
     x0, x1 = max(0, box.x0), min(page.width, box.x1)
     y0, y1 = max(0, box.y0), min(page.height, box.y1)
@@ -116,7 +117,10 @@ def _clean_edges(page, box, region) -> bool:
     small = page.resize((min(200, page.width), min(300, page.height)), 0).convert("L")       # nearest: a sample of it
     if np.median(a) < max(64, 0.7 * np.percentile(np.asarray(small), 90)):
         return False
-    ink = a < 0.7 * np.percentile(a, 90)
+    dark, ground, light = np.percentile(a, (2, 50, 98))
+    if ground - dark < 30 or light - ground > ground - dark:
+        return False
+    ink = a < ground - 0.35 * (ground - dark)
     rows = ink[:, x0 - left:x1 - left].sum(axis=1)
     for y in (y0 - top, y1 - top):
         near = rows[max(0, y - 3):y + 3]
