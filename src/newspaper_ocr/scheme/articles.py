@@ -20,13 +20,16 @@ OPENS = {"title", "headline"}
 HEADS = {"headline", "title", "author"}
 
 
-def group_as(regions: list, ads: bool = True, reach: float = 150) -> list[list]:
+def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False) -> list[list]:
     """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
     joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
     in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
     deck with no box below stands together.  Tables, captions and (with *ads*) ads are articles of their own;
     mastheads, page numbers and pictures aren't read.  Each article lists its headlines (top first, a byline after a
     headline at the same height) and then its box.
+
+    With *span_headlines*, a headline over several columns that start right below it
+    (:func:`~newspaper_ocr.layout_processor.headline_spans`) joins the first of them, not the one it covers most.
 
     On 1,200 pilot pages, against AS's own articles: 97% of same-article box pairs were one AS article and 93% of AS's
     were one of these.
@@ -37,8 +40,16 @@ def group_as(regions: list, ads: bool = True, reach: float = 150) -> list[list]:
 
     bodies = [g for g in regions if g.label == "article"]
     heads = sorted((g for g in regions if g.label in HEADS), key=lambda g: -g.bbox.y1)   # bottom first
+    first = {}                     # headline -> the first of the columns it stands over
+    if span_headlines:
+        from newspaper_ocr.layout_processor import headline_spans
+        first = {id(regions[h]): regions[under[0]] for h, under in headline_spans(regions).items()
+                 if regions[under[0]].label == "article"}
     owner = {}                     # headline -> the article box it joins, or the lowest headline of a box-less stack
     for h in heads:
+        if id(h) in first:
+            owner[id(h)] = first[id(h)]
+            continue
         best = None
         for c in bodies + [x for x in heads if id(x) in owner]:          # article boxes, headlines already placed
             if c is h or xov(h, c) < 0.5 or c.bbox.y1 <= h.bbox.y1 or c.bbox.y0 < h.bbox.y0 - 10:
@@ -63,15 +74,16 @@ def group_as(regions: list, ads: bool = True, reach: float = 150) -> list[list]:
     return arts
 
 
-def layout(image, detector=None, processor=None):
+def layout(image, detector=None, processor=None, span_headlines: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
-    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order)."""
+    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* is the
+    default processor's."""
     if detector is None:
         from newspaper_ocr.detectors.as_yolo import AsYoloDetector
         detector = AsYoloDetector(skip_lines=True)
     if processor is None:
         from newspaper_ocr.layout_processor import LayoutProcessor
-        processor = LayoutProcessor(overlaps="keep")
+        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines)
     return processor.process(detector.detect(image)).regions
 
 

@@ -94,3 +94,16 @@ def test_mask_neighbours_only_in_the_pad():
     overlap = _r("article", 100, 110, 400, 300)                       # overlapping the heading's own box
     c = Image.open(io.BytesIO(A.crops(page, [[head], [overlap]], mask_neighbours=True)[0].jpeg))
     assert c.getpixel((150, 20)) < 50                                 # never masked inside the region's own box
+
+
+def test_span_headlines_joins_the_first_column():
+    head = _r("headline", 256, 0, 744, 50)
+    b1, b2, b3 = (_r("article", x, 60, x + 320, 900) for x in (0, 340, 680))
+    regions = [head, b1, b2, b3]
+    assert A.group_as(regions) == [[b1], [head, b2], [b3]]                       # the one it covers most
+    assert A.group_as(regions, span_headlines=True) == [[head, b1], [b2], [b3]]
+    by = _r("author", 400, 45, 600, 58)                                          # a byline goes with its headline
+    assert A.group_as([head, by, b1, b2, b3], span_headlines=True) == [[head, by, b1], [b2], [b3]]
+    # over one column, no change
+    one = [_r("headline", 0, 0, 320, 50), b1, b2]
+    assert A.group_as(one, span_headlines=True) == A.group_as(one) == [[one[0], b1], [b2]]

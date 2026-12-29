@@ -908,3 +908,72 @@ def test_keep_fills_a_gap_when_dropping_empty_boxes_would_leave_too_few():
     gaps = [r.bbox.to_tuple() for r in out if r.source == "gap"]
     assert len(gaps) == 1 and gaps[0][1] <= 20 and gaps[0][3] >= 280
     assert all(r.lines or r.source == "gap" for r in out)                     # the empties still go
+
+
+# ---------------------------------------------------------------------------
+# span_headlines: centred headlines over stacked stories
+# ---------------------------------------------------------------------------
+
+#: Three columns, two stories: the second headline covers the middle column
+#: and a fifth of each outer one.
+STACKED = {
+    "head1": ("headline", 200, 0, 800, 50),
+    "a1": ("article", 0, 60, 320, 900), "a2": ("article", 340, 60, 660, 900), "a3": ("article", 680, 60, 1000, 900),
+    "head2": ("headline", 256, 920, 744, 970), "by": ("author", 400, 965, 600, 985),
+    "b1": ("article", 0, 990, 320, 1900), "b2": ("article", 340, 990, 660, 1900), "b3": ("article", 680, 990, 1000, 1900),
+}
+#: An ordinary page: stories run down full columns, and headlines sit inside
+#: single columns, one overhanging its neighbour's edge.
+FULL_COLUMNS = {
+    "c1": ("article", 0, 0, 320, 1900),
+    "h2": ("headline", 330, 0, 670, 50), "c2": ("article", 340, 60, 660, 1000),
+    "h2b": ("headline", 290, 1010, 700, 1060), "c2b": ("article", 340, 1070, 660, 1900),
+    "c3": ("article", 680, 0, 1000, 1040), "h3": ("headline", 690, 1300, 990, 1350), "c3b": ("article", 680, 1360, 1000, 1900),
+}
+
+
+def _spanned(named, **kw):
+    regions = [_region(*box, label=label, text=name) for name, (label, *box) in named.items()]
+    return [r.text for r in LayoutProcessor(overlaps="keep", **kw)._reading_order(regions[::-1])]
+
+
+def test_centred_headline_closes_the_story_above_all_its_columns():
+    order = _spanned(STACKED, span_headlines=True)
+    assert order == ["head1", "a1", "a2", "a3", "head2", "by", "b1", "b2", "b3"]
+    # off by default: the outer column runs through both stories
+    default = _spanned(STACKED)
+    assert default == _spanned(STACKED, span_headlines=False)
+    assert default.index("b1") < default.index("a2")
+
+
+def test_span_headlines_leaves_full_columns_alone():
+    order = _spanned(FULL_COLUMNS, span_headlines=True)
+    assert order == _spanned(FULL_COLUMNS)
+    assert order == ["c1", "h2", "c2", "h2b", "c2b", "c3", "h3", "c3b"]
+
+
+def test_headline_spans():
+    from newspaper_ocr.layout_processor import headline_spans
+
+    def spans(named):
+        names = list(named)
+        found = headline_spans([_region(*box, label=label) for label, *box in named.values()])
+        return {names[h]: [names[i] for i in under] for h, under in found.items()}
+    assert spans(STACKED) == {"head1": ["a1", "a2", "a3"], "head2": ["b1", "b2", "b3"],
+                              "by": ["b1", "b2", "b3"]}
+    assert spans(FULL_COLUMNS) == {}
+    # a column running past the headline isn't spanned; the two that start under it are
+    assert spans({**{k: v for k, v in STACKED.items() if k not in ("a1", "b1")},
+                  "c1": ("article", 0, 60, 320, 1900)})["head2"] == ["b2", "b3"]
+    # overlapping boxes under a headline aren't columns
+    assert spans({"h": ("headline", 0, 0, 300, 50), "x": ("article", 0, 60, 300, 500),
+                  "y": ("article", 10, 60, 290, 200)}) == {}
+    # a line across the page whose first column opens with its own headline
+    assert spans({"line": ("headline", 100, 0, 900, 40), "h1": ("headline", 0, 50, 320, 90),
+                  "c1": ("article", 0, 100, 320, 900), "c2": ("article", 340, 50, 660, 900),
+                  "c3": ("article", 680, 50, 1000, 900)}) == {}
+    # neither a masthead nor ads
+    assert spans({"m": ("masthead", 0, 0, 1000, 50), "x": ("article", 0, 60, 480, 500),
+                  "y": ("article", 500, 60, 1000, 500)}) == {}
+    assert spans({"h": ("headline", 0, 0, 1000, 50), "x": ("cartoon_or_advertisement", 0, 60, 480, 500),
+                  "y": ("cartoon_or_advertisement", 500, 60, 1000, 500)}) == {}

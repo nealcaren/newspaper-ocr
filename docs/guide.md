@@ -908,7 +908,8 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`). With layout split out, a GPU job needs roughly one core per docTR process
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`).
+With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
@@ -919,6 +920,15 @@ whited out where they fall in a crop's 12-px pad, never inside its own box. A th
 but can't take in the first line below it. On Dangerous Press (47 silver pages, 2×) type F1 went 0.8290 → 0.8297
 and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
 before this read as unmasked, so `--no-mask-neighbours` to use them.
+
+**Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
+reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
+half of. A centred headline over three columns can cover the middle one and a fifth of the others, so on a page of
+stacked stories the sorter ran down the outer columns through both stories. With this on, a headline spans every body
+box that starts right below it (within its own height) and that it reaches into, when two or more stand side by side
+and nothing else starts under it further left (that would be a line across the page, such as a date line).
+It also joins the first of those columns as its article, instead of the one it covers most, and a byline under it follows. A column that runs past the
+headline is read in full, as before. Layout is where this acts, so crop shards must be made with the same value.
 
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
