@@ -27,6 +27,7 @@ import base64
 import io
 import json
 import re
+import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -61,57 +62,37 @@ class Read:
         return any(f.startswith("error:") for f in self.flags)
 
 
-class ServerReader:
-    """Reads crops (JPEG bytes from :func:`~newspaper_ocr.crops.crop_jpeg`) on an OpenAI-compatible chat server.
+class CropReader:
+    """Reads crops (JPEG bytes from :func:`~newspaper_ocr.crops.crop_jpeg`) with a page model, in bands, with the reply
+    capped by crop area and looping bands read again in strips.  Where the model runs is a subclass's :meth:`_request`:
+    :class:`ServerReader`, or :class:`~newspaper_ocr.recognizers.local.LocalReader` in this process.
 
-    *url* is the server's base (``http://host:port/v1``); *model* its served model name; *prompt* the text sent with
-    each image.  *plain* passes reads through :func:`~newspaper_ocr.markup.to_plain` (a page model that answers in
-    Markdown or HTML).  *concurrency* is the number of requests kept in flight.
+    *prompt* is the text sent with each image.  *plain* passes reads through :func:`~newspaper_ocr.markup.to_plain`
+    (a page model that answers in Markdown or HTML).  *concurrency* is the number of requests kept in flight.
     """
 
-    def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
-                 prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
-                 small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
-                 plain: bool = False, max_error_share: float = 0.05):
+    def __init__(self, prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
+                 small: int = 250, small_overlap: int = 30, concurrency: int = 192, plain: bool = False,
+                 max_error_share: float = 0.05):
         if scale < 1 or int(scale) != scale:
             raise ValueError(f"scale must be a whole number >= 1; got {scale!r}")
         if not (band > overlap >= 0 and small > small_overlap >= 0):
             raise ValueError("band and small must be positive and larger than their overlaps")
-        self.url = url.rstrip("/") + "/chat/completions"
-        self.model, self.prompt, self.scale = model, prompt, int(scale)
+        self.prompt, self.scale = prompt, int(scale)
         self.band, self.overlap, self.small, self.small_overlap = band, overlap, small, small_overlap
-        self.concurrency, self.timeout, self.plain = concurrency, timeout, plain
+        self.concurrency, self.plain = concurrency, plain
         self.max_error_share = max_error_share
-        import threading
-        self._count = threading.Lock()
-        self.in_flight = 0                                 # requests sent and not yet answered
 
-    # --- one request ---------------------------------------------------------------------------------------------
-
-    def _post(self, body: dict) -> dict:
-        req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            return json.loads(r.read())
+    @staticmethod
+    def settings_of(profile) -> dict:
+        """The settings a :class:`~newspaper_ocr.profiles.Profile` has for any reader (with ``scale="auto"`` each
+        page brings its own)."""
+        return dict(prompt=profile.prompt, scale=1 if profile.scale == "auto" else profile.scale, band=profile.band,
+                    overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap)
 
     def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
-        """One crop -> (text, finish_reason); ("", "error: ...") after two failures."""
-        body = {"model": self.model, "temperature": 0.0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
-            {"type": "text", "text": self.prompt}]}]}
-        err = None
-        with self._count:
-            self.in_flight += 1
-        try:
-            for _ in range(2):
-                try:
-                    c = self._post(body)["choices"][0]
-                    return c["message"]["content"] or "", c.get("finish_reason")
-                except Exception as e:  # noqa: BLE001
-                    err = repr(e)[:200]
-            return "", "error: " + str(err)
-        finally:
-            with self._count:
-                self.in_flight -= 1
+        """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, or "error: ...")."""
+        raise NotImplementedError
 
     def clean(self, text: str) -> str:
         text = FENCE.sub("", text or "").strip()
@@ -247,3 +228,48 @@ class ServerReader:
         finally:
             if own:
                 ex.shutdown()
+
+
+class ServerReader(CropReader):
+    """A :class:`CropReader` on an OpenAI-compatible chat server.  *url* is the server's base
+    (``http://host:port/v1``); *model* its served model name; the rest are :class:`CropReader`'s settings."""
+
+    def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
+                 prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
+                 small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
+                 plain: bool = False, max_error_share: float = 0.05):
+        super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share)
+        self.url = url.rstrip("/") + "/chat/completions"
+        self.model, self.timeout = model, timeout
+        self._count = threading.Lock()
+        self.in_flight = 0                                 # requests sent and not yet answered
+
+    @classmethod
+    def of(cls, profile, url: str = "http://localhost:8000/v1") -> "ServerReader":
+        """The reader with *profile*'s settings."""
+        return cls(url, model=profile.model, concurrency=profile.concurrency, **cls.settings_of(profile))
+
+    def _post(self, body: dict) -> dict:
+        req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read())
+
+    def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
+        """One crop -> (text, finish_reason); ("", "error: ...") after two failures."""
+        body = {"model": self.model, "temperature": 0.0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+            {"type": "text", "text": self.prompt}]}]}
+        err = None
+        with self._count:
+            self.in_flight += 1
+        try:
+            for _ in range(2):
+                try:
+                    c = self._post(body)["choices"][0]
+                    return c["message"]["content"] or "", c.get("finish_reason")
+                except Exception as e:  # noqa: BLE001
+                    err = repr(e)[:200]
+            return "", "error: " + str(err)
+        finally:
+            with self._count:
+                self.in_flight -= 1

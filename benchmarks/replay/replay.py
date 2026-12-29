@@ -223,9 +223,7 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
 def _live_reader(url, settings):
     from newspaper_ocr import profiles as P
     from newspaper_ocr.recognizers.server import ServerReader
-    p = P.get("newsprint-2026", **settings)
-    return ServerReader(url, model=p.model, prompt=p.prompt, scale=1 if p.scale == "auto" else p.scale, band=p.band,
-                        overlap=p.overlap, small=p.small, small_overlap=p.small_overlap, concurrency=p.concurrency)
+    return ServerReader.of(P.get("newsprint-2026", **settings), url)
 
 
 def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhost:8000/v1", settings=None, workers=4,
