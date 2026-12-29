@@ -127,13 +127,15 @@ def test_missing_extras_say_what_to_install(monkeypatch):
 def test_page_command(run_out, tmp_path, monkeypatch):
     made = []
 
-    def fake(name, server=None, output="text"):
-        made.append((name, server))
+    def fake(name, server=None, output="text", **over):
+        made.append((name, server, *over.values()))
         return _pipe(output)
     monkeypatch.setattr(Pipeline, "from_profile", fake)
     page, base = str(tmp_path / "src" / "page_01.png"), ["--profile", "newsprint-2026", "--server", "http://h:1/v1"]
     got = CliRunner().invoke(main, [*base, page])
     assert got.exit_code == 0 and G.COUNCIL in got.output and made == [("newsprint-2026", "http://h:1/v1")]
+    CliRunner().invoke(main, [*base, page, "--foreign-scripts", "none"])
+    assert made[-1] == ("newsprint-2026", "http://h:1/v1", "none")
     got = CliRunner().invoke(main, [*base, page, "--outdir", str(tmp_path / "o"), "-o", "alto", "--dpi", "150"])
     assert got.exit_code == 0, got.output
     monkeypatch.setattr(G.Server, "_post", lambda self, body: 1 / 0)
@@ -148,7 +150,7 @@ def test_page_command(run_out, tmp_path, monkeypatch):
     (["--profile", "newsprint-2026", "--no-residual", "--markup", "raw"], "--no-residual"),
     (["--server", "http://h:1/v1"], "--server needs --profile"),
     (["--profile", "newsprint-2026", "--server", ""], "it is empty"),
-    (["--profile", "nope"], "known: newsprint-2026"),
+    (["--profile", "nope"], "known: ndnp-2026, newsprint-2026"),
 ])
 def test_options_that_do_not_go_together(args, says):
     got = CliRunner().invoke(main, [*args, __file__])

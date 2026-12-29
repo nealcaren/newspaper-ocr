@@ -66,6 +66,8 @@ class Profile:
     messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
+    furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
+
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
@@ -114,6 +116,8 @@ class Profile:
         for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
             del out[k]
             changed.pop(k, None)
+        if not self.furniture and "furniture" not in changed:      # nor this: every output would change
+            del out["furniture"]
         return out
 
     def pipeline(self) -> dict:
@@ -160,7 +164,12 @@ PROFILES = {
     # 2026-12-30d: more kinds of message: "[Image of ...]" lines and invented reading exercises ("1. What is the purpose
     # of the image?"), rare on DP (~0.6 regions per 1,000 pages have the exercise).  The DP final pass
     # (5e1a980) is without them.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30d"),
+    # 2026-12-30e: layout boxes put right on images wider than tall, or under 1280 px both ways (#157); on other pages
+    # nothing changes.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30e"),
+    # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
+    # so its masthead, headers and page numbers are read too.
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30", furniture=True),
 }
 
 

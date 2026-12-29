@@ -187,13 +187,17 @@ def remove_duplicates(articles: list[list], texts: dict, census: list) -> tuple[
 
 
 def alto_census(alto: bytes | str, width: float, height: float) -> list:
-    """An ALTO file's words as DetWords in the px of a *width* x *height* image (one line id per TextLine)."""
+    """An ALTO file's words as DetWords in the px of a *width* x *height* image (one line id per TextLine); none when
+    its Page gives no size to place them by."""
     import xml.etree.ElementTree as ET
     from newspaper_ocr.word_geometry import DetWord
     root = ET.fromstring(alto)
     ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
     pg = root.find(f".//{ns}Page")
-    sx, sy = width / float(pg.get("WIDTH")), height / float(pg.get("HEIGHT"))
+    try:
+        sx, sy = width / float(pg.get("WIDTH")), height / float(pg.get("HEIGHT"))
+    except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+        return []
     out = []
     for li, line in enumerate(root.iter(f"{ns}TextLine")):
         for s in line.iter(f"{ns}String"):

@@ -920,7 +920,7 @@ def test_older_shards_read_with_new_defaults(tmp_path):
         list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=True)))
 
 
-@pytest.mark.parametrize("name", ["span_headlines", "mask_nested"])
+@pytest.mark.parametrize("name", ["span_headlines", "mask_nested", "furniture"])
 def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
     assert getattr(P.get("newsprint-2026"), name) is False

@@ -20,18 +20,21 @@ PAD = CROP_PAD
 #: Labels that aren't read (as American Stories drops them); ads are read when asked for, one article each.
 SKIP = {"abandon", "figure", "masthead", "newspaper_header", "page_number", "photograph", "cartoon_or_advertisement"}
 AD = "cartoon_or_advertisement"
+#: The page's furniture, of those: read when asked for, each an article of its own.
+FURNITURE = {"masthead", "newspaper_header", "page_number"}
 #: Labels whose crops are headlines (the article's ``headline`` text).
 OPENS = {"title", "headline"}
 #: Labels that join the article box below them.
 HEADS = {"headline", "title", "author"}
 
 
-def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False) -> list[list]:
+def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False,
+             furniture: bool = False) -> list[list]:
     """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
     joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
     in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
     deck with no box below stands together.  Tables, captions and (with *ads*) ads are articles of their own;
-    mastheads, page numbers and pictures aren't read.  Each article lists its headlines (top first, a byline after a
+    pictures aren't read, nor (without *furniture*) mastheads, running headers and page numbers.  Each article lists its headlines (top first, a byline after a
     headline at the same height) and then its box.
 
     With *span_headlines*, a headline over several columns that start right below it
@@ -71,7 +74,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             owner[id(h)] = owner[id(best[1])] or best[1]
     arts = []
     for g in regions:                                   # reading order of the article boxes and loose items
-        if g.label in SKIP and not (ads and g.label == AD):
+        if g.label in SKIP and not (ads and g.label == AD) and not (furniture and g.label in FURNITURE):
             continue
         if g.label in HEADS and owner.get(id(g)) is not None:
             continue

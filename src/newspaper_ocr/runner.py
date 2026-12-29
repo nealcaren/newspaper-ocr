@@ -283,7 +283,8 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         regions = A.layout(img, detector, span_headlines=profile.span_headlines)
         for g in regions:                                  # not sent back between processes
             g.image = None
-        arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines)
+        arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines,
+                          furniture=profile.furniture)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
                         mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
                         reach=profile.reach, mask_nested=profile.mask_nested)
@@ -398,9 +399,10 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours",
-                   "span_headlines", "mask_nested")
+                   "span_headlines", "mask_nested", "furniture")
 #: What a layout setting added later meant for shards written before it existed.
-LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False, "mask_nested": False}
+LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False, "mask_nested": False,
+                 "furniture": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 

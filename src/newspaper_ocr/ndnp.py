@@ -153,7 +153,8 @@ def reocr_page(pipe, image: Path, alto: Path, out: Path, merge: bool = True, dpi
         size = im.size
     res = page_dpi(size, old, fallback=dpi)
     layout = pipe.analyze(image)
-    fmt = AltoFormatter(units=old.unit, dpi=res or 300, file_name=old.file_name or image.name,
+    profile = getattr(pipe, "profile", None)             # a named profile's: recorded in the file
+    fmt = AltoFormatter(settings=profile.alto_settings() if profile else "", units=old.unit, dpi=res or 300, file_name=old.file_name or image.name,
                         physical_img_nr=old.physical_img_nr, language=old.language)
     xml = fmt.format(layout)
     words = xml.count("<String ")

@@ -62,9 +62,10 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
     )
 
 
-#: Options that work beside --profile; the profile settles the others.
+#: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
 _WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
-                 "shard", "skip_existing", "log_path", "input_root"}
+                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
+                 "batch_dir", "no_merge", "copy_rest"}
 
 
 def _given(ctx) -> list:
@@ -73,7 +74,17 @@ def _given(ctx) -> list:
     return [p for p in ctx.command.params if ctx.get_parameter_source(p.name) is typed]
 
 
-def _profile_pipeline(name, server, output, dpi):
+def _check_profile_options(profile_name, server) -> None:
+    """Refuse the options --profile settles, and --server without it."""
+    if profile_name is not None:
+        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
+        if clash:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
+    elif server is not None:
+        raise click.UsageError("--server needs --profile.")
+
+
+def _profile_pipeline(name, server, output="text", dpi=300):
     """The Pipeline for --profile, its models loaded."""
     from newspaper_ocr import Pipeline, profiles
     if name not in profiles.PROFILES:
@@ -81,7 +92,9 @@ def _profile_pipeline(name, server, output, dpi):
                                  param_hint="--profile")
     if server is not None and not server.strip():
         raise click.BadParameter("it is empty", param_hint="--server")
-    pipe = Pipeline.from_profile(name, server=server, output=output)
+    typed = [p.name for p in _given(click.get_current_context())]
+    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts",) if k in typed}
+    pipe = Pipeline.from_profile(name, server=server, output=output, **over)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
         pipe.formatter = AltoFormatter(dpi=dpi, settings=pipe.profile.alto_settings())
@@ -203,12 +216,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
     failing page is logged and skipped rather than ending the run, and the exit
     status is 1 if any page failed.
     """
-    if profile_name is not None:
-        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
-        if clash:
-            raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
-    elif server is not None:
-        raise click.UsageError("--server needs --profile.")
+    _check_profile_options(profile_name, server)
     pages = _parse_pages(page_spec) if page_spec else None
     images = list(images)
     if files_from is not None:
@@ -326,6 +334,11 @@ def _parse_pages(spec: str) -> list[int]:
 @click.argument("batch_dir", type=click.Path(exists=True, file_okay=False))
 @click.option("--outdir", required=True, type=click.Path(file_okay=False),
               help="Where the new batch goes (each new ALTO at its old relative path)")
+@click.option("--profile", "profile_name", default=None,
+              help="Read pages with a named profile (ndnp-2026) instead of --backend and --detector: GLM-OCR in this "
+                   "process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
+@click.option("--server", default=None,
+              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend, as for the page command (glm-ocr reads best)")
 @click.option("--detector", "-d", default="auto", help="Layout detector, as for the page command")
@@ -353,7 +366,7 @@ def _parse_pages(spec: str) -> list[int]:
               help="Only the page images listed in this file (one path per line)")
 @click.option("--dpi", type=float, default=None,
               help="The scans' resolution, used only for an old ALTO that gives no page size")
-def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
          word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
          files_from, dpi):
     """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
@@ -364,11 +377,13 @@ def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_
     file's words we lack are added back. Pages without ALTO are skipped.
 
       newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --backend glm-ocr --copy-rest
+      newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --profile ndnp-2026 --server http://localhost:8000/v1
 
     To reload into Open ONI: purge_batch, then load_batch.
     """
     from newspaper_ocr.ndnp import reocr_batch
-    pipe = _build_pipeline(
+    _check_profile_options(profile_name, server)
+    pipe = _profile_pipeline(profile_name, server) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
         spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
