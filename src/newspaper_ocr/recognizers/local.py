@@ -37,7 +37,7 @@ class LocalReader(CropReader):
         with self._one:
             self.glm._load_model()
         if getattr(self.glm._processor, "image_processor", None) is None:      # it would read every crop as empty
-            raise RuntimeError(f"{self.glm.model_id}'s processor takes no images: are its processor config files there?")
+            raise RuntimeError(f"{self.glm.model_id}'s processor takes no images: is its processor config there?")
 
     def _generate(self, image: Image.Image, max_tokens: int) -> tuple[str, bool]:
         """(text, whether it stopped at *max_tokens*)."""
