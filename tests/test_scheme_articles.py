@@ -94,3 +94,68 @@ def test_mask_neighbours_only_in_the_pad():
     overlap = _r("article", 100, 110, 400, 300)                       # overlapping the heading's own box
     c = Image.open(io.BytesIO(A.crops(page, [[head], [overlap]], mask_neighbours=True)[0].jpeg))
     assert c.getpixel((150, 20)) < 50                                 # never masked inside the region's own box
+
+
+def test_span_headlines_joins_the_first_column():
+    head = _r("headline", 256, 0, 744, 50)
+    b1, b2, b3 = (_r("article", x, 60, x + 320, 900) for x in (0, 340, 680))
+    regions = [head, b1, b2, b3]
+    assert A.group_as(regions) == [[b1], [head, b2], [b3]]                       # the one it covers most
+    assert A.group_as(regions, span_headlines=True) == [[head, b1], [b2], [b3]]
+    by = _r("author", 400, 45, 600, 58)                                          # a byline goes with its headline
+    assert A.group_as([head, by, b1, b2, b3], span_headlines=True) == [[head, by, b1], [b2], [b3]]
+    # over one column, no change
+    one = [_r("headline", 0, 0, 320, 50), b1, b2]
+    assert A.group_as(one, span_headlines=True) == A.group_as(one) == [[one[0], b1], [b2]]
+
+
+def test_a_headline_moved_to_the_first_column_stays_out_of_the_others_crops():
+    import io
+
+    page = Image.new("RGB", (1000, 900), "white")
+    page.paste((0, 0, 0), (256, 0, 744, 100))                                    # the headline's ink
+    head = _r("headline", 256, 0, 744, 100)
+    b1, b2, b3 = _r("article", 0, 110, 320, 900), _r("article", 340, 75, 660, 900), _r("article", 680, 110, 1000, 900)
+    arts = A.group_as([head, b1, b2, b3], span_headlines=True)
+    assert arts == [[head, b1], [b2], [b3]]
+
+    def dark(**kw):
+        c = A.crops(page, arts, **kw)[2]
+        assert c.region is b2
+        return Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50           # in the headline's bottom 25 px
+    assert dark() and dark(mask=False, span_headlines=True)
+    assert not dark(span_headlines=True)
+    # so is a deck narrower than the column it moved from
+    page.paste((0, 0, 0), (355, 65, 645, 100))
+    h, deck = _r("headline", 256, 0, 744, 60), _r("headline", 355, 65, 645, 100)
+    c1, c2, c3 = (_r("article", x, 87, x + 320, 900) for x in (0, 340, 680))
+    arts = A.group_as([h, deck, c1, c2, c3], span_headlines=True)
+    assert arts == [[h, deck, c1], [c2], [c3]]
+    c = A.crops(page, arts, span_headlines=True)[3]
+    assert c.region is c2 and Image.open(io.BytesIO(c.jpeg)).getpixel((160, 20)) > 200
+    # a heading that only laps a box it never belonged to blanks nothing there
+    page = Image.new("RGB", (1000, 900), "black")
+    x, lap = _r("article", 340, 50, 660, 900), _r("headline", 0, 0, 356, 70)
+    arts = [[lap, _r("article", 0, 80, 320, 900)], [x]]
+    for kw in ({}, {"span_headlines": True}):
+        assert Image.open(io.BytesIO(A.crops(page, arts, **kw)[2].jpeg)).getpixel((18, 20)) < 50
+
+
+def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed():
+    import io
+
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    page = Image.new("RGB", (1700, 900), "black")
+    regions = [_r("headline", 240, 0, 1600, 100), _r("author", 800, 80, 1000, 110),
+               *(_r("article", x, 90 if x == 680 else 94, x + 320, 900) for x in (0, 340, 680, 1020, 1360))]
+    masked = {}
+    for on in (False, True):
+        order = LayoutProcessor(overlaps="keep", span_headlines=on)._reading_order(regions)
+        arts = A.group_as(order, span_headlines=on)
+        for c in A.crops(page, arts, span_headlines=on):
+            if c.kind == "article":
+                b = c.region.bbox
+                im = Image.open(io.BytesIO(c.jpeg))
+                masked[on, b.x0] = im.getpixel((60 + A.PAD, 97 - b.y0 + A.PAD)) > 200
+    assert [x for x in (340, 680, 1020, 1360) if masked[False, x]] == [680]
+    assert [x for x in (340, 680, 1020, 1360) if masked[True, x]] == [680]

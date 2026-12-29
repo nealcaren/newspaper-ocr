@@ -55,6 +55,8 @@ class Profile:
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
+    # layout, added later (last, so positional arguments keep their meaning)
+    span_headlines: bool = False                # a headline spans every column that starts right below it
 
     def __post_init__(self):
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)

@@ -279,12 +279,13 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             detector = _DETECTOR
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
-        regions = A.layout(img, detector)
+        regions = A.layout(img, detector, span_headlines=profile.span_headlines)
         for g in regions:                                  # not sent back between processes
             g.image = None
-        arts = A.group_as(regions, ads=profile.ads, reach=profile.reach)
+        arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
-                        mask_neighbours=profile.mask_neighbours)
+                        mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
+                        reach=profile.reach)
         src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
@@ -382,7 +383,7 @@ def _cut_crops(p, profile: Profile):
     t0 = time.monotonic()
     try:
         c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
-                mask_neighbours=profile.mask_neighbours)
+                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach)
         for x in c:
             x.region = None
         p.crops = c
@@ -393,9 +394,10 @@ def _cut_crops(p, profile: Profile):
 
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
-LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours")
+LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours",
+                   "span_headlines")
 #: What a layout setting added later meant for shards written before it existed.
-LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False}
+LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
