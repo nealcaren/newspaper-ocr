@@ -90,18 +90,23 @@ class Crop:
     jpeg: bytes
 
 
-def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None) -> list[Crop]:
+def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None,
+          mask_neighbours: bool = False) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
-    *pad_frac* limits the pad above and below to that share of each box's height (see :func:`.reader.crop_jpeg`)."""
+    *pad_frac* limits the pad above and below to that share of each box's height (see :func:`.reader.crop_jpeg`).
+    With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
+    inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it."""
+    every = [g for art in articles for g in art] if mask_neighbours else []
     out = []
     for i, art in enumerate(articles):
         for j, g in enumerate(art):
             b = g.bbox
             heads = ([(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in art if h is not g and h.label in HEADS]
                      if mask and g.label == "article" else [])
+            others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
-                                                                pad_frac=pad_frac)))
+                                                                pad_frac=pad_frac, neighbours=others)))
     return out
 
 

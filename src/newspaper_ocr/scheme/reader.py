@@ -49,16 +49,28 @@ IMPLAUSIBLE_CHARS_PER_PX = 0.03
 
 
 def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90,
-              pad_frac: float | None = None) -> bytes:
+              pad_frac: float | None = None, neighbours=()) -> bytes:
     """A region's crop as read: *box* (x0, y0, x1, y1) with *pad* px of page around it (inside the page), grey,
     JPEG.  Boxes in *mask* (page px) are whited out in it (an article's own headlines inside its article box).
     With *pad_frac*, the pad above and below is at most that share of the box's height (a 16-px one-line heading
-    gets 8 px, not 12, so the body line under it stays out of its crop); the pad at the sides stays *pad*."""
+    gets 8 px, not 12, so the body line under it stays out of its crop); the pad at the sides stays *pad*.
+    Boxes in *neighbours* (other regions) are whited out where they fall in the pad, never inside *box* itself,
+    so the crop keeps its white margin but can't show the next region's first line."""
     from PIL import ImageDraw
     py = pad if pad_frac is None else min(pad, round(pad_frac * (int(box[3]) - int(box[1]))))
     bx = (max(0, int(box[0]) - pad), max(0, int(box[1]) - py),
           min(page.width, int(box[2]) + pad), min(page.height, int(box[3]) + py))
     c = page.crop(bx).convert("L")
+    if neighbours:
+        own = (int(box[0]) - bx[0], int(box[1]) - bx[1], int(box[2]) - bx[0], int(box[3]) - bx[1])
+        inside = c.crop(own)                         # the region itself, put back after: only the pad is masked
+        draw = ImageDraw.Draw(c)
+        for h in neighbours:
+            x0, y0 = max(h[0], bx[0]) - bx[0], max(h[1], bx[1]) - bx[1]
+            x1, y1 = min(h[2], bx[2]) - bx[0], min(h[3], bx[3]) - bx[1]
+            if x1 > x0 and y1 > y0:
+                draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=255)
+        c.paste(inside, own[:2])
     if mask:
         draw = ImageDraw.Draw(c)
         for h in mask:

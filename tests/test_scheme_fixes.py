@@ -201,3 +201,13 @@ def test_round_two_cases(tmp_path):
     (d / "page_01.xml").write_text((d / "page_01.xml").read_text()[:-40])
     counts = F.fix_tree(tmp_path / "site")
     assert counts["spill"] == 0 and counts["pages_skipped"] == 1
+
+
+def test_description_rule_spares_printed_copy():
+    ad = "cartoon_or_advertisement"
+    copy = ("THE ABOVE ILLUSTRATION REPRESENTS A NEW DESIGN OF THE\nSeamless-Lined Ice-Pitcher,\nMANUFACTURED BY\n"
+            "REED & BARTON.")
+    assert not F.is_description(copy, ad, 0.0)
+    assert not F.is_description("THE PICTURE SHOWS A MAN WITH A HAT.", ad, 0.0)          # capitals: printed
+    assert not F.is_description("A farm scene with a barn,\na house and a fence.", ad, 0.0)  # two lines
+    assert F.is_description("A farm scene with a barn, a house, and a fence.", ad, 0.0)
