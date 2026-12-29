@@ -59,18 +59,23 @@ def _issue_date(rel: str) -> str | None:
     return found[-1] if found else None
 
 
-def _placed(region: dict) -> list[str]:
-    """A words.json region's words as the text has them: a word hyphenated across lines once, whole."""
-    out, half = [], None
-    for ln in region["lines"]:
-        for w in ln:
-            full = w[6] if len(w) > 6 else None
-            if full is not None and full == half:     # its second part
-                half = None
-                continue
-            out.append(full or w[4])
-            half = full
-    return out
+def _holds(region: dict, text: list[str], norm) -> bool:
+    """Whether a words.json region has the words of *text*.  A word hyphenated across lines is there as two halves
+    that both name the whole word; the text may have it whole or as printed, in halves ("thou- sand")."""
+    words, at, k = [w for ln in region["lines"] for w in ln], 0, 0
+    while k < len(words):
+        w = words[k]
+        full = w[6] if len(w) > 6 else None
+        pair = full is not None and k + 1 < len(words) and len(words[k + 1]) > 6 and words[k + 1][6] == full
+        if pair and text[at:at + 1] == [norm(full)]:
+            at, k = at + 1, k + 2
+        elif pair and text[at:at + 2] == [norm(w[4]), norm(words[k + 1][4])]:
+            at, k = at + 2, k + 2
+        elif text[at:at + 1] == [norm(w[4] if pair or full is None else full)]:
+            at, k = at + 1, k + 1
+        else:
+            return False
+    return at == len(text)
 
 
 def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[str]:
@@ -79,13 +84,14 @@ def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[st
     from newspaper_ocr.page_checks import _parse
     from newspaper_ocr.verdict import _norm
     bad = []
-    norm = lambda toks: [_norm(xml_text(t)) for t in toks]
+    one = lambda t: _norm(xml_text(t))
+    norm = lambda toks: [one(t) for t in toks]
     texts = {i: norm(xml_text(r.get("text") or "").split()) for i, r in enumerate(doc["regions"])
              if xml_text(r.get("text") or "").strip()}
     first = lambda ids: f" (region {ids[0]}{', ...' if len(ids) > 1 else ''})"
     if words is not None and any(ln for r in words["regions"] for ln in r["lines"]):   # none: read without docTR
-        placed = {r["i"]: norm(_placed(r)) for r in words["regions"]}
-        off = [i for i, t in texts.items() if placed.get(i) != t]
+        placed = {r["i"]: r for r in words["regions"]}
+        off = [i for i, t in texts.items() if i not in placed or not _holds(placed[i], t, one)]
         if off:
             bad.append(f"words.json has other words than the page for {len(off)} regions" + first(off))
     if alto_text is not None:

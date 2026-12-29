@@ -81,6 +81,12 @@ def test_a_word_hyphenated_across_lines_is_one_word(tmp_path):
                       (".xml", out["alto"])):
         (tmp_path / f"p{ext}").write_text(data, encoding="utf-8")
     assert check_page(tmp_path, "p")["problems"] == []
+    # the page may have it as printed, in halves
+    _edit(tmp_path / "p", ".json", "The council met", "The coun- cil met")
+    got = check_page(tmp_path, "p")["problems"]
+    assert not any("words.json" in x for x in got), got
+    _edit(tmp_path / "p", ".json", "coun- cil", "coun- sel")            # but not other halves
+    assert any("words.json has other words" in x for x in check_page(tmp_path, "p")["problems"])
 
 
 def test_missing_and_unreadable_pages(tmp_path):
