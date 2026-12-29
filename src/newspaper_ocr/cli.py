@@ -546,6 +546,9 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
 @click.option("--trim-spill/--no-trim-spill", default=True,
               help="Cut a heading's tail that is the first line of the region below (default on)")
 @click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
+@click.option("--messages", is_flag=True,
+              help="Remove the model's messages (\"The image provided is too blurry...\") as check-alto does, from "
+                   "all three files: a region that was only a message is blanked (status 'message')")
 @click.option("--plain", "--markup", "markup", is_flag=True,
               help="Convert GLM's markdown and LaTeX to plain text (raw read kept); regions whose word and ALTO "
                    "tokens can't be aligned to the plain text are reported, not rewritten")
@@ -554,12 +557,12 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                    "regions with a few stray characters are reported, not rewritten")
 @click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
 @click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
-def scheme_fix(site, trim_spill, descriptions, markup, foreign, dry_run, report):
+def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
     from newspaper_ocr.scheme.fixes import fix_tree
     counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
-                      foreign=foreign, markup=markup)
+                      foreign=foreign, markup=markup, messages=messages)
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
 
 
