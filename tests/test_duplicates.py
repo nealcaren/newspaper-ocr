@@ -1,6 +1,6 @@
-"""Duplicate text through overlapping kept boxes (newspaper_ocr.scheme.duplicates)."""
+"""Duplicate text through overlapping kept boxes (newspaper_ocr.duplicates)."""
 from newspaper_ocr.models import BBox, Region
-from newspaper_ocr.scheme import duplicates as D
+from newspaper_ocr import duplicates as D
 from newspaper_ocr.word_geometry import DetWord
 
 LINE1 = "The council met last night and voted bonds".split()

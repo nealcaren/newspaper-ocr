@@ -62,8 +62,60 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
     )
 
 
+#: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
+_WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
+                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
+                 "batch_dir", "no_merge", "copy_rest"}
+
+
+def _given(ctx) -> list:
+    """The options typed on the command line."""
+    typed = click.core.ParameterSource.COMMANDLINE
+    return [p for p in ctx.command.params if ctx.get_parameter_source(p.name) is typed]
+
+
+def _check_profile_options(profile_name, server) -> None:
+    """Refuse the options --profile settles, and --server without it."""
+    if profile_name is not None:
+        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
+        if clash:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
+    elif server is not None:
+        raise click.UsageError("--server needs --profile.")
+
+
+def _profile_pipeline(name, server, output="text", dpi=300):
+    """The Pipeline for --profile, its models loaded."""
+    from newspaper_ocr import Pipeline, profiles
+    if name not in profiles.PROFILES:
+        raise click.BadParameter(f"unknown profile {name!r}; known: {', '.join(sorted(profiles.PROFILES))}",
+                                 param_hint="--profile")
+    if server is not None and not server.strip():
+        raise click.BadParameter("it is empty", param_hint="--server")
+    typed = [p.name for p in _given(click.get_current_context())]
+    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts",) if k in typed}
+    pipe = Pipeline.from_profile(name, server=server, output=output, **over)
+    if output == "alto":
+        from newspaper_ocr.formatters.alto import AltoFormatter
+        pipe.formatter = AltoFormatter(dpi=dpi, settings=pipe.profile.alto_settings())
+    try:
+        pipe.load()
+    except ImportError as e:
+        raise click.ClickException(str(e)) from e
+    if not server:
+        import torch
+        if not torch.cuda.is_available():
+            click.echo("Reading with GLM-OCR on the CPU: a page takes minutes. --server uses a GPU server.", err=True)
+    return pipe
+
+
 @click.command()
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
+@click.option("--profile", "profile_name", default=None,
+              help="Read pages with a named profile, as `newspaper-ocr run` does (newsprint-2026), instead of "
+                   "--backend and --detector: GLM-OCR in this process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
+@click.option("--server", default=None,
+              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
                    "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
@@ -141,7 +193,7 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -153,7 +205,8 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
       newspaper-ocr --files-from pdfs.txt --shard 3/50 --outdir out/ \\
           --skip-existing --log out/log-3.jsonl     # one task of a job array
       newspaper-ocr ndnp BATCH_DIR --outdir NEW/   # re-OCR an NDNP batch
-      newspaper-ocr scheme PAGES --outdir OUT/     # a named profile on a GPU server
+      newspaper-ocr --profile newsprint-2026 page.jp2   # with GLM-OCR and the newsprint settings
+      newspaper-ocr run PAGES --outdir OUT/     # a named profile on a GPU server
                                                    # (newspaper-ocr ndnp --help)
 
     PDF inputs (needs newspaper-ocr[pdf]) are read page by page; with --outdir
@@ -163,6 +216,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
     failing page is logged and skipped rather than ending the run, and the exit
     status is 1 if any page failed.
     """
+    _check_profile_options(profile_name, server)
     pages = _parse_pages(page_spec) if page_spec else None
     images = list(images)
     if files_from is not None:
@@ -176,12 +230,12 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         raise click.UsageError("--skip-existing, --log and --input-root need --outdir.")
 
     formatter = output
-    if output == "alto":
+    if output == "alto" and profile_name is None:
         # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
         # rendered at --dpi is at that resolution; scans are taken as 300 dpi.
         from newspaper_ocr.formatters.alto import AltoFormatter
         formatter = AltoFormatter(dpi=dpi)
-    pipe = _build_pipeline(
+    pipe = _profile_pipeline(profile_name, server, output, dpi) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output=formatter,
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=no_layout_processing,
         no_text_cleaning=no_text_cleaning, spell_check=spell_check, fallback=fallback,
@@ -191,6 +245,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
 
     if outdir:
         from newspaper_ocr.batch import run_batch
+        from newspaper_ocr.recognizers.server import ServerFailing
 
         def progress(record):
             page = f" p{record['page']}" if record["page"] else ""
@@ -199,17 +254,30 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
                 line += f"  {record['error']}"
             click.echo(line, err=True)
 
-        summary = run_batch(
-            pipe, images, outdir, output, pages=pages, rotate=int(rotate), dpi=dpi,
-            skip_existing=skip_existing, log_path=log_path, input_root=input_root,
-            on_page=progress,
-        )
+        try:
+            summary = run_batch(
+                pipe, images, outdir, output, pages=pages, rotate=int(rotate), dpi=dpi,
+                skip_existing=skip_existing, log_path=log_path, input_root=input_root,
+                on_page=progress,
+            )
+        except ServerFailing as e:
+            raise click.ClickException(f"stopped: {e} (the pages written so far stay; --skip-existing goes on from them)") from e
         counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
         click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'nothing to do'}", err=True)
         if summary.errors:
             sys.exit(1)
         return
 
+    try:
+        _print_pages(pipe, images, pages, int(rotate), dpi)
+    except RuntimeError as e:                              # a page a profile couldn't read: said without a traceback
+        if profile_name is None:
+            raise
+        raise click.ClickException(str(e)) from e
+
+
+def _print_pages(pipe, images, pages, rotate: int, dpi: int) -> None:
+    """Every page's output, printed."""
     for image_path in images:
         if Path(image_path).suffix.lower() == ".pdf":
             from newspaper_ocr.pdf import page_images
@@ -220,7 +288,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
                 raise click.BadParameter(
                     f"{Path(image_path).name} has only {count} pages",
                     param_hint="--pages")
-            images_iter = page_images(image_path, dpi=dpi, rotate=int(rotate),
+            images_iter = page_images(image_path, dpi=dpi, rotate=rotate,
                                       pages=numbers)
             for number, image in zip(numbers, images_iter):
                 click.echo(f"=== {Path(image_path).name} page {number + 1} ===",
@@ -270,6 +338,11 @@ def _parse_pages(spec: str) -> list[int]:
 @click.argument("batch_dir", type=click.Path(exists=True, file_okay=False))
 @click.option("--outdir", required=True, type=click.Path(file_okay=False),
               help="Where the new batch goes (each new ALTO at its old relative path)")
+@click.option("--profile", "profile_name", default=None,
+              help="Read pages with a named profile (ndnp-2026) instead of --backend and --detector: GLM-OCR in this "
+                   "process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
+@click.option("--server", default=None,
+              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend, as for the page command (glm-ocr reads best)")
 @click.option("--detector", "-d", default="auto", help="Layout detector, as for the page command")
@@ -297,7 +370,7 @@ def _parse_pages(spec: str) -> list[int]:
               help="Only the page images listed in this file (one path per line)")
 @click.option("--dpi", type=float, default=None,
               help="The scans' resolution, used only for an old ALTO that gives no page size")
-def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
          word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
          files_from, dpi):
     """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
@@ -308,11 +381,19 @@ def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_
     file's words we lack are added back. Pages without ALTO are skipped.
 
       newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --backend glm-ocr --copy-rest
+      newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --profile ndnp-2026 --server http://localhost:8000/v1
 
     To reload into Open ONI: purge_batch, then load_batch.
     """
-    from newspaper_ocr.ndnp import reocr_batch
-    pipe = _build_pipeline(
+    from newspaper_ocr.ndnp import check_outdir, reocr_batch
+    from newspaper_ocr.recognizers.server import ServerFailing
+    _check_profile_options(profile_name, server)
+    part = _parse_shard(shard) if shard else None
+    try:
+        check_outdir(batch_dir, outdir)                    # before the models load
+    except ValueError as e:
+        raise click.UsageError(str(e)) from e
+    pipe = _profile_pipeline(profile_name, server) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
         spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
@@ -327,10 +408,13 @@ def ndnp(batch_dir, outdir, backend, detector, hole_fill_detector, model, model_
             line += f"  {rec['error']}"
         click.echo(line, err=True)
 
-    summary = reocr_batch(pipe, batch_dir, outdir, merge=not no_merge, skip_existing=skip_existing,
-                          log_path=log_path, shard=_parse_shard(shard) if shard else None,
-                          copy_rest=copy_rest, on_page=progress, dpi=dpi,
-                          files=[ln.strip() for ln in files_from if ln.strip()] if files_from else None)
+    try:
+        summary = reocr_batch(pipe, batch_dir, outdir, merge=not no_merge, skip_existing=skip_existing,
+                              log_path=log_path, shard=part,
+                              copy_rest=copy_rest, on_page=progress, dpi=dpi,
+                              files=[ln.strip() for ln in files_from if ln.strip()] if files_from else None)
+    except ServerFailing as e:
+        raise click.ClickException(f"stopped: {e} (the pages written so far stay; --skip-existing goes on from them)") from e
     counts = ", ".join(f"{n} {k}" for k, n in sorted(summary.counts.items()))
     click.echo(f"Done in {summary.seconds:.0f}s: {counts or 'no pages'}; {summary.words} words written, "
                f"{summary.merged} merged from the old ALTO", err=True)
@@ -377,12 +461,15 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
         sys.exit(1)
 
 
-@click.command(name="scheme")
+@click.command(name="run")
 @click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
 @click.option("--outdir", default=None, type=click.Path(file_okay=False),
               help="Where the page files go (not needed with --layout-only)")
 @click.option("--profile", "profile_name", default="newsprint-2026", help="Named settings (newsprint-2026)")
 @click.option("--server", default="http://localhost:8000/v1", help="The OCR server's OpenAI-compatible base URL")
+@click.option("--reader", type=click.Choice(["server", "local"]), default=None,
+              help="Where GLM-OCR runs: server (vLLM at --server, the default), or local (in this process, one crop at "
+                   "a time: for a few pages on a machine without a server; needs newspaper-ocr[run,glm-ocr])")
 @click.option("--scale", default=None,
               help='Enlarge crops this many times, or "auto" (2x when the page\'s words are under 17 px; overrides '
                    'the profile)')
@@ -446,7 +533,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
+def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
            pad_frac, input_root, files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -454,16 +541,16 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
            print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
-      vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
-      newspaper-ocr scheme pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
+      vllm serve ...   # newspaper-ocr run --outdir x --print-vllm-command
+      newspaper-ocr run pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
     """
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import profiles as P
     if scale is not None and scale != "auto":
         try:
             scale = int(scale)
         except ValueError:
             raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
-    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency,
+    over = {k: v for k, v in dict(reader=reader, scale=scale, duplicates=duplicates, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
                                   mask_nested=mask_nested).items() if v is not None}
@@ -476,6 +563,15 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
             except ValueError:
                 raise click.BadParameter('a number or "none"', param_hint="--pad-frac") from None
     prof = P.get(profile_name, **over)
+    if prof.reader == "local":                             # options that would be left unused without a word
+        no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
+        if not doctr_workers:                              # it would hold GLM-OCR, in this process, to the cap too
+            no.add("doctr_gpu_fraction")
+        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name in no]
+        if clash:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --reader local: there is no server"
+                                   + (" (and --doctr-gpu-fraction needs --doctr-workers)."
+                                      if "--doctr-gpu-fraction" in clash else "."))
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory))
         return
@@ -484,7 +580,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
         workers = max(1, cpus - 4)
     if not from_crops and workers:                         # layout runs here: will it fit the job's memory?
-        from newspaper_ocr.scheme.runner import LAYOUT_WORKER_GB, MEASURE_WORKER_GB
+        from newspaper_ocr.runner import LAYOUT_WORKER_GB, MEASURE_WORKER_GB
         need = workers * LAYOUT_WORKER_GB + (max(1, measure_workers) * MEASURE_WORKER_GB if prof.scale == "auto" else 0)
         limit = os.environ.get("SLURM_MEM_PER_NODE")       # MB
         if limit and need > 0.9 * int(limit) / 1024:
@@ -497,7 +593,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         import torch
         if torch.cuda.is_available():
             torch.cuda.set_per_process_memory_fraction(doctr_gpu_fraction)
-    from newspaper_ocr.scheme.runner import run, write_crops
+    from newspaper_ocr.runner import run, write_crops
     pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
     if layout_only:
         if not crops_out or bool(pages) == bool(from_parquet):
@@ -541,7 +637,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         sys.exit(1)
 
 
-@click.command(name="scheme-fix")
+@click.command(name="fix")
 @click.argument("site", type=click.Path(exists=True, file_okay=False))
 @click.option("--trim-spill/--no-trim-spill", default=True,
               help="Cut a heading's tail that is the first line of the region below (default on)")
@@ -561,11 +657,17 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                                             "each with its own --report and --summary-json")
 @click.option("--summary-json", type=click.Path(dir_okay=False), default=None,
               help="Write the counts here as JSON, once every page is done (the summary line goes to stderr)")
-def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
+def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
     import json
-    from newspaper_ocr.scheme.fixes import fix_tree
+    from newspaper_ocr.fixes import fix_tree
+    for name, f in (("--summary-json", summary_json), ("--report", report)):
+        if f and Path(f).suffix == ".json" and Path(site).resolve() in Path(f).resolve().parents:
+            raise click.UsageError(f"{name} can't be a .json file inside SITE: shards running at once would count it "
+                                   "as a page and miss others.")
+        if f:
+            Path(f).resolve().parent.mkdir(parents=True, exist_ok=True)
     if summary_json:                                       # an earlier run's must not pass for this one's
         Path(summary_json).unlink(missing_ok=True)
     counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
@@ -609,6 +711,8 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
     lines = lambda f: [ln.strip() for ln in f if ln.strip()]
     pages = lines(expected) if expected is not None else None
     part = _parse_shard(shard) if shard else None
+    if report:
+        Path(report).resolve().parent.mkdir(parents=True, exist_ok=True)
     out = open(report, "w", encoding="utf-8") if report else None
     try:
         t = (compare(site, against, pages, part, out) if against else
@@ -620,6 +724,9 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
         if out:
             out.close()
     click.echo(json.dumps(t))
+    if t["of"] and not t["pages"] and not t.get("unsound"):
+        click.echo("No pages in this shard.", err=True)    # more shards than pages: nothing wrong
+        return
     if against:
         if not t["pages"]:
             click.echo("No sound page is in both trees.", err=True)
@@ -630,13 +737,22 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
         sys.exit(1)
 
 
+#: Their names before #140.
+scheme, scheme_fix = run_profile, fix_site
+
+
 def entry():
-    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files,
-    ``verify`` checks a finished tree; anything else OCRs pages."""
+    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``run`` reads pages with a profile on a GPU server,
+    ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a finished tree; anything else OCRs pages."""
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme, "scheme-fix": scheme_fix, "verify": verify_tree}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "run": run_profile, "fix": fix_site, "verify": verify_tree}
+    old = {"scheme": "run", "scheme-fix": "fix"}           # their names before #140
     name = sys.argv[1] if len(sys.argv) > 1 else ""
-    if name in sub and not Path(name).is_file():
+    if name in old and not Path(name).is_file():
+        click.echo(f"newspaper-ocr {name} is now newspaper-ocr {old[name]}; the old name still works for now.",
+                   err=True)
+        name = old[name]
+    if name in sub and not Path(sys.argv[1]).is_file():
         sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")
     else:
         main()

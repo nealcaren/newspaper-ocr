@@ -1,4 +1,4 @@
-"""Fixes after reading (newspaper_ocr.scheme.fixes): heading spill and picture descriptions."""
+"""Fixes after reading (newspaper_ocr.fixes): heading spill and picture descriptions."""
 import json
 import re
 from pathlib import Path
@@ -7,9 +7,9 @@ import pytest
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
-from newspaper_ocr.scheme import fixes as F
-from newspaper_ocr.scheme.outputs import page_outputs
-from newspaper_ocr.scheme.reader import Read
+from newspaper_ocr import fixes as F
+from newspaper_ocr.outputs import page_outputs
+from newspaper_ocr.recognizers.server import Read
 from newspaper_ocr.word_geometry import DetWord
 
 HEAD = "Boxing Instructor at Jones' A. C. New Orleans Joe Gans is going to be"   # run on, as GLM writes it
@@ -155,7 +155,7 @@ def test_dry_run_and_descriptions(tmp_path):
 
 
 def test_scheme_steps(tmp_path):
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import profiles as P
     arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
             [Region(bbox=BBox(100, 140, 800, 400), image=None, label="cartoon_or_advertisement")]]
     out = page_outputs(Image.new("RGB", (900, 500), "white"), arts,
@@ -278,12 +278,19 @@ MARKED = "# BIG NEWS\n**Bold** heading and $\\frac{1}{2}$ cent\n| a | b |\n|---|
 
 def test_align_plain():
     from newspaper_ocr.markup import to_plain
-    toks, plain = MARKED.split(), to_plain(MARKED).split()
+    toks, plain = MARKED.split(), to_plain(MARKED, strict=True).split()
     m = F.align_plain(toks, plain)
-    assert [p for p in m if p is not None] == plain
-    assert m[0] is None and m[3] == "Bold" and m[6] == "½" and m[13] is None   # '#' and '|---|---|' go
-    assert F.align_plain(["a", "b"], ["a", "b", "c"]) is None                 # plain text not written: no
-
+    assert [x for _, p in m for x in p] == plain
+    grouped = {k for g, _ in m for k in g}
+    assert 0 not in grouped and 13 not in grouped                   # '#' and '|---|---|' go
+    assert ([3], ["Bold"]) in m and ([6], ["½"]) in m
+    assert F.align_plain(["a", "b"], ["a", "b", "c"]) is None       # plain text not written: no
+    assert F.align_plain(["10\\frac{1}{16}"], ["10", "1/16"]) == [([0], ["10", "1/16"])]   # one token, two words
+    # neighbours that make one word: "811 $ \frac{1}{2} $" -> "811½"
+    assert F.align_plain(["Apply", "811", "$", "\\frac{1}{2}", "$", "West"], ["Apply", "811½", "West"]) == \
+        [([0], ["Apply"]), ([1, 2, 3], ["811½"]), ([5], ["West"])]
+    assert F.align_plain(["her.**Frank", "came"], ["her.", "Frank", "came"]) == [([0], ["her.", "Frank"]), ([1], ["came"])]
+    assert F.align_plain(["ab"], ["a", "c"]) is None
 
 def test_fixer_converts_markup(tmp_path):
     arts = [[Region(bbox=BBox(100, 100, 800, 400), image=None, label="article")]]
@@ -316,12 +323,12 @@ def test_align_plain_italics_and_bold_runs():
     for text in ("an *italic phrase* here", "***Both*** and __under__ words", "# **HEAD** line"):
         plain = to_plain(text, strict=True).split()
         m = F.align_plain(text.split(), plain)
-        assert m is not None and [p for p in m if p is not None] == plain, text
-
+        assert m is not None and [x for _, p in m for x in p] == plain, text
 
 def test_plain_review_cases(tmp_path):
     # unlike tokens side by side aren't paired ("<br>" must not take the "10")
-    assert F.align_plain(["Wheat", "<br>", "10\\frac{1}{16}", "bu"], ["Wheat", "10", "1/16", "bu"]) is None
+    assert F.align_plain(["Wheat", "<br>", "10\\frac{1}{16}", "bu"], ["Wheat", "10", "1/16", "bu"]) == \
+        [([0], ["Wheat"]), ([2], ["10", "1/16"]), ([3], ["bu"])]          # "<br>" goes; the fraction's box is cut
     # a region that was only markup: blanked with its block number kept, so later rules still find their blocks
     arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
             [Region(bbox=BBox(100, 140, 800, 300), image=None, label="article")],
@@ -413,6 +420,11 @@ def test_messages_removed_while_reading():
     assert regs[1]["status"] == "message" and regs[1]["raw_text"] == MSG and regs[1]["fixes"] == ["message"]
     assert regs[2]["text"] == "THE WEEKLY NEWS" and "blurry" not in out["alto"]
     assert [r["i"] for r in out["words"]["regions"]] == [0, 2]
+    layout = out["layout"].regions                                       # the same page as a PageLayout
+    assert [(r.text, r.status) for r in layout] == [(r["text"], r["status"]) for r in regs] and layout[1].lines == []
+    assert [w.text for ln in layout[2].lines for w in ln.words] == ["THE", "WEEKLY", "NEWS"]
+    line = layout[2].lines[0]                                            # its line ends with the last word left
+    assert line.bbox.x1 == line.words[-1].bbox.x1 and line.text == "THE WEEKLY NEWS"
     assert plain["json"]["regions"][1]["text"] == MSG                    # off: as before
     # no word positions, no veto: nothing is removed
     bare = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, None, messages=True, **kw)
@@ -422,17 +434,31 @@ def test_messages_removed_while_reading():
     assert no_alto["json"]["regions"][1]["status"] == "message" and "alto" not in no_alto
 
 
+def test_messages_go_last_as_while_reading():
+    head = "COUNCIL MEETS TODAY The image provided is"                  # a spill of the message below it
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline"),
+             Region(bbox=BBox(100, 135, 800, 240), image=None, label="article")]]
+    det = Det(_words("COUNCIL MEETS TODAY " + "x " * 4, 105, 105) + _words("y " * 11, 105, 140))
+    out = page_outputs(Image.new("RGB", (900, 560), "white"), arts, {(0, 0): Read(head), (0, 1): Read(MSG)}, det,
+                       page_path="p/page_01.jpg")
+    doc, words, alto, _ = F.fix_page(out["json"], out["words"], out["alto"], messages=True)
+    assert [(r["text"], r["status"]) for r in doc["regions"]] == [("COUNCIL MEETS TODAY", "ok"), ("", "message")]
+    assert [r["i"] for r in words["regions"]] == [0] and "image" not in alto.split("<Layout")[1]
+
+
 def test_shards_fix_every_page_once(tmp_path, monkeypatch):
     from click.testing import CliRunner
-    from newspaper_ocr.cli import scheme_fix
+    from newspaper_ocr.cli import fix_site
     d = _written_page(tmp_path)
     for n in (2, 3):                                                    # three pages of the same text
         for end in (".json", ".words.json", ".xml"):
             (d / f"page_0{n}{end}").write_text((d / f"page_01{end}").read_text())
+    inside = CliRunner().invoke(fix_site, [str(tmp_path / "site"), "--summary-json", str(tmp_path / "site/s.json")])
+    assert inside.exit_code == 2 and "inside SITE" in inside.output     # it would pass for a page
     got = []
     for i in range(2):
-        out = tmp_path / f"s{i}.json"
-        r = CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", f"{i}/2", "--summary-json", str(out)])
+        out = tmp_path / f"sums/s{i}.json"
+        r = CliRunner().invoke(fix_site, [str(tmp_path / "site"), "--shard", f"{i}/2", "--summary-json", str(out)])
         assert r.exit_code == 0, r.output
         got.append(json.loads(out.read_text()))
     assert [(s["pages"], s["pages_changed"], s["shard"], s["dry_run"]) for s in got] == [
@@ -442,6 +468,27 @@ def test_shards_fix_every_page_once(tmp_path, monkeypatch):
     def broken(*a, **kw):
         raise OSError("disk full")
     monkeypatch.setattr(F, "fix_page", broken)                          # a run that fails leaves no old summary
-    assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--summary-json", str(out)]).exit_code
+    assert CliRunner().invoke(fix_site, [str(tmp_path / "site"), "--summary-json", str(out)]).exit_code
     assert not out.exists()
-    assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", "2/2"]).exit_code
+    assert CliRunner().invoke(fix_site, [str(tmp_path / "site"), "--shard", "2/2"]).exit_code
+
+
+def test_fixer_splits_and_merges_boxes(tmp_path):
+    from newspaper_ocr.page_checks import parse_alto
+    texts = ["Apply to 811 $ \\frac{1}{2} $ West Broad", "is better.**Frank Jones came"]
+    d, out = _page_with(tmp_path, texts, _words(texts[0], 105, 105) + _words(texts[1], 105, 225))
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 2
+    regs = json.loads((d / "page_01.json").read_text())["regions"]
+    assert regs[0]["text"] == "Apply to 811½ West Broad" and regs[1]["text"] == "is better. Frank Jones came"
+    words = json.loads((d / "page_01.words.json").read_text())["regions"]
+    w0 = {w[4]: w for ln in words[0]["lines"] for w in ln}
+    before = {w[4]: w for ln in out["words"]["regions"][0]["lines"] for w in ln}
+    assert w0["811½"][0] == before["811"][0] and w0["811½"][2] == before["\\frac{1}{2}"][2]   # boxes joined
+    w1 = [w for ln in words[1]["lines"] for w in ln]
+    assert [w[4] for w in w1] == "is better. Frank Jones came".split() and w1[1][2] < w1[2][0]   # box cut across
+    alto = (d / "page_01.xml").read_text()
+    assert [t.words[0].text for b in parse_alto(alto) for t in b.tokens] == "Apply to 811½ West Broad is better. Frank Jones came".split()
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
+    assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 0

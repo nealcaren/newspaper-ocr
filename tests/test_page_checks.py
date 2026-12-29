@@ -231,6 +231,99 @@ def test_real_numbered_list_beside_a_message_stays():
         assert _blocks(remove_messages(xml)[0]) == {"TB.1": text}
 
 
+PICTURE = "[Image of a man with a mustache and a suit]"
+
+
+@pytest.mark.parametrize("rows, left", [
+    ([PICTURE], {}),
+    (["[Illustration of a woman in a long dress]"], {}),
+    (["[Portrait of a man with wavy hair]]"], {}),
+    (["[Image of a man with a", "mustache and a suit]."], {}),                    # over two printed lines
+    (["MRS. J. W. BROWN " + PICTURE, "President"], {"TB.1": "MRS. J. W. BROWN President"}),
+])
+def test_picture_description_goes(rows, left):
+    seen = {"MRS.", "J.", "W.", "BROWN", "President"}
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if rows[k].split()[i] in seen else 0.2))
+    assert _blocks(remove_messages(xml)[0]) == left
+
+
+@pytest.mark.parametrize("text, wc", [
+    (PICTURE, 1.0),                                                               # printed: the detector read it
+    ("See the [Image of the late Bishop Turner] on page 4.", 0.2),
+    ("The [image of God] is in every man.", 0.2),
+    ("See the [Image of the late Bishop Turner].", 0.2),
+    ("See the [Image of the late Bishop Turner] (1890).", 0.2),
+    ("[Image: Hopkins House, Where Washington Stayed.]", 0.2),                    # a printed caption
+    ("[Illustration]", 0.2),
+    ("[Picture of coffin, skull, and cross-bones.]", 1.0),
+])
+def test_other_brackets_stay(text, wc):
+    xml = _alto(_region([text], 100, 100, wc=wc))
+    assert remove_messages(xml) == (xml, [])
+
+
+EXERCISE = "1. What is the purpose of the image? 2. What is the main theme of the image? 3. How does it"
+
+
+def test_invented_exercise_goes_unless_the_detector_read_it():
+    xml = _alto(_region(["Lodge No. 4 meets.", EXERCISE], 100, 100, wc=lambda k, i: 0.2 if k else 1.0))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Lodge No. 4 meets."} and log[0]["text"] == [EXERCISE]
+    printed = _alto(_region([EXERCISE], 100, 100, wc=1.0))
+    assert remove_messages(printed) == (printed, [])
+
+
+def test_exercise_whose_heading_mark_went_with_the_line_above():
+    rows = [BLURRY[:-1] + " #", "1. What is the purpose of this image?", "Flour is two dollars."]
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if k == 2 else 0.2))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Flour is two dollars."}
+    assert log[0]["words"] == len(" ".join(rows[:2]).split())        # no word counted twice
+
+
+def test_exercise_whose_answer_is_a_listed_sentence_goes_whole():
+    rows = ["Lodge No. 4 meets.", "# 1. What is the purpose of this image?",
+            "The purpose of this image is to provide a clean and simple layout for a list of items, likely related to a "
+            "product or service.", "It serves as a visual guide for users to easily access and reference the listed items."]
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 0.2 if k else 1.0))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Lodge No. 4 meets."}
+    assert log[0]["words"] == len(" ".join(rows[1:]).split()) and sum(len(t.split()) for t in log[0]["text"]) == log[0]["words"]
+
+
+@pytest.mark.parametrize("rows, left", [
+    # the print after an exercise stays: a statement, a question not asked like the model's, words the detector read
+    (["1. What is the purpose of the image?", "2. Flour is $5 a barrel. Who buys flour?"],
+     "2. Flour is $5 a barrel. Who buys flour?"),
+    (["1. What is the purpose of the image?", "2. Is this a photo", "Lodge meets Friday."],
+     "2. Is this a photo Lodge meets Friday."),
+    (["1. What is the purpose of the image?", "2. How does the image", "LODGE NOTICES"], "2. How does the image LODGE NOTICES"),
+])
+def test_print_after_an_exercise_stays(rows, left):
+    seen = {"LODGE", "NOTICES"}
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if rows[k].split()[i] in seen else 0.2))
+    assert _blocks(remove_messages(xml)[0]) == {"TB.1": left}
+
+
+def test_spans_are_in_order_and_never_overlap():
+    from newspaper_ocr.messages import find
+    from newspaper_ocr.page_checks import parse_alto
+    rows = ["THE NEWS", BLURRY + " #", "1. What is the purpose of this image?", "The purpose of this image is to provide a "
+            "clean and simple layout for a list of items, likely related to a product or service.",
+            "2. What is the main theme of the image?", PICTURE, PIXELS, "Flour is two dollars."]
+    spans = find(parse_alto(_alto(_region(rows, 100, 100, wc=0.2)))[0].tokens)
+    assert len(spans) >= 3 and all(a < b for a, b in spans) and all(x[1] <= y[0] for x, y in zip(spans, spans[1:]))
+    toks = " ".join(rows).split()
+    assert " ".join(t for k, t in enumerate(toks) if not any(a <= k < b for a, b in spans)) == \
+        "THE NEWS Flour is two dollars."
+
+
+def test_exercise_with_answers_goes_whole():
+    rows = ["1. What is the purpose of this image?", "The purpose of this image is to show a list of goods.",
+            "It serves as a visual aid.", "--- 1. 1.1."]
+    assert _blocks(remove_messages(_alto(_region(rows, 100, 100, wc=0.2)))[0]) == {}
+
+
 def test_check_files_logs_messages_with_their_page(tmp_path):
     page = tmp_path / "site/paper/1920/1920-05-01/page_02.xml"
     page.parent.mkdir(parents=True)

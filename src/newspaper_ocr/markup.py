@@ -281,8 +281,16 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
     if not strict:
         return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
-    text = re.sub(r"\*\*\*([^\s*](?:.*?[^\s*])?)\*\*\*", r"\1", text)   # bold italic
-    text = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
+    # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
+    # bold pairing doesn't take two separators for the ends of a bold run)
+    text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
+    # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
+    text = re.sub(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", r"\1", text)
+    text = re.sub(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", r"\1", text)
+    # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
+    # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
+    if not re.search(r"(?<!\*)\*(?!\*)", text):
+        text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
     return re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
@@ -299,6 +307,9 @@ def to_plain(text: str, strict: bool = False) -> str:
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
+    if strict and "$" in text:                       # "$ \\frac{1}{2} $": math with spaces inside its dollars
+        text = re.sub(r"\$[ \t]+([^$\n]{1,80}?)[ \t]+\$", lambda m: "$" + m[1] + "$" if _LATEXY.search(m[1]) else m[0],
+                      text)
     if strict and "$$" in text:                                  # display math: $$...$$ as one span
         text = re.sub(r"\$\$(.+?)\$\$", lambda m: _flatten_math(m[1]) if _LATEXY.search(m[1]) else m[0], text,
                       flags=re.DOTALL)
@@ -309,4 +320,7 @@ def to_plain(text: str, strict: bool = False) -> str:
     if "|" in text:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
-    return _strip_markdown(text, strict).strip(" \n\r")
+    text = _strip_markdown(text, strict)
+    if strict:                                       # "811 ½": a fraction after its number is part of it
+        text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)", r"\1\2", text)
+    return text.strip(" \n\r")

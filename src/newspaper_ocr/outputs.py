@@ -1,0 +1,146 @@
+"""A read page's files: the site's page JSON, the viewer's word boxes, ALTO, and quality flags (as-reocr's
+``gated/dp_outputs.py``).
+
+:func:`page_outputs` takes a page's articles (from :mod:`.crops`), their reads (from :mod:`.recognizers.server`) and a
+word detector (:class:`~newspaper_ocr.word_geometry.DoctrWords`, CUDA defaults: fast_base inside the regions, reco3,
+batched GPU prep, bf16 reader), places the words with :func:`~newspaper_ocr.word_geometry.add_word_geometry`, and
+returns:
+
+``json``
+    The site's format (dangerouspress-viewer ``src/lib/ocr-text.ts``): ``{page_path, image_source, width, height,
+    processed_at, ocr_backend, pipeline, regions: [{bbox, label, text, status, article[, flags]}]}``, regions in
+    reading order (articles in order, each article's boxes in order).  ``status`` is ``ok``, ``error`` (the read
+    failed) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
+    ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).
+``words``
+    The viewer's word boxes: ``{width, height, regions: [{i, lines: [[[x0, y0, x1, y1, text, wc, whole?], ...]]}]}``,
+    ``i`` an index into ``json``'s regions; ``wc`` 100 anchored on a detected word, 80 fitted between anchors, 50 on
+    its line, 20 in its region; ``whole`` the whole word of a line-end hyphen's part.
+``alto``
+    ALTO for oni-next: pixels, ``Page`` the image's size, one ``TextBlock`` per region with text, ``TextLine`` per
+    printed line, ``String`` per word, ``HYP`` and ``SUBS_TYPE``/``SUBS_CONTENT`` on line-end hyphens.
+
+Quality flags, on a region in ``json`` when it has any (none of them changes its text):
+
+- ``repetition``: a band still looped after its strip re-read (cut); ``truncated``: a read hit the token limit;
+  ``reread``: a band looped and its strips read cleanly
+- ``implausible``: its text was left out (see ``status``)
+- ``disagrees``: under 30% of its words are anchored on a detected word that reads the same (8+ words): GLM-OCR and
+  docTR read different text there
+- ``short``: 20+ detected words inside it and under half as many words in its text
+"""
+from __future__ import annotations
+
+import time
+from collections import Counter
+
+from newspaper_ocr import verdict
+
+#: wc of a word in the viewer's file, by how its box was found.
+WC = {"anchor": 100, "gap": 80, "interp": 50, "block": 20}
+
+
+def _only(lines, keep):
+    """The lines with only the words *keep* says (one yes or no per word); a line that loses some shrinks to the rest."""
+    from newspaper_ocr.models import BBox, Line
+    keep, out = iter(keep), []
+    for ln in lines:
+        ws = [w for w in ln.words if next(keep)]
+        if len(ws) == len(ln.words):
+            out.append(ln)
+        elif ws:
+            bs = [w.bbox for w in ws]
+            box = BBox(min(b.x0 for b in bs), min(b.y0 for b in bs), max(b.x1 for b in bs), max(b.y1 for b in bs))
+            out.append(Line(bbox=box, image=None, text=" ".join(w.text for w in ws), confidence=ln.confidence,
+                            words=ws))
+    return out
+
+
+def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
+                 image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
+                 alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False) -> dict:
+    """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
+    found) and ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`).
+
+    *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.recognizers.server.Read`
+    (or anything with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
+    outside=False)``, or None for no word positions.  *article_ids* names the articles (default ``a0``, ``a1``...).
+    """
+    from newspaper_ocr.formatters.alto import AltoFormatter
+    from newspaper_ocr.models import BBox, PageLayout, Region
+    from newspaper_ocr.word_geometry import add_word_geometry
+    W, H = image.size
+    ids = article_ids or [f"a{i}" for i in range(len(articles))]
+    regions, lay_regs = [], []
+    for ai, art in enumerate(articles):
+        for bi, g in enumerate(art):
+            box = [round(g.bbox.x0), round(g.bbox.y0), round(g.bbox.x1), round(g.bbox.y1)]
+            v = verdict.settle(reads.get((ai, bi)), box)
+            i = len(regions)
+            regions.append(dict(bbox=box, label=g.label, text=v.text, status=v.status, article=ids[ai]))
+            if v.flags:
+                regions[-1]["flags"] = v.flags
+            if v.fixes:                                    # changed after reading: the raw read and the rules kept
+                regions[-1].update(raw_text=v.raw_text or "", fixes=v.fixes)
+            if v.text:
+                lay_regs.append(Region(bbox=BBox(*box), image=None, label=g.label, text=v.text, confidence=1.0,
+                                       id=str(i)))
+    detected = (words(image, regions=[(r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1) for r in lay_regs],
+                      outside=False) if words is not None and lay_regs else [])
+    lay = PageLayout(image=None, regions=lay_regs, width=W, height=H)
+    if words is not None:
+        add_word_geometry(lay, detected)
+    if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
+        lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
+    src = Counter()
+    wregs, shown = [], {}
+    for r in lay.regions:
+        lines, n, anchored = [], 0, 0
+        for ln in r.lines or []:
+            ws = []
+            for w in ln.words:
+                src[w.source] += 1
+                n += 1
+                anchored += w.source == "anchor"
+                x0, y0 = min(W - 1, max(0, round(w.bbox.x0))), min(H - 1, max(0, round(w.bbox.y0)))
+                x = [x0, y0, max(x0 + 1, min(W, round(w.bbox.x1))), max(y0 + 1, min(H, round(w.bbox.y1))), w.text,
+                     WC.get(w.source, 20)]                     # inside the page
+                if w.hyphen in (1, 2) and w.full:
+                    x.append(w.full)
+                shown[id(w)] = tuple(x[:5])
+                ws.append(x)
+            lines.append(ws)
+        wregs.append(dict(i=int(r.id), lines=lines))
+        reg = regions[int(r.id)]
+        b = r.bbox
+        inside = sum(1 for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1 and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1)
+        extra = verdict.doubts(r.text, n, anchored, inside) if words is not None else []
+        if extra:
+            reg["flags"] = reg.get("flags", []) + extra
+    doc = dict(page_path=page_path, image_source=image_source, width=W, height=H,
+               processed_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ocr_backend="glm-ocr",
+               pipeline=dict(pipeline or {}), regions=regions)
+    out = dict(json=doc, words=dict(width=W, height=H, regions=wregs), sources=src)
+    if alto or (messages and words is not None):
+        name = file_name if file_name is not None else page_path.split("/")[-1]
+        out["alto"] = AltoFormatter(units="pixel", file_name=name, settings=alto_settings).format(lay)
+    if messages and words is not None:
+        # the model's messages ("The image provided is too blurry..."), found as check-alto finds them (it needs
+        # the words' confidences: a message docTR read on the page is printed) and taken out of all three files
+        # by the fixer's own code; the raw read is kept
+        from newspaper_ocr.fixes import fix_page
+        out["json"], out["words"], out["alto"], _ = fix_page(out["json"], out["words"], out["alto"], trim=False,
+                                                             messages=True)
+    if not alto:
+        out.pop("alto", None)
+    placed = {}
+    kept = {w["i"]: {tuple(x[:5]) for ln in w["lines"] for x in ln} for w in out["words"]["regions"]}
+    for r in lay.regions:
+        i, placed[int(r.id)] = int(r.id), r.lines
+        if r.text != out["json"]["regions"][i]["text"]:   # a message cut from a region: its words too
+            placed[i] = _only(r.lines, [shown[id(w)] in kept.get(i, ()) for ln in r.lines for w in ln.words])
+    out["layout"] = PageLayout(image=image, width=W, height=H, ordered=True, lines_detected=words is not None, regions=[
+        Region(bbox=BBox(*r["bbox"]), image=None, label=r["label"], text=r["text"], status=r["status"], id=f"r{i}",
+               confidence=1.0 if r["text"] else 0.0, lines=placed.get(i, []) if r["text"] else [])
+        for i, r in enumerate(out["json"]["regions"])])
+    return out

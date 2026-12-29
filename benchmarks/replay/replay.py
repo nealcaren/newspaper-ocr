@@ -104,15 +104,21 @@ def recorded_replies(reader, replies: dict, live: bool):
     """*reader* with each request's reply kept in *replies*, by what was sent; without *live* only those are given.
     A request sent twice gets one reply, so the recording has one answer for it."""
     post, lock = reader._post, threading.Lock()
+    reader.missed = []                                     # the reader takes any error for a failed request
 
     def _post(body):
         k = _sha(json.dumps(body, sort_keys=True).encode())
-        if k not in replies:
+        if replies.get(k) is None:                         # None: it failed when recorded, so it fails again
             if not live:
+                if k not in replies:
+                    with lock:
+                        reader.missed.append(k)
                 raise NotRecorded("the reader sent a request that wasn't recorded")
+            with lock:
+                replies.setdefault(k, None)
             c = post(body)["choices"][0]
             with lock:
-                replies.setdefault(k, [c["message"]["content"], c.get("finish_reason")])
+                replies[k] = replies[k] or [c["message"]["content"], c.get("finish_reason")]
         text, finish = replies[k]
         return {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
     reader._post = _post
@@ -128,7 +134,7 @@ class Reads:
         self.concurrency = reader.concurrency if reader is not None else 4
 
     def read_all(self, crops, executor=None, scales=None, max_error_share=None):
-        from newspaper_ocr.scheme.reader import Read
+        from newspaper_ocr.recognizers.server import Read
         if not crops:
             return []
         if self.reader is None:
@@ -193,8 +199,9 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
     """The pages written each way under *outdir*, masked for comparison.  Returns the pages that failed (they get no
     files) and why."""
     failed = []
-    from newspaper_ocr.scheme import fixes, runner
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import fixes
+    from newspaper_ocr import runner
+    from newspaper_ocr import profiles as P
     known = {f.name for f in dataclasses.fields(P.Profile)}
     for name, extra in VARIANTS.items():
         extra = {k: v for k, v in extra.items() if k in known}
@@ -214,19 +221,17 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
 
 
 def _live_reader(url, settings):
-    from newspaper_ocr.scheme import profile as P
-    from newspaper_ocr.scheme.reader import ServerReader
-    p = P.get("newsprint-2026", **settings)
-    return ServerReader(url, model=p.model, prompt=p.prompt, scale=1 if p.scale == "auto" else p.scale, band=p.band,
-                        overlap=p.overlap, small=p.small, small_overlap=p.small_overlap, concurrency=p.concurrency)
+    from newspaper_ocr import profiles as P
+    from newspaper_ocr.recognizers.server import ServerReader
+    return ServerReader.of(P.get("newsprint-2026", **settings), url)
 
 
 def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhost:8000/v1", settings=None, workers=4,
            detector=None, reader=None, words=None) -> dict:
     """Record *pages* (or the pages of *parquet* shards) into the new folder *out*; its ``meta.json``."""
     import PIL
-    from newspaper_ocr.scheme import profile as P
-    from newspaper_ocr.scheme import runner
+    from newspaper_ocr import profiles as P
+    from newspaper_ocr import runner
     out, settings = Path(out), dict(settings or {})
     prof = P.get("newsprint-2026", **settings)
     if out.exists() and any(out.iterdir()):
@@ -268,7 +273,7 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
     new folder to leave the new files in.  *update* makes the new files the expected ones, after a change of output
     that was meant (the model's side of the recording stays as it is, so no GPU is needed)."""
     from PIL import Image
-    from newspaper_ocr.scheme import runner
+    from newspaper_ocr import runner
     rec = Path(rec)
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
     sizes = meta["sizes"]
@@ -300,8 +305,12 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
         got = {f.relative_to(new).as_posix(): f for f in new.rglob("*") if f.is_file()}
         diff = sorted(k for k in old.keys() | got.keys()
                       if k not in old or k not in got or old[k].read_bytes() != got[k].read_bytes())
+        missed = len(set(getattr(reader.reader, "missed", ())))
+        if missed:                                         # a failed read can still give the same files
+            diff.append(f"({missed} requests that weren't recorded)")
+            failed.append(diff[-1])
         if update and failed:
-            raise RuntimeError(f"{len(failed)} pages failed, so the expected files are left as they were")
+            raise RuntimeError(f"{len(failed)} pages or requests failed, so the expected files are left as they were")
         if update and diff:
             shutil.copytree(new, rec / "expected.new")
             shutil.rmtree(rec / "expected")

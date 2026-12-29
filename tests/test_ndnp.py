@@ -372,3 +372,112 @@ def test_review_round_four(tmp_path):
     assert ndnp.update_premis(tmp_path, [Path("m/0001.XML")]) == [Path("m/i_1.xml")]
     assert hashlib.md5(b"new").hexdigest() in (d / "i_1.xml").read_text()
     assert not ndnp.is_alto(d / "sjis.xml")
+
+
+def test_with_the_ndnp_profile(tmp_path, monkeypatch):
+    """The masthead and page number are read too, and the boxes are the full-size image's though it is read at half size."""
+    from click.testing import CliRunner
+    from newspaper_ocr import cli, crops, profiles
+    from newspaper_ocr.profile_pipeline import ProfilePipeline
+    from newspaper_ocr.recognizers.server import Read
+    from newspaper_ocr.word_geometry import DetWord
+    src, out = tmp_path / "batch", tmp_path / "new"
+    _bag(src)
+    boxes = {"masthead": (20, 10, 280, 40), "article": (20, 100, 280, 130), "page_number": (5, 60, 30, 80)}   # of 300x450
+    texts = {"masthead": "THE EVENING NEWS", "article": "North Carolina", "page_number": "4"}
+
+    class Reader:
+        concurrency, max_error_share = 1, 0.05
+
+        def read_all(self, jpegs, ex, scales, max_error_share):
+            return [Read(texts[k]) for k in self.order]
+
+    def layout(image, detector=None, **kw):
+        assert image.size == (300, 450)
+        return [Region(bbox=BBox(*b), image=None, label=k) for k, b in boxes.items()]
+
+    def words(image, regions=None, outside=False):
+        got = []
+        for k, (x0, y0, x1, y1) in boxes.items():
+            for i, t in enumerate(texts[k].split()):
+                got.append(DetWord(x0 + 5 + 60 * i, y0 + 5, x0 + 15 + 60 * i, y0 + 15, 0.9, t))
+        return got
+
+    def build(name, server=None, output="text", **over):
+        pipe = ProfilePipeline(name, server=server, output=output, **over)
+        pipe.detector, pipe.words, pipe.reader = object(), words, Reader()
+        pipe.reader.order = [k for k in boxes if pipe.profile.furniture or k == "article"]
+        return pipe
+    monkeypatch.setattr(crops, "layout", layout)
+    monkeypatch.setattr("newspaper_ocr.Pipeline.from_profile", build)
+    base = [str(src), "--server", "http://h:1/v1", "--no-merge", "--profile"]
+    res = CliRunner().invoke(cli.ndnp, [*base, "ndnp-2026", "--outdir", str(out), "--copy-rest"])
+    assert res.exit_code == 0, res.output
+    xml = (out / ISSUE / "0001.xml").read_text()
+    assert re.findall(r'CONTENT="([^"]*)"', xml) == ["THE", "EVENING", "NEWS", "North", "Carolina", "4"]
+    assert re.search(r'<Page [^>]*HEIGHT="3600" WIDTH="2400"', xml) and "Profile ndnp-2026" in xml
+    x, y = (int(re.search(rf'<String [^>]*{k}="(\d+)"[^>]*CONTENT="North"|<String [^>]*CONTENT="North"[^>]*{k}="(\d+)"',
+                          xml).group(1) or 0) for k in ("HPOS", "VPOS"))
+    assert abs(x - 25 * 8) <= 8 and abs(y - 105 * 8) <= 8                    # half-size px, at 300 dpi in 1/1200 inch
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(XSD)))
+    assert schema.validate(etree.fromstring(xml.encode())), schema.error_log
+    res = CliRunner().invoke(cli.ndnp, [*base, "newsprint-2026", "--outdir", str(tmp_path / "n2")])
+    assert res.exit_code == 0 and "EVENING" not in (tmp_path / "n2" / ISSUE / "0001.xml").read_text()
+    for args, says in ((["--backend", "glm-ocr"], "--backend can't be used"), (["--word-geometry", "doctr"], "--word-geom")):
+        res = CliRunner().invoke(cli.ndnp, [*base, "ndnp-2026", "--outdir", str(out), *args])
+        assert res.exit_code == 2 and says in res.output
+    # recorded where it is on, and nowhere else: other outputs stay as they were
+    assert profiles.get("ndnp-2026").settings()["furniture"] is True
+    assert "furniture" not in profiles.get("newsprint-2026").settings()
+    assert profiles.get("newsprint-2026", furniture=True).settings()["changed"] == {"furniture": True}
+    assert profiles.get("ndnp-2026", furniture=False).settings()["changed"] == {"furniture": False}
+
+
+def test_an_old_page_without_a_size_has_no_census():
+    from newspaper_ocr.duplicates import alto_census
+    old = _old_alto(2400, 3600)
+    assert [w.text for w in alto_census(old.encode(), 600, 900)] == ["Tobacco"]
+    assert alto_census(old.replace(' WIDTH="2400" HEIGHT="3600"', "").encode(), 600, 900) == []
+
+
+def test_a_dead_server_stops_the_batch(tmp_path):
+    from newspaper_ocr.recognizers.server import ServerFailing
+    src, log = tmp_path / "batch", tmp_path / "log.jsonl"
+    issue = _bag(src)
+    (issue / "0002.xml").write_text(_old_alto(2400, 3600))
+
+    class Down:
+        def analyze(self, path):
+            raise ServerFailing("20 of the last 20 regions could not be read")
+    with pytest.raises(ServerFailing):
+        ndnp.reocr_batch(Down(), src, tmp_path / "new", log_path=log, copy_rest=True)
+    assert [json.loads(x)["status"] for x in log.read_text().splitlines()] == ["error"]      # logged, and no other tried
+    assert not (tmp_path / "new").exists()
+
+
+def test_unread_regions_are_logged(tmp_path):
+    class Pipe(_Pipe):
+        def analyze(self, path):
+            page = super().analyze(path)
+            page.regions.append(Region(bbox=BBox(0, 200, 50, 250), image=None, label="article", status="error"))
+            return page
+    src, log = tmp_path / "batch", tmp_path / "log.jsonl"
+    _bag(src)
+    ndnp.reocr_batch(Pipe(), src, tmp_path / "new", merge=False, log_path=log)
+    assert json.loads(log.read_text().splitlines()[0])["unread"] == 1
+
+
+def test_the_batch_under_another_name_is_refused(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
+    src = tmp_path / "batch"
+    _bag(src)
+    (tmp_path / "alias").symlink_to(src)
+    assert ndnp._inside(tmp_path / "alias" / "new", src) and not ndnp._inside(tmp_path / "other", src)
+    monkeypatch.setattr(ndnp.os.path, "samefile", lambda a, b: str(a).lower() == str(b).lower())
+    (tmp_path / "Batch").mkdir(exist_ok=True)               # the same folder on a Mac, as samefile says here
+    assert ndnp._inside(tmp_path / "Batch", src)
+    monkeypatch.setattr(cli, "_build_pipeline", lambda **kw: _Pipe())
+    got = CliRunner().invoke(cli.ndnp, [str(src), "--outdir", str(src / "new")])
+    assert got.exit_code == 2 and "outside the old one" in got.output

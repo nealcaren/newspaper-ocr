@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from xml.sax.saxutils import unescape
 
-from newspaper_ocr.refusal_filter import known_messages, normalize
+from newspaper_ocr import messages
 
 Box = tuple[int, int, int, int]
 
@@ -85,7 +85,7 @@ def _key(s: str) -> str:
     return re.sub(r"[\W_]+", "", s.lower())
 
 
-def _parse(xml: str) -> list[_Block]:
+def parse_alto(xml: str) -> list[_Block]:
     blocks = []
     for bm in _BLOCK.finditer(xml):
         s = bm.group()
@@ -285,110 +285,6 @@ def _rewrite(xml: str, blocks: list[_Block]) -> str:
     return "".join(out) + xml[at:]
 
 
-# How the model goes on once it has written a message ("It appears to be a grayscale photograph of ...").
-_MORE = re.compile(r"(it appears (to be|this|that)|due to the |"
-                   r"(the|this) (image|text|document|content|background)( of the (image|text)| content| provided)? "
-                   r"(is|are|appears?|seems?|should|contains?|shows?|has|does|cannot) |"
-                   r"therefore |there (is|are) no |without clear |however the (text|image) |if there is )")
-_STOP = re.compile(r"[.!?:][\"'”’)\]*]*$")
-
-
-_NUMBER = re.compile(r"(\d{1,4})[.)]")
-
-
-def _counting(toks: list[_Token], text: list[str]) -> list[tuple[int, int]]:
-    """Lists the model ran on with: ten or more numbers in a row ("1. 2. 3. ...") with nothing after them, or
-    the same few items over and over ("1. John Doe 2. Mary Smith 3. John Doe ..."), no word of them detected."""
-    nums = [int(m[1]) if (m := _NUMBER.fullmatch(s)) else None for s in text]
-    out, i = [], 0
-    while i < len(toks):
-        chain = [i] if nums[i] is not None else []
-        while chain:
-            k = chain[-1]
-            nxt = next((j for j in range(k + 1, min(k + 10, len(toks))) if nums[j] == nums[k] + 1), None)
-            if nxt is None:
-                break
-            chain.append(nxt)
-        end = i + 1
-        if len(chain) >= 10:
-            items = [" ".join(text[a + 1:z]) for a, z in zip(chain, chain[1:])]
-            stop = chain[-1] + 1
-            for item in sorted(set(items), key=len, reverse=True):       # the last number's own item
-                n = len(item.split())
-                if n and " ".join(text[stop:stop + n]) == item:
-                    stop += n
-                    break
-            if len(set(items)) <= 0.2 * len(items) and all(w.wc < 0.995 for t in toks[i:stop] for w in t.words):
-                out.append((i, stop))
-                end = stop
-        i = end
-    return out
-
-
-def _messages(b: _Block, known: dict) -> list[tuple[int, int]]:
-    """Where *b* holds the model's messages: (first, last + 1) token of each."""
-    toks = b.tokens
-    text = [t.words[0].full or t.words[0].text for t in toks]
-    norm = [normalize(s).split() for s in text]
-    ends = [bool(_STOP.search(t.words[-1].text)) for t in toks]
-
-    def starts(i):
-        return i == 0 or toks[i].line != toks[i - 1].line or ends[i - 1] or not norm[i - 1]
-
-    def unsure(i, j):              # the detector did not find these words on the page
-        ws = [w for t in toks[i:j] for w in t.words if normalize(w.text)]
-        return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
-
-    found, i = [], 0
-    while i < len(toks):
-        hit = 0
-        # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence
-        if norm[i] and (starts(i) or text[i].lstrip("*([\"'“")[:1].isupper()):
-            words: list[str] = []
-            for j in range(i, len(toks)):
-                words += norm[j]
-                if len(words) == 3 or (len(words) > 3 and len(words) - len(norm[j]) < 3):
-                    if tuple(words[:3]) not in known["heads"]:
-                        break
-                if len(words) > known["longest"]:
-                    break
-                # a line's end is one of a sentence unless the next line goes on ("... pattern / that could be ...")
-                last = j + 1 == len(toks) or toks[j + 1].line != toks[j].line and not text[j + 1][:1].islower()
-                if (ends[j] or last) and (" ".join(words), text[j].endswith(":")) in known["keys"] and unsure(i, j + 1):
-                    hit = j + 1
-        if hit:
-            found.append((i, hit))
-        i = hit or i + 1
-    if not found:
-        return []
-    # the sentences around a message that go on about the image
-    taken = {k for i, j in found for k in range(i, j)}
-    i = 0
-    while i < len(toks):
-        if i in taken or not norm[i] or not starts(i) or text[i].lstrip("*([\"'“")[:1].islower():
-            i += 1
-            continue
-        j = i
-        while j + 1 < len(toks) and not ends[j] and j + 1 not in taken:
-            j += 1
-        if ends[j] and _MORE.match(" ".join(w for n in norm[i:j + 1] for w in n) + " ") and not any(
-                w.wc >= 0.995 for t in toks[i:j + 1] for w in t.words):
-            found.append((i, j + 1))
-            taken |= set(range(i, j + 1))
-            i = j
-        i += 1
-    # and the lists it ran on with
-    for i, j in _counting(toks, text):
-        if not taken & set(range(i, j)):
-            found.append((i, j))
-            taken |= set(range(i, j))
-    # nothing but rules, bullets and list numbers left: they came with the message
-    if all(i in taken or re.fullmatch(r"[-–—*•_.|/]+|\d{1,2}[.)]", text[i]) and toks[i].words[0].wc < 0.995
-           for i in range(len(toks))):
-        return [(0, len(toks))]
-    return sorted(found)
-
-
 def remove_messages(xml: str) -> tuple[str, list[dict]]:
     """*xml* without the sentences a model wrote about the image instead of reading it.
 
@@ -401,10 +297,9 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     and a list number or rule when nothing else is left.  Returns the new text and one record per block: ``block``,
     ``lines``, ``words``, ``whole`` and the ``text`` that went, a passage each.
     """
-    blocks, log = _parse(xml), []
-    known = known_messages()
+    blocks, log = parse_alto(xml), []
     for b in blocks:
-        spans = _messages(b, known)
+        spans = messages.find(b.tokens)
         if not spans:
             continue
         for i, j in spans:
@@ -425,7 +320,7 @@ def remove_repeats(xml: str) -> tuple[str, list[dict]]:
     (``kept_in``), their number, their text, and whether the whole block went.
     A file with nothing repeated comes back as it was, byte for byte.
     """
-    blocks = _parse(xml)
+    blocks = parse_alto(xml)
     widths = sorted((b.box[2] - b.box[0], len(b.tokens)) for b in blocks if b.tokens)
     half, seen, column = sum(n for _, n in widths) / 2, 0, 0.0
     for w, n in widths:                              # the width of the box a typical word is in
@@ -489,7 +384,7 @@ def suspect_lines(xml: str, issue_date: str | None = None, min_run: int = SUSPEC
     """
     issue = int(issue_date[:4]) if issue_date else None
     out = []
-    for b in _parse(xml):
+    for b in parse_alto(xml):
         ws = [(w, ln.id) for ln in b.lines for w in ln.words]
 
         def record(reason, part):

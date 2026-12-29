@@ -253,7 +253,7 @@ the default.
 **Refusals.** Given a blank or blurry crop, a VLM may answer about the image
 instead of reading it: "The image provided is too blurry to accurately
 recognize any text.", "I'm sorry, but I can't read the text in this image."
-These are cut sentence by sentence from a list of 702 seen in real output
+These are cut sentence by sentence from a list of 938 seen in real output
 (`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
 and the Dangerous Press, and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
 The words they use are everywhere in real papers ("any case of Catarrh that
@@ -264,11 +264,15 @@ be added to the list. A region left with nothing else is blanked (status
 sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
 sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
 
-The refusal filter also removes picture descriptions. A line that is only a
-bracketed description, `[Image of a man with a mustache and a suit]` (with an
-optional trailing period), is cut, and a region left with nothing else is
-blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image:
-...]` is kept, because Gemini uses it to wrap a picture's printed caption.
+The refusal filter also removes picture descriptions. A line that is only a bracketed description, `[Image of a man
+with a mustache and a suit]` (with an optional trailing period), is cut, and a region left with nothing else is
+blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
+wrap a picture's printed caption.
+
+It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
+main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
+questions right after it, and the model's own answers, go with it. Other questions about pictures are left alone,
+because quizzes, picture puzzles and photographers' adverts print them.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out
@@ -836,8 +840,11 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 
 ### A named profile on a GPU server (the as-reocr scheme)
 
-`newspaper-ocr scheme` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
-(issue #110). It doesn't use `Pipeline`. The pieces are in `newspaper_ocr.scheme`:
+`newspaper-ocr run` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
+(issue #110). It doesn't use `Pipeline`. The code is in `newspaper_ocr.runner`, `.profiles`, `.crops`,
+`.recognizers.server`, `.recognizers.local`, `.verdict`, `.duplicates`, `.outputs` and `.fixes`. (This command was `newspaper-ocr scheme` and the
+modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now, with a
+`DeprecationWarning` on the old imports, so Python run with `-W error` needs the new ones.) What it does:
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
@@ -848,8 +855,8 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
 
 ```bash
-vllm serve ...    # the exact command: newspaper-ocr scheme --outdir x --print-vllm-command
-newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --server http://localhost:8000/v1 \
+vllm serve ...    # the exact command: newspaper-ocr run --outdir x --print-vllm-command
+newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ --server http://localhost:8000/v1 \
     --shard 3/50 --skip-existing --log out/log-3.jsonl      # --scale 2 for Dangerous Press
 ```
 
@@ -862,6 +869,34 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
   threads
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
+
+**Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
+else on the CPU), with the same crops, bands, reply caps and re-reads:
+
+```bash
+pip install "newspaper-ocr[run,glm-ocr]"
+newspaper-ocr run page.jp2 --outdir out/ --reader local
+```
+
+It reads one crop at a time, so it suits a few pages, not a collection. The files record that they were read this way.
+A server on your own machine works too, if it speaks the OpenAI chat API: point `--server` at it.
+
+**In the ordinary command.** `--profile` reads a few pages the same way, but prints or writes what the ordinary command
+does (text, JSON, hOCR, ALTO or HTML; PDFs too), instead of `run`'s three files:
+
+```bash
+newspaper-ocr --profile newsprint-2026 page.jp2                                    # GLM-OCR in this process
+newspaper-ocr --profile newsprint-2026 --server http://localhost:8000/v1 issue.pdf --outdir out/ -o alto
+```
+
+```python
+pipe = Pipeline.from_profile("newsprint-2026")                                     # server="http://...", scale=2
+text = pipe.ocr("page.jp2")
+```
+
+Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
+rest, so options like `--backend` are refused beside it (`--foreign-scripts` works). Coordinates are in the pixels of the image you gave, also for a
+JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
 contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
@@ -882,10 +917,10 @@ So give an all-in-one GPU job about 32 CPUs, or split layout out. Clusters and c
 
 ```bash
 # CPU jobs (cheap, many): layout and crops, one shard per task
-newspaper-ocr scheme --files-from pages.txt --input-root pages/ --shard 7/400 --workers 8 \
+newspaper-ocr run --files-from pages.txt --input-root pages/ --shard 7/400 --workers 8 \
     --layout-only --crops-out crops/shard_0007.parquet
 # GPU jobs: read and finish from the shards (the page images must be reachable: --input-root rebases them)
-newspaper-ocr scheme --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
+newspaper-ocr run --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
     --doctr-workers 4 --doctr-gpu-fraction 0.07 --skip-existing --log out/log-7.jsonl
 ```
 
@@ -893,7 +928,7 @@ Pages can also come from Hugging Face image shards (`--from-parquet SHARD.parque
 path). The dataset path names the outputs, so Dangerous Press drops into its site layout:
 
 ```bash
-newspaper-ocr scheme --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
+newspaper-ocr run --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
     --alto-suffix .xml --image-source hf://NealCaren/newspaper-pages/ --doctr-workers 4 --skip-existing
 ```
 
@@ -948,11 +983,11 @@ headings side by side there are the columns' own. A headline that moves to anoth
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
-**On by default** (since 2026-12-30c): markup converted to plain text, foreign scripts handled as the page command
+**On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
 trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr scheme-fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
@@ -961,18 +996,18 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 
 Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
 Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
-are stripped. Spanish, French and German are Latin script and never touched. `scheme-fix --foreign-scripts` blanks
+are stripped. Spanish, French and German are Latin script and never touched. `fix --foreign-scripts` blanks
 such regions in written trees; stray characters there are only reported.
 
-`scheme-fix --plain` converts GLM's markdown and LaTeX in written pages, and `scheme-fix --messages` removes the
+`fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
 model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
 and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
 
-On a big tree, `scheme-fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
+On a big tree, `fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
 (a Slurm array). Give each its own `--report` too. The summary file has the counts as JSON and is written only when the
-shard finishes, so a script can check it; a second run should count 0 `pages_changed`.
+shard finishes, so a script can check it (keep it outside the tree, where it would count as a page); a second run should count 0 `pages_changed`.
 
-`scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
+`fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
 
@@ -983,8 +1018,8 @@ newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.j
 ```
 
 `pages.txt` has one image path per line, relative to `--input-root`. Each page needs its site JSON, `words.json` and
-ALTO, all parsing, with the right `page_path`, one page size and every word box inside the page. The totals are printed
-as JSON, and the exit status is 1 if any page has a problem, so a batch can be marked done by it. A page without files
+ALTO, all parsing, with the right `page_path`, one page size, every word box inside the page, and the same words in all
+three files, region by region. The totals are printed as JSON, and the exit status is 1 if any page has a problem, so a batch can be marked done by it. A page without files
 whose image can't be decoded counts as `unreadable`, not as a problem. `--shard I/N` splits the work.
 
 It also counts **late dates**, years well past the issue's, which GLM sometimes invents in datelines. Most are real
@@ -1212,6 +1247,19 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
 - gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
 - goes to its old relative path under `--outdir`.
 
+**With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
+server") instead of `--backend` and `--detector`, and also reads the masthead, running headers and page numbers, which
+`newsprint-2026` leaves out:
+
+```bash
+newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir batch_nc_foo_ver01_reocr/ --profile ndnp-2026 \
+    --server http://localhost:8000/v1 --shard 0/4 --log reocr-0.jsonl
+```
+
+Text read twice through overlapping boxes is removed against the old ALTO. Each command reads one page at a time, so
+run several shards beside one server to keep it busy, then `--skip-existing --copy-rest` once over the whole batch.
+Without `--server`, GLM-OCR runs in the same process. `--foreign-scripts` still works, for papers in other scripts.
+
 Pages without an old ALTO file are skipped and logged (`no_alto`). By default only the new ALTO files are written.
 `--copy-rest` writes a complete batch and updates the files that record the ALTO files' fixity:
 - the BagIt manifests, the tag manifests and `Payload-Oxum`
@@ -1247,7 +1295,9 @@ provided is too blurry to accurately recognize any text.") instead of reading it
 listed in `refusal_sentences.py`, word for word, and at most one in five of its words was detected on the page (`WC`
 1.00). In a block with such a sentence, others that go on about the image ("It appears to be a page from a book or a
 report.") go too if none of their words was detected, and so does a list the model ran on with ("1. 2. 3. ..." up to
-841, or "1. John Doe 2. Mary Smith" over and over). Everything that goes is in the log's `messages`: the page, the
+841, or "1. John Doe 2. Mary Smith" over and over). Bracketed descriptions (`[Image of a man in a suit]`,
+and `[Illustration of`, `[Picture of` or `[Portrait of`) and made-up reading exercises go too, if at most one in five
+of their words was detected. Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
 of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions

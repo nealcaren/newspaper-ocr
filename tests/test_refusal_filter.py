@@ -170,6 +170,52 @@ def test_caption_like_sentences_are_kept(text):
     assert strip_refusals(text) == (text, 0)
 
 
+# --- invented reading exercises ----------------------------------------------
+
+LIST = ("1. What is the purpose of the image?\n2. What is the main theme of the image?\n"
+        "3. What is the author's advice to the reader?\n4. How does the image")
+ANSWERED = ("# 1. What is the purpose of this image?\nThe purpose of this image is to provide a clean and simple layout "
+            "for a list of items, likely related to a product or service. It serves as a visual guide for users to easily "
+            "access and reference the listed items.")
+
+
+@pytest.mark.parametrize("text, kept, cut", [
+    (LIST, "", 4),
+    (LIST.replace("\n", " "), "", 4),
+    ("Lodge No. 4 meets on Friday.\n" + LIST, "Lodge No. 4 meets on Friday.", 4),
+    (ANSWERED, "", 1),
+    (ANSWERED.replace("simple", "uncluttered").replace("reference", "compare"), "", 1),    # reworded
+    (ANSWERED.removeprefix("# "), "", 1),                       # after markup="plain"
+    (f"{ANSWERED}\n---\n{ANSWERED}\n# 1.1.", "", 2),
+    ("1. What is the purpose of the image?\n2. Flour, $5 a barrel.", "2. Flour, $5 a barrel.", 1),
+    ("1. What is the purpose of the image?\n2. Flour is $5. Who buys flour?", "2. Flour is $5. Who buys flour?", 1),
+    ("1. What is the purpose of the image?\n2. Is this a photo\nLodge meets Friday", "2. Is this a photo\nLodge meets Friday", 1),
+    ("1. What is the purpose of the image?\n1. 2. 3.", "1. 2. 3.", 1),
+    (ANSWERED.split("\n")[0] + "\nThe Lodge meets on Friday.", "The Lodge meets on Friday.", 1),
+])
+def test_invented_exercise_is_cut(text, kept, cut):
+    assert strip_refusals(text) == (kept, cut)
+
+
+@pytest.mark.parametrize("text", [                              # print, from the Dangerous Press and American Stories
+    '23-What motion picture star became famous in "Our Gang Comedies"?',
+    "4. Is it good form to give photographs to newspapers?",
+    '1. Who wrote it?\n2. Who directed the motion picture, "The Birth of a Nation"?',
+    'How many objects in the picture above begin with the letter "R"?',
+    "WHAT'S WRONG WITH THIS PICTURE?",
+    "Who makes the pictures small and great? KIMBALL, the Artist.",
+    "What was the text of the sermon?",
+    "What is it that's just the image of a cat but still it isn't a cat?",
+    "[Photo on Picture Page]", "[From new photograph.]", "[Pictures and Vaudeville]",
+    "MONDAY NIGHT!!!!\n[Picture of coffin, skull, and cross-bones.]\nBeware! Beware!!",
+    "[The photograph of J. Wilkes Booth, Exhibit No. 1, was shown to the witness.]",
+    "What is the purpose of this image?",                       # no number: left alone
+    "1. What is the purpose of the image of the saint?",
+])
+def test_printed_questions_about_pictures_are_kept(text):
+    assert strip_refusals(text) == (text, 0)
+
+
 # --- picture descriptions ----------------------------------------------------
 
 
