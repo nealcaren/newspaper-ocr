@@ -312,38 +312,6 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         if strings:
             alto = _drop_block(alto, block_of[i])
 
-    if messages:                                     # the model's messages, as check-alto finds them in the ALTO
-        region_of = {b: i for i, b in block_of.items()}
-        found = verdict.message_spans(alto)
-        for bid, (n, spans, hyph) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
-            i = region_of.get(bid)
-            if i is None:
-                continue
-            r = regions[i]
-            said = [" ".join(r["text"].split()[a:z]) for a, z in spans] if r.get("text") else []
-            if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
-                blank(i, r, "message", "message")
-                continue
-            # part of it: the tokens go from all three files, if they are the same tokens in each
-            wreg = _words_of(words_doc, i)
-            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
-            strings = blocks.get(bid) or []
-            toks = [norm_word(t) for t in (r.get("text") or "").split()]
-            if hyph or [norm_word(w[4]) for w in ws] != toks or [norm_word(c) for _, c, *_ in strings] != toks:
-                changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
-                continue
-            gone = {k for a, z in spans for k in range(a, z)}
-            changes.append(dict(region=i, kind="message", text=said, whole=False))
-            _record_fix(r, "message")
-            r["text"] = verdict.drop_tokens(r["text"], gone)
-            flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
-            drop = {flat[k] for k in gone}
-            wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
-                             for li, ln in enumerate(wreg["lines"])]
-            wreg["lines"] = [ln for ln in wreg["lines"] if ln]
-            alto = _refit(_drop_strings(alto, [strings[k][0] for k in sorted(gone)]), bid)
-        blocks = _alto_blocks(alto)
-
     if foreign:                                      # a region mostly in a foreign script (a few stray characters
         fx = verdict.foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})   # are only reported)
         for i, (new, kind) in sorted(fx.items()):
@@ -392,6 +360,37 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 80) / len(ws)) if ws else None   # on a box
             if verdict.is_description(r.get("text", ""), r.get("label", ""), share):
                 blank(i, r, "described", "described")
+    if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
+        blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
+        region_of = {b: i for i, b in block_of.items()}
+        found = verdict.message_spans(alto)
+        for bid, (n, spans, hyph) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
+            i = region_of.get(bid)
+            if i is None:
+                continue
+            r = regions[i]
+            said = [" ".join(r["text"].split()[a:z]) for a, z in spans] if r.get("text") else []
+            if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
+                blank(i, r, "message", "message")
+                continue
+            # part of it: the tokens go from all three files, if they are the same tokens in each
+            wreg = _words_of(words_doc, i)
+            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+            strings = blocks.get(bid) or []
+            toks = [norm_word(t) for t in (r.get("text") or "").split()]
+            if hyph or [norm_word(w[4]) for w in ws] != toks or [norm_word(c) for _, c, *_ in strings] != toks:
+                changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
+                continue
+            gone = {k for a, z in spans for k in range(a, z)}
+            changes.append(dict(region=i, kind="message", text=said, whole=False))
+            _record_fix(r, "message")
+            r["text"] = verdict.drop_tokens(r["text"], gone)
+            flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
+            drop = {flat[k] for k in gone}
+            wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
+                             for li, ln in enumerate(wreg["lines"])]
+            wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+            alto = _refit(_drop_strings(alto, [strings[k][0] for k in sorted(gone)]), bid)
     return doc, words_doc, alto, changes
 
 
