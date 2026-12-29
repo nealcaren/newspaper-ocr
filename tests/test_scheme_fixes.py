@@ -341,3 +341,59 @@ def test_plain_review_cases(tmp_path):
     r0 = json.loads((d / "page_01.json").read_text())["regions"][0]
     assert r0["text"] == "" and r0["blanked_after"] and r0["raw_text"] == "<br>"
     assert F.fix_tree(tmp_path / "site", trim=False, foreign=True)["foreign_script"] == 1     # TB.3 still found
+
+
+MSG = "The image provided is too blurry to accurately recognize any text."
+
+
+def _page_with(tmp_path, texts, det_words):
+    arts = [[Region(bbox=BBox(100, 100 + 120 * k, 800, 200 + 120 * k), image=None, label="article")]
+            for k in range(len(texts))]
+    out = page_outputs(Image.new("RGB", (900, 120 * len(texts) + 200), "white"), arts,
+                       {(k, 0): Read(t) for k, t in enumerate(texts)}, Det(det_words))
+    d = tmp_path / "site" / "p"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    return d, out
+
+
+def test_fixer_removes_messages_as_check_alto_does(tmp_path):
+    from newspaper_ocr.page_checks import remove_messages
+    assert F.drop_tokens("HEAD LINE\nA b c d.\nkept", {2, 3, 4, 5}) == "HEAD LINE\nkept"
+    assert F.drop_tokens("Name\t\tAge\nBob\t\t5\nThe image is blurry.", {4, 5, 6, 7}) == "Name\t\tAge\nBob\t\t5"
+    assert F.drop_tokens("Para one.\n\nPara two here.\nThe image is blurry.", {5, 6, 7, 8}) == \
+        "Para one.\n\nPara two here."
+    assert F.drop_tokens("\tcell\tx\nThe image.", {2, 3}) == "\tcell\tx"
+    assert F.drop_tokens("A b The image. c d", {2, 3}) == "A b c d"
+    texts = [BODY, MSG, "THE WEEKLY NEWS " + MSG]
+    # docTR saw the article's words, not the message's (other shapes where the message is)
+    d, out = _page_with(tmp_path, texts, _words(BODY, 105, 105) + _words("x " * 11, 105, 225)
+                        + _words("THE WEEKLY NEWS", 105, 345) + _words("y " * 11, 300, 345))
+    _, log = remove_messages(out["alto"])
+    assert len(log) == 2                                                 # check-alto's own finding, as the base
+    counts = F.fix_tree(tmp_path / "site", trim=False, messages=True, report=tmp_path / "r.jsonl")
+    assert counts["message"] == 2 and counts["message_skipped"] == 0
+    regs = json.loads((d / "page_01.json").read_text())["regions"]
+    assert regs[0]["text"] == BODY and "fixes" not in regs[0]
+    assert regs[1]["status"] == "message" and regs[1]["text"] == "" and regs[1]["raw_text"] == MSG
+    assert regs[2]["text"] == "THE WEEKLY NEWS" and regs[2]["fixes"] == ["message"] and regs[2]["status"] == "ok"
+    alto = (d / "page_01.xml").read_text()
+    assert remove_messages(alto)[1] == [] and "blurry" not in alto            # the two now agree
+    blk = re.search(r'<TextBlock ID="TB.3".*?</TextBlock>', alto, re.S).group()
+    strings = [F._box_of(t) for t in re.findall(r"<String\b[^>]*>", blk)]
+    assert F._box_of(re.match(r"<TextBlock\b[^>]*>", blk).group())[2] == max(b[2] for b in strings)   # redrawn
+    words = json.loads((d / "page_01.words.json").read_text())
+    assert [r["i"] for r in words["regions"]] == [0, 2]
+    assert [w[4] for ln in words["regions"][1]["lines"] for w in ln] == ["THE", "WEEKLY", "NEWS"]
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
+    assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0     # idempotent
+
+
+def test_fixer_keeps_messages_docTR_read(tmp_path):
+    # the same words, found on the page by the word detector: printed, not a message (check-alto's veto)
+    d, _ = _page_with(tmp_path, [MSG], _words(MSG, 105, 105, wpx=50))
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0

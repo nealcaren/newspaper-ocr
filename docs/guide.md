@@ -960,6 +960,10 @@ Latin-script page a region mostly in a non-Latin script is blanked (status `fore
 are stripped. Spanish, French and German are Latin script and never touched. `scheme-fix --foreign-scripts` blanks
 such regions in written trees; stray characters there are only reported.
 
+`scheme-fix --plain` converts GLM's markdown and LaTeX in written pages, and `scheme-fix --messages` removes the
+model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
+and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
+
 `scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
