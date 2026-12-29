@@ -165,7 +165,7 @@ def _tokens(out: Path):
     blocks = fixes._alto_blocks((out / "page_01.alto.xml").read_text(encoding="utf-8"))
     texts = [r["text"].split() for r in doc["regions"]]
     return ([t for t in texts if t], [words[i] for i, t in enumerate(texts) if t],
-            [[c for _, c, _ in b] for b in blocks.values()], sorted(words) == [i for i, t in enumerate(texts) if t])
+            [[c for _, c, *_ in b] for b in blocks.values()], sorted(words) == [i for i, t in enumerate(texts) if t])
 
 
 def _consistent(out: Path) -> None:
