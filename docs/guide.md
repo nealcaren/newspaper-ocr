@@ -924,8 +924,10 @@ before this read as unmasked, so `--no-mask-neighbours` to use them.
 headlines are whited out of its box's crop, but a headline or byline that joined another article, or that lies in an ad,
 was read from its own crop and again with the box around it. With this on, it is whited out of the larger box's crop.
 It applies to a heading with at least 80% of its box inside an article or ad box 1.3 times its size or more, and only
-when its top and bottom edges run through blank paper: blanking a box that cuts through a line would lose that line, so
-those (and headings printed white on black) are left, for `check-alto` to find the repeat in the finished text. The heading keeps its own
+when its edges run through blank paper: blanking a box that cuts through a line or a word would lose it, so those (and
+headings on a dark ground that reaches the box's edge) are left, for `check-alto` to find the repeat in the finished
+text. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
+back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
 crops, so crop shards with images must be made with the same value.
 

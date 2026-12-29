@@ -131,3 +131,16 @@ def test_mask_nested_leaves_what_it_could_harm():
     assert A.nested_headings(page, same, [_r("headline", 105, 300, 395, 330)]) == []
     dark = Image.new("RGB", (1000, 900), "black")                                        # white print on black
     assert A.nested_headings(dark, body, [_r("headline", 105, 300, 395, 330)]) == []
+    # a short line under the edge, though it is little ink for the box's width
+    page = Image.new("RGB", (1000, 900), "white")
+    page.paste((0, 0, 0), (110, 305, 390, 320))
+    page.paste((0, 0, 0), (240, 325, 250, 340))
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 332)]) == []
+    # a side through a word, or between two of its letters
+    page = Image.new("RGB", (1000, 900), "white")
+    for x in range(110, 390, 10):
+        page.paste((0, 0, 0), (x, 305, x + 7, 325))
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 330)]) == [(105, 300, 395, 330)]
+    for x1 in (304, 308):
+        assert A.nested_headings(page, body, [_r("headline", 105, 300, x1, 330)]) == []
+        assert A.nested_headings(page, body, [_r("headline", x1, 300, 395, 330)]) == []

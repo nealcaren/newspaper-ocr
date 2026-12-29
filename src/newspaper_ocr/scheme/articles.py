@@ -94,28 +94,38 @@ class Crop:
 NESTED_INSIDE = 0.8
 #: ...the box is at least this many times its size...
 NESTED_LARGER = 1.3
-#: ...and at most this share of its top and bottom edges is ink (more, and the edge cuts through print).
-NESTED_EDGE_INK = 0.04
+#: ...and its edges run through blank paper: at most this share of an edge is ink (or 3 px of the top and bottom and
+#: 1 px of the sides, for specks).
+NESTED_EDGE_INK = 0.005
 
 
-def _clean_edges(page, box) -> bool:
-    """Whether a box's top and bottom edges run through blank paper.  An edge has 3 rows of pixels to be blank in.
-    Ink is darker than 0.6 of the paper, so on a dark ground every edge is ink."""
+def _clean_edges(page, box, region) -> bool:
+    """Whether a heading's box cuts no print of the box around it (*region*).  The top and bottom edges have 3 rows of
+    pixels to be blank in.  Beside it a strip wider than the gap between two letters must be blank, as far as *region*
+    goes.  Ink is darker than 0.6 of the paper, so on a dark ground every edge is ink."""
     import numpy as np
     x0, x1 = max(0, box.x0), min(page.width, box.x1)
-    around = page.crop((x0, max(0, box.y0 - 2), x1, min(page.height, box.y1 + 2))).convert("L")
-    a = np.asarray(around)
-    if a.size == 0:
+    y0, y1 = max(0, box.y0), min(page.height, box.y1)
+    if x1 <= x0 or y1 <= y0:
         return False
-    ink = (a < 0.6 * max(np.percentile(a, 90), 128)).mean(axis=1)
-    top, bottom = box.y0 - max(0, box.y0 - 2), box.y1 - max(0, box.y0 - 2)
-    return all(ink[max(0, y - 1):y + 2].min(initial=1) <= NESTED_EDGE_INK for y in (top, bottom))
+    side = min(12, max(4, round(0.15 * (y1 - y0))))
+    left, right = max(0, min(x0, max(region.x0, x0 - side))), min(page.width, max(x1, min(region.x1, x1 + side)))
+    top, bottom = max(0, y0 - 2), min(page.height, y1 + 2)
+    a = np.asarray(page.crop((left, top, right, bottom)).convert("L"))
+    ink = a < 0.6 * max(np.percentile(a, 90), 128)
+    rows = ink[:, x0 - left:x1 - left].sum(axis=1)
+    if any(rows[max(0, y - top - 1):y - top + 2].min(initial=x1 - x0) > max(3, NESTED_EDGE_INK * (x1 - x0))
+           for y in (y0, y1)):
+        return False
+    beside = ink[y0 - top:y1 - top]
+    return all(strip.sum(axis=0).max(initial=0) <= max(1, NESTED_EDGE_INK * (y1 - y0))
+               for strip in (beside[:, :x0 - left], beside[:, x1 - left:]))
 
 
 def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
     """The boxes among *others* (regions of other articles) that are headlines or bylines inside *region*, an article
-    or ad box: each is read from its own crop, so *region*'s would read it a second time.  Only a heading whose top
-    and bottom edges are clear of print counts: blanking a box that cuts through a line would lose the line."""
+    or ad box: each is read from its own crop, so *region*'s would read it a second time.  Only a heading whose edges
+    are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
     if region.label not in ("article", AD):
         return []
     b, out = region.bbox, []
@@ -126,7 +136,7 @@ def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
         c = h.bbox
         area = max(1, (c.x1 - c.x0) * (c.y1 - c.y0))
         inside = max(0, min(b.x1, c.x1) - max(b.x0, c.x0)) * max(0, min(b.y1, c.y1) - max(b.y0, c.y0))
-        if inside >= NESTED_INSIDE * area and size >= NESTED_LARGER * area and _clean_edges(page, c):
+        if inside >= NESTED_INSIDE * area and size >= NESTED_LARGER * area and _clean_edges(page, c, b):
             out.append((c.x0, c.y0, c.x1, c.y1))
     return out
 
