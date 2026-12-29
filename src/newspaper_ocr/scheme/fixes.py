@@ -2,7 +2,7 @@
 
 **Heading spill.**  A thin headline or byline box's crop (12 px of page around it) takes in the first line of the
 region below, so that line is read twice.  A heading or byline whose text ends with exactly the first *k* word tokens
-(3 <= k <= 25, the longest that matches; tokens lowercased with punctuation stripped) of a region below it loses that
+(3 <= k <= 25, the longest that matches; tokens lowercased with punctuation stripped) of a region below it, starting a line of the heading's text, loses that
 tail; the region below is left as it is, so the trim can only remove a duplicate, never invent text.  "Below": the
 region overlaps the heading across more than 30% of the heading's width, and its top is between 15 px above and
 40 px below the heading's bottom.  A heading is never trimmed to nothing.  On chicago-defender-003 (~600 pages)
@@ -12,7 +12,7 @@ region overlaps the heading across more than 30% of the heading's width, and its
 a barn, a house, and a fence.").  :func:`is_description`: an ad, photograph or figure region whose whole text is one
 or two sentences (at most 40 words, no digits or "$") opening as a description ("A/An/The ... image/picture/
 illustration/drawing/engraving/woodcut/scene/photo/portrait/view/sketch ...", "An image of ...", "This/The image/
-picture shows/depicts ..."), with under 20% of its words anchored on docTR's words when there are word positions.
+picture shows/depicts ..."), with under 10% of its words on docTR's word boxes when there are word positions (a printed caption has them).
 Such a region gets status ``described`` and no text, like ``implausible``.
 
 :func:`fix_page` applies either to a written page (its site JSON, ``words.json`` and pixel ALTO, kept consistent: a
@@ -41,11 +41,14 @@ def _norm(t: str) -> str:
 
 def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
     """How many tokens at the end of *head* are exactly the first tokens of *below* (the longest k in
-    [min_k, max_k], leaving at least one token of *head*), or 0."""
-    h = [_norm(t) for t in head.split()]
+    [min_k, max_k], leaving at least one token of *head*), or 0.  The tail must start a line of *head*: a spill is
+    a whole extra line, so a heading's own last words ("... GARVEY?") are never cut."""
+    toks = list(_TOKEN.finditer(head))
+    starts = {i for i, m in enumerate(toks) if i and "\n" in head[toks[i - 1].end():m.start()]}
+    h = [_norm(m.group()) for m in toks]
     b = [_norm(t) for t in below.split()]
     for k in range(min(max_k, len(h) - 1, len(b)), min_k - 1, -1):
-        if h[-k:] == b[:k] and any(h[-k:]):
+        if len(h) - k in starts and h[-k:] == b[:k] and any(h[-k:]):
             return k
     return 0
 
@@ -94,7 +97,7 @@ _GOES_ON = re.compile(r"\b(?:with|showing|depicting|holding|wearing|standing|sit
                       r"of\s+(?:a|an|the|two|three|several|men|women|people)|on\s+an?|in\s+an?)\b", re.I)
 
 
-def is_description(text: str, label: str, anchor_share: float | None = None) -> bool:
+def is_description(text: str, label: str, detected_share: float | None = None) -> bool:
     """Whether a region's text describes a picture instead of transcribing it (see the module docstring).  Besides
     the opening, the sentence must go on as a description does (``with``, ``showing``, ``of a``, ``shows``...), have
     5+ words and end with a full stop, so an ad's heading ("A View of New York", "The Great Sale of Picture
@@ -113,7 +116,9 @@ def is_description(text: str, label: str, anchor_share: float | None = None) -> 
     if (not m or len(words) < 5 or len(words) > 40 or len(sentences) > 2 or not t.endswith(".")
             or re.search(r"[\d$]", t) or not _GOES_ON.search(sentences[0])):   # the first sentence goes on as one
         return False
-    return anchor_share is None or anchor_share < 0.2
+    # a veto: a printed caption ("This photograph shows one of the boats...") sits on docTR's word boxes, an
+    # invented description over a picture on none (but so do regions docTR missed: never a trigger)
+    return detected_share is None or detected_share < 0.1
 
 
 # --- written pages ----------------------------------------------------------------------------------------------
@@ -257,7 +262,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         for i, r in enumerate(regions):
             wreg = _words_of(words_doc, i)
             ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
-            share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 100) / len(ws)) if ws else None
+            share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 80) / len(ws)) if ws else None   # on a box
             if is_description(r.get("text", ""), r.get("label", ""), share):
                 blank(i, r, "described", "described")
     return doc, words_doc, alto, changes

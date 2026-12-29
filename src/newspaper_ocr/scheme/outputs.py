@@ -101,7 +101,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         keep = []
         for r in lay.regions:
             ws = [w for ln in (r.lines or []) for w in ln.words]
-            share = sum(w.source == "anchor" for w in ws) / len(ws) if ws and words is not None else None
+            share = (sum(w.source in ("anchor", "gap") for w in ws) / len(ws)   # tokens on a detected box
+                     if ws and words is not None else None)
             reg = regions[int(r.id)]
             if is_description(r.text, r.label, share):
                 reg.setdefault("raw_text", reg["text"])
