@@ -224,13 +224,15 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
     (r"15$\textcircled{6}$ 16c.", "15@16c."), (r"25 $\textcircled{6}$ 26a.", "25@26a."), (r"12$\textcircled{7}$13c", "12@13c"),
     (r"$4.00$\textcircled{5}$ 5.50", "$4.00@5.50"), (r"$4.75$\textcircled{5}$ 200 hogs", "$4.75@5 200 hogs"),
     (r"$4.80$\textcircled{7.10}$$2.60$\textcircled{6.75}$", "$4.80@7.10 $2.60@6.75"),
+    (r"$4.75$\textcircled{5}$ $2.60$\textcircled{6.75}$", "$4.75@5 $2.60@6.75"),
+    (r"73$\textcircled{2}$ 74$\textcircled{2}$ 75", "73@74@75"), (r"\$4.80$\textcircled{7.10}$", "$4.80@7.10"),
     (r"$4.80$\textcircled{7.10}$ \text{to}$ 5.00", None), (r"in 1914 $\textcircled{1}$ 3 persons", "in 1914 1 3 persons"),
     ("15" + r"$\textcircled{6}$" + "\t16c", "15 6\t16c"),                       # two cells of a table
     (r"15$\textcircled{6}$c.", "15 6c."), (r"in 1914$\textcircled{1}$ The", "in 1914 1 The"),
 ])
 def test_the_at_between_two_prices(raw, plain):
     if plain is None:                                                       # more LaTeX after it: the price keeps its "$"
-        assert to_plain(raw).startswith("$4.80@7.10") and to_plain(raw, strict=True).startswith("$4.80@7.10")
+        assert to_plain(raw) == r"$4.80@7.10 \text{to}$ 5.00" and to_plain(raw, strict=True) == "$4.80@7.10 to$ 5.00"
         return
     assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
 

@@ -159,7 +159,7 @@ _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{
 # GLM-OCR's reading of the "@" between two prices ("$4.80@7.10", "15@16c", Richmond Planet 1910 and 1912): a circled
 # mark right after the first price, holding either the second one ("$4.80$\textcircled{7.10}$") or a digit that is the
 # "@" itself, the second price after it ("15$\textcircled{6}$ 16c").
-_AT = re.compile(r"(?<![\d.,])(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞]|[ac]\.?)?) ?"
+_AT = re.compile(r"(?<![\d.,])\\?(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞]|[ac]\.?)?) ?"
                  r"\$ *\\textcircled *\{ *(\d[\d,]*(?:\.\d+)?) *\} *\$"
                  r"( ?(?=\$?\d))?")
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
@@ -180,7 +180,8 @@ def _at(m: re.Match) -> str:
     after = m.string[m.end():]
     priced, first = first.startswith("$"), first.replace("$", "\\$")       # escaped: it opens no math
     year = re.fullmatch(r"1[5-9]\d\d", first)                              # "in 1914 (1) 3 persons": a footnote
-    if gap is not None and not year and len(inside) == 1 and (not priced or re.match(r"\$|\d*\.\d", after)):
+    second = re.match(r"\$|\d*\.\d", after) and not _AT.match(after)         # not the next pair's first price
+    if gap is not None and not year and len(inside) == 1 and (second or not priced):
         return f"{first}@"                              # "15@16c": the digit was the "@"
     if priced and not after[:1].isalpha():
         return f"{first}@{inside}{' ' if gap is not None else ''}"
