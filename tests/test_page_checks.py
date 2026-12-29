@@ -236,6 +236,8 @@ PICTURE = "[Image of a man with a mustache and a suit]"
 
 @pytest.mark.parametrize("rows, left", [
     ([PICTURE], {}),
+    (["[Illustration of a woman in a long dress]"], {}),
+    (["[Portrait of a man with wavy hair]]"], {}),
     (["[Image of a man with a", "mustache and a suit]."], {}),                    # over two printed lines
     (["MRS. J. W. BROWN " + PICTURE, "President"], {"TB.1": "MRS. J. W. BROWN President"}),
 ])
@@ -251,6 +253,7 @@ def test_picture_description_goes(rows, left):
     ("The [image of God] is in every man.", 0.2),
     ("[Image: Hopkins House, Where Washington Stayed.]", 0.2),                    # a printed caption
     ("[Illustration]", 0.2),
+    ("[Picture of coffin, skull, and cross-bones.]", 1.0),
 ])
 def test_other_brackets_stay(text, wc):
     xml = _alto(_region([text], 100, 100, wc=wc))
@@ -274,6 +277,16 @@ def test_exercise_whose_heading_mark_went_with_the_line_above():
     clean, log = remove_messages(xml)
     assert _blocks(clean) == {"TB.1": "Flour is two dollars."}
     assert log[0]["words"] == len(" ".join(rows[:2]).split())        # no word counted twice
+
+
+def test_exercise_whose_answer_is_a_listed_sentence_goes_whole():
+    rows = ["Lodge No. 4 meets.", "# 1. What is the purpose of this image?",
+            "The purpose of this image is to provide a clean and simple layout for a list of items, likely related to a "
+            "product or service.", "It serves as a visual guide for users to easily access and reference the listed items."]
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 0.2 if k else 1.0))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Lodge No. 4 meets."}
+    assert log[0]["words"] == len(" ".join(rows[1:]).split()) and sum(len(t.split()) for t in log[0]["text"]) == log[0]["words"]
 
 
 def test_exercise_with_answers_goes_whole():

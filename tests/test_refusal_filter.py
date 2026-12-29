@@ -204,6 +204,7 @@ def test_invented_exercise_is_cut(text, kept, cut):
     "What was the text of the sermon?",
     "What is it that's just the image of a cat but still it isn't a cat?",
     "[Photo on Picture Page]", "[From new photograph.]", "[Pictures and Vaudeville]",
+    "MONDAY NIGHT!!!!\n[Picture of coffin, skull, and cross-bones.]\nBeware! Beware!!",
     "[The photograph of J. Wilkes Booth, Exhibit No. 1, was shown to the witness.]",
     "What is the purpose of this image?",                       # no number: left alone
     "1. What is the purpose of the image of the saint?",
@@ -220,8 +221,6 @@ def test_printed_questions_about_pictures_are_kept(text):
     "[Image of a man seated in a chair, holding a book].",
     "  [image of a woman's profile]  ",
     "[IMAGE OF a decorative border with diamond patterns]",
-    "[Illustration of a woman in a long dress]",
-    "[Portrait of a man]",
 ])
 def test_a_picture_description_region_is_blanked(text):
     layout = drop_refusals(_layout(STORY, text))

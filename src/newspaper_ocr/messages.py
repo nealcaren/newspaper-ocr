@@ -17,8 +17,8 @@ output, and a sentence is cut only if it is one of them (compared ignoring case,
 spacing and punctuation, except that a ":" ending matches only a ":").
 
 The one pattern: a line that is nothing but a bracketed picture description,
-``[Image of a man with a mustache and a suit]`` (or ``[Illustration of``,
-``[Picture of``, ``[Portrait of``; an optional trailing ``.`` allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
+``[Image of a man with a mustache and a suit]`` (an optional trailing ``.``
+allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
 Dangerous Press, gemma and gemini on NewsBench).  Only a whole line goes: a
 bracket inside a sentence, or a line with text after the bracket, stays.  A
 whole bracketed line that a paper did print ("[Image of the late Bishop
@@ -26,14 +26,18 @@ appears on page 4]") would go too; none turned up in the NewsBench gold or the
 Dangerous Press reads checked.  ``[Image: ...]`` is left alone: gemini writes a
 picture's printed caption that way ("[Image: Hopkins House, Where Washington
 Stayed on First Visit to Providence.]"), so it holds text that is on the page.
+``[Illustration of``, ``[Picture of`` and ``[Portrait of`` go only where the word
+detector can show they aren't printed: an 1868 paper has "[Picture of coffin,
+skull, and cross-bones.]" in a notice.
 
-**Invented questions.**  GLM-OCR sometimes writes a reading exercise: "1. What is the purpose of the image? 2. What is
-the main theme of the image? 3. ..." or "# 1. What is the purpose of this image?" and an answer.  Questions about
+**Invented questions.** GLM-OCR sometimes writes a reading exercise: "1. What is the purpose of the image? 2. What is
+the main theme of the image? 3. ..." or "# 1. What is the purpose of this image?" and an answer. Questions about
 pictures are common in print (quizzes, picture puzzles, photographers' adverts, sermons), so only one is a sign:
-numbered, and word for word one of :data:`QUESTIONS`.  The numbered questions that follow it in order go with it,
-whatever they ask, and so does the answer standing right after a question ("The purpose of this image is to ...").  In 10.3M Dangerous Press reads and 11.8M American Stories ones
-that sentence stood in 129 regions, none of which looked like print; ~950 other regions had a question naming a picture,
-photograph or text, nearly all of them print.  Without a number it is left alone.
+numbered, and word for word one of :data:`QUESTIONS`. The numbered questions that follow it in order go with it,
+whatever they ask, and so does the answer standing right after a question ("The purpose of this image is to ..."). In
+10.3M Dangerous Press reads and 11.8M American Stories ones that sentence stood in 129 regions, none of which looked
+like print; ~950 other regions had a question naming a picture, photograph or text, nearly all of them print. Without
+a number it is left alone.
 
 Two ways in, by what is known about the region:
 
@@ -57,8 +61,12 @@ _ABBREV = re.compile(
     r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
 # A line that is only a picture description: "[Image of a man in a suit]".
-_IMAGE_LINE = re.compile(r"^\s*\[\s*(?:image|illustration|picture|portrait)[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]"
-                         r"\s*\.?\s*$", re.IGNORECASE)
+_IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
+                         re.IGNORECASE)
+# The same, and "[Illustration of", "[Picture of", "[Portrait of": papers print those now and then, so only where the
+# word detector can tell (find).
+_PICTURE_NOTE = re.compile(r"\[\s*(?:image|illustration|picture|portrait) of\b[^\[\]]*?[^\W_][^\[\]]*\]+\s*\.?",
+                           re.IGNORECASE)
 _NUMBER = re.compile(r"(\d{1,4})[.)]")
 # What a message leaves behind: rules, bullets, list numbers ("1.", "1.1.").
 _LEFT = re.compile(r"[-–—*•_.|/#]+|(?:\d{1,2}[.)]){1,3}")
@@ -111,7 +119,7 @@ def is_refusal(sentence: str) -> bool:
 #: The question that gives an invented exercise away, when it has a list number (as :func:`normalize` leaves it).
 QUESTIONS = frozenset({"what is the purpose of the image", "what is the purpose of this image"})
 _ITEM_WORDS = 40                                  # an item of the exercise is at most this long
-# How its answer goes, right after the question ("The purpose of this image is to provide a clean and simple layout ...").
+# How its answer goes, right after the question ("The purpose of this image is to provide a clean ...").
 _ANSWERS = (("the purpose of this image is ", "the purpose of the image is "), ("it serves as a visual guide ",))
 _ASKS = re.compile(r"(what|who|whom|whose|where|when|why|how|which|is|are|does|do|did|can|could|should|would) ")
 
@@ -251,7 +259,7 @@ def find(toks: list) -> list[tuple[int, int]]:
         if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper()):
             return 0
         j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
-        if j is None or not _IMAGE_LINE.match(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
+        if j is None or not _PICTURE_NOTE.fullmatch(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
             return 0
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
@@ -278,10 +286,13 @@ def find(toks: list) -> list[tuple[int, int]]:
         i = hit or i + 1
     taken = {k for i, j in found for k in range(i, j)}
     for i, j, _ in _exercise(text):
-        while i in taken:                            # its "#" can have gone with the sentence before
-            i += 1
-        if unsure(i, j) and not taken & set(range(i, j)):
-            found.append((i, j))
+        if not unsure(i, j):
+            continue
+        for k in range(i, j + 1):                    # what the listed sentences left of it (its answer can be one)
+            if k == j or k in taken:
+                if k > i:
+                    found.append((i, k))
+                i = k + 1
     if not found:
         return []
     # the sentences around a message that go on about the image

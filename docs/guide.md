@@ -265,9 +265,9 @@ sentences and blanked 0.8 regions per 1,000 pages. Each page logs how many
 sentences it cut. On by default; `Pipeline(refusal_filter=False)` turns it off.
 
 The refusal filter also removes picture descriptions. A line that is only a bracketed description, `[Image of a man
-with a mustache and a suit]` (or `[Illustration of`, `[Picture of`, `[Portrait of`; with an optional trailing period),
-is cut, and a region left with nothing else is blanked. Only whole lines go, so a bracket inside a sentence stays.
-`[Image: ...]` is kept, because Gemini uses it to wrap a picture's printed caption.
+with a mustache and a suit]` (with an optional trailing period), is cut, and a region left with nothing else is
+blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
+wrap a picture's printed caption.
 
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
@@ -1251,8 +1251,9 @@ provided is too blurry to accurately recognize any text.") instead of reading it
 listed in `refusal_sentences.py`, word for word, and at most one in five of its words was detected on the page (`WC`
 1.00). In a block with such a sentence, others that go on about the image ("It appears to be a page from a book or a
 report.") go too if none of their words was detected, and so does a list the model ran on with ("1. 2. 3. ..." up to
-841, or "1. John Doe 2. Mary Smith" over and over). Bracketed descriptions (`[Image of a man in a suit]`) and made-up
-reading exercises go too, as in the page command, if at most one in five of their words was detected. Everything that goes is in the log's `messages`: the page, the
+841, or "1. John Doe 2. Mary Smith" over and over). Bracketed descriptions (`[Image of a man in a suit]`,
+and `[Illustration of`, `[Picture of` or `[Portrait of`) and made-up reading exercises go too, if at most one in five
+of their words was detected. Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
 of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions
