@@ -57,6 +57,13 @@ def test_strict_plain():
                  "** Bold **", "Name ________ Address ________", "________"):
         assert to_plain(kept, strict=True) == kept
     assert to_plain("**Bold** 5 * 3 *star*") == "Bold 5 * 3 *star*"        # the page command as before
+    assert to_plain("Mrs. Marell. *** Look out, L. L. *** Montgomery", strict=True) == \
+        "Mrs. Marell. *** Look out, L. L. *** Montgomery"                   # asterisms are print
+    assert to_plain("given away free. **Mrs. Walker came", strict=True) == "given away free. Mrs. Walker came"
+    assert to_plain("her.**Frank said", strict=True) == "her. Frank said"
+    for kept in ("*Daily. **Daily except Sunday.", "**11:40 P. M.", "Smith* and Jones**"):
+        assert to_plain(kept, strict=True) == kept, kept                   # timetable footnote marks
+    assert to_plain("Apply to 811 $ \\frac{1}{2} $ West", strict=True) == "Apply to 811½ West"
 
 
 def test_plain_text_unchanged():

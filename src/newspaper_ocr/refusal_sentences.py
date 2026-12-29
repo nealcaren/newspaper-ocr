@@ -957,4 +957,13 @@ REFUSALS = (
     'It appears to be a grayscale photograph of a helmet on a surface, possibly a table or a desk.',
     'It appears to be a grayscale photograph of a room with a ladder leaning against a wall.',
     'It appears to be a grayscale image with a scattered overlay of dark spots.',
+    # GLM-OCR, Dangerous Press scheme reads (#140): the answers to its own "# 1. What is the purpose of this image?"
+    # (messages.QUESTIONS), and bracketed notes about the image
+    'The purpose of this image is to provide a clean and simple layout for a list of items, likely related to a product or service.',
+    'It serves as a visual guide for users to easily access and reference the listed items.',
+    '[Name not visible in the image]',
+    '[No text or additional information is present in the image.]',
+    '[The text is cut off at the end of the image.]',
+    '[The following is a transcription of the text from the image:]',
+    '[Image content missing]',
 )

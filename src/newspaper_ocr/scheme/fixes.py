@@ -47,33 +47,106 @@ def markup_kinds(text: str) -> list:
 
 
 _MARKUP_KEY = re.compile(r"[*#|$`_~\\{}\[\]<>-]")
+_SYMBOLS = {"times": "×", "div": "÷", "cdot": "·", "pm": "±", "circ": "°", "prime": "′", "degree": "°"}
+_SYMBOL = re.compile(r"\\(%s)(?![A-Za-z])" % "|".join(_SYMBOLS))
+_RULE_CELL = re.compile(r"^[|:\-\s]+$")              # a table rule's cells ("|", ":---", "|---|:---:|")
 
 
 def _key(t: str) -> str:
     from newspaper_ocr.markup import to_plain
-    return _MARKUP_KEY.sub("", to_plain(t, strict=True)).lower()
+    if _RULE_CELL.match(t):
+        return ""
+    t = _SYMBOL.sub(lambda m: _SYMBOLS[m[1]], t)    # "\\times" as the "×" the plain text has
+    return re.sub(r"\s+", "", _MARKUP_KEY.sub("", to_plain(t, strict=True))).lower()
 
 
 def align_plain(tokens: list, plain: list):
-    """For a region's tokens as written (words.json or ALTO, in order) and its text's plain tokens: the plain token
-    each written token becomes (None: dropped, pure markup like ``#``, ``|`` or ``|---|``), or None when they can't
-    be aligned one to one (then the region is left as it is)."""
-    from difflib import SequenceMatcher
+    """How a region's tokens as written (words.json or ALTO, in order) become its text's plain tokens: a list of
+    (written token indices, plain tokens), in order, or None when they can't be matched.  Written tokens not in a
+    group are pure markup and go (``#``, ``|``, ``|---|``, a lone ``$``).  A group is one token to one
+    (``**Bold**`` -> ``Bold``), neighbours that make one word together (``811`` ``$`` ``\\frac{1}{2}`` ``$`` ->
+    ``811½``), or one token that holds two words (``her.**Frank`` -> ``her.`` ``Frank``), matched on their text
+    without markup."""
     a, b = [_key(t) for t in tokens], [_key(t) for t in plain]
-    out, used = [None] * len(tokens), [False] * len(plain)
-    for tag, i0, i1, j0, j1 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        if tag == "replace" and i1 - i0 == j1 - j0 and not all(
-                a[i] and " " not in a[i] and (a[i] in b[j] or b[j] in a[i]) for i, j in zip(range(i0, i1), range(j0, j1))):
-            return None                              # unlike tokens side by side: pairing them could misplace words
-        if tag == "equal" or (tag == "replace" and i1 - i0 == j1 - j0):
-            for i, j in zip(range(i0, i1), range(j0, j1)):
-                out[i], used[j] = plain[j], True
-        elif tag == "insert":
-            return None                              # plain text the written tokens don't have
-        elif tag in ("delete", "replace"):
-            if tag == "replace" or any(a[i] for i in range(i0, i1)):
-                return None                          # only pure markup may go
-    return out if all(used) else None
+    out, i, j = [], 0, 0
+    while i < len(tokens):
+        if not a[i]:
+            if j < len(b) and not b[j] and tokens[i] == plain[j]:
+                out.append(([i], [plain[j]]))        # a token with no letters that stays ("*", "—")
+                j += 1
+            i += 1                                   # otherwise pure markup: it goes
+            continue
+        if j >= len(b) or not b[j]:
+            return None
+        if b[j].startswith(a[i]):                    # one word, from one token or several
+            group, acc = [i], a[i]
+            while acc != b[j]:
+                i += 1
+                if i >= len(tokens) or not b[j].startswith(acc + a[i]):
+                    return None
+                group.append(i)
+                acc += a[i]
+            out.append((group, [plain[j]]))
+            j += 1
+        elif a[i].startswith(b[j]):                  # one token, several words
+            words, acc = [plain[j]], b[j]
+            while acc != a[i]:
+                j += 1
+                if j >= len(b) or not b[j] or not a[i].startswith(acc + b[j]) or len(words) >= 3:
+                    return None                      # (a box cut in more than three would be a guess)
+                words.append(plain[j])
+                acc += b[j]
+            out.append(([i], words))
+            j += 1
+        else:
+            return None
+        i += 1
+    return out if j == len(b) else None
+
+
+def _split_box(box, words: list) -> list:
+    """*box* (x0, y0, x1, y1) cut across into one box per word, by their lengths (a space's worth between)."""
+    x0, y0, x1, y1 = box
+    n = sum(len(w) for w in words) + len(words) - 1
+    out, at = [], x0
+    for w in words:
+        end = at + (x1 - x0) * len(w) / max(1, n)
+        out.append((round(at), y0, max(round(at) + 1, round(end)), y1))
+        at = end + (x1 - x0) / max(1, n)
+    return out
+
+
+def _set_string_box(alto: str, sid: str, ids: list) -> str:
+    """The String *sid* redrawn over the boxes of the Strings *ids* (a word made of neighbours)."""
+    tags = {m.group(2): m.group(0) for m in re.finditer(r'<String\b[^>]*\bID=(["\'])([^"\']+)\1[^>]*/>', alto)}
+    boxes = [b for b in (_box_of(tags[x]) for x in ids if x in tags) if b]
+    if sid not in tags or not boxes:
+        return alto
+    u = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    new = _set_box(tags[sid], u)
+    wcs = [float(m[2]) for x in ids if x in tags for m in [re.search(r'\bWC=(["\'])([\d.]+)\1', tags[x])] if m]
+    if wcs:                                          # the least sure of them, as words.json has it
+        new = re.sub(r'\bWC=(["\'])[\d.]+\1', f'WC="{min(wcs):.2f}"', new, count=1)
+    return alto.replace(tags[sid], new, 1)
+
+
+def _split_string(alto: str, sid: str, words: list) -> str:
+    """The String *sid* cut across into one String per word (IDs ``sid.1``...), with a space between."""
+    from xml.sax.saxutils import quoteattr
+    m = re.search(r'<String\b[^>]*\bID=(["\'])%s\1[^>]*/>' % re.escape(sid), alto)
+    box = _box_of(m.group()) if m else None
+    if not box:
+        return alto
+    tag, parts = m.group(), []
+    for n, (bx, w) in enumerate(zip(_split_box(box, words), words)):
+        t = re.sub(r'\bID=(["\'])[^"\']*\1', f'ID="{sid}.{n + 1}"', _set_box(tag, bx), count=1)
+        t = re.sub(r'\bCONTENT=(["\'])(?:(?!\1).)*\1', lambda _: "CONTENT=" + quoteattr(w), t, count=1)
+        if parts:
+            gap = (round(prev[2]), bx[1], max(1, round(bx[0]) - round(prev[2])), bx[3] - bx[1])
+            parts.append(f'<SP WIDTH="{gap[2]}" HPOS="{gap[0]}" VPOS="{gap[1]}"/>')
+        parts.append(t)
+        prev = bx
+    return alto[:m.start()] + "".join(parts) + alto[m.end():]
 
 
 def _set_contents(alto: str, new: dict) -> str:
@@ -133,11 +206,34 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                     text=text))
                 continue
             plain = new.split()
+            flat = [(li, wi) for li, ln in enumerate((wreg or {}).get("lines", [])) for wi in range(len(ln))]
             wmap = align_plain([w[4] for w in ws], plain) if ws else []
-            smap = align_plain([c for _, c, _ in strings], plain) if strings else []
+            smap = align_plain([c for _, c, *_ in strings], plain) if strings else []
             kinds = markup_kinds(text)
-            if wmap is None or smap is None or any(st for _, _, st in strings) or any(len(w) > 6 for w in ws):
-                changes.append(dict(region=i, kind="plain", kinds=kinds, skipped="tokens don't align", text=text))
+            # a word hyphenated across lines: its parts (words.json "full", ALTO SUBS_CONTENT) stay as they are
+            # (the parts join to the plain word, or their whole word is it, punctuation aside)
+            def _pair(parts, whole, ps):
+                p = ps[0] if len(ps) == 1 else None
+                if p is None or any(to_plain(x, strict=True) != x for x in parts):
+                    return False                     # markup inside a part: not as it should stay
+                return "".join(x.rstrip("-") for x in parts[:-1]) + parts[-1] == p or _norm(whole or "") == _norm(p)
+            whyph = lambda g, p: len(g) > 1 and all(len(ws[k]) > 6 for k in g) and _pair(
+                [ws[k][4] for k in g], ws[g[0]][6], p)
+            shyph = lambda g, p: len(g) > 1 and all(strings[k][2] for k in g) and _pair(
+                [strings[k][1] for k in g], strings[g[0]][4], p)
+            why = None
+            if wmap is None or smap is None:
+                why = "tokens don't align"
+            elif any(len(g) > 1 and not whyph(g, p) and len({flat[k][0] for k in g}) > 1 for g, p in wmap) or \
+                    any(len(g) > 1 and not shyph(g, p) and len({strings[k][3] for k in g}) > 1 for g, p in smap):
+                why = "a word across lines"
+            elif any(len(ws[k]) > 6 and not whyph(g, p) and (len(g) > 1 or ws[k][4] != " ".join(p))
+                     for g, p in wmap for k in g) or \
+                    any(strings[k][2] and not shyph(g, p) and (len(g) > 1 or strings[k][1] != " ".join(p))
+                        for g, p in smap for k in g):
+                why = "a hyphenated word changes"            # its parts stay as they are, or the region does
+            if why:
+                changes.append(dict(region=i, kind="plain", kinds=kinds, skipped=why, text=text))
                 continue
             changes.append(dict(region=i, kind="plain", kinds=kinds, text=new, was=text))
             _record_fix(r, "plain")
@@ -148,18 +244,51 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 alto = _drop_block(alto, block_of[i])
                 continue
             if ws:
-                it = iter(wmap)
-                wreg["lines"] = [[w[:4] + [p] + w[5:] for w in ln for p in [next(it)] if p is not None]
-                                 for ln in wreg["lines"]]
+                put = {}                             # (line, index) -> the word it becomes
+                for g, p in wmap:
+                    if whyph(g, p):                  # the two parts of a hyphenated word, as they were
+                        for k in g:
+                            put[flat[k]] = ws[k]
+                        continue
+                    w = list(ws[g[0]])
+                    if len(g) > 1:                   # a word made of neighbours: their boxes joined
+                        w[0], w[1] = min(ws[k][0] for k in g), min(ws[k][1] for k in g)
+                        w[2], w[3] = max(ws[k][2] for k in g), max(ws[k][3] for k in g)
+                        w[5] = min(ws[k][5] for k in g)
+                    if len(p) == 1:
+                        w[4] = p[0]
+                        put[flat[g[0]]] = w
+                    else:                            # a token holding several words: its box cut across
+                        put[flat[g[0]]] = [list(bx) + [x] + w[5:6] for bx, x in zip(_split_box(w[:4], p), p)]
+                wreg["lines"] = [[x for wi in range(len(ln)) if (li, wi) in put
+                                  for x in (put[(li, wi)] if isinstance(put[(li, wi)][0], list) else [put[(li, wi)]])]
+                                 for li, ln in enumerate(wreg["lines"])]
                 wreg["lines"] = [ln for ln in wreg["lines"] if ln]
             if strings:
-                alto = _drop_strings(alto, [sid for (sid, _, _), p in zip(strings, smap) if p is None])
-                alto = _set_contents(alto, {sid: p for (sid, c, _), p in zip(strings, smap) if p is not None and p != c})
+                kept = {k for g, p in smap for k in (g if shyph(g, p) else g[:1])}
+                for g, p in smap:
+                    if len(g) > 1 and not shyph(g, p):
+                        alto = _set_string_box(alto, strings[g[0]][0], [strings[k][0] for k in g])
+                alto = _drop_strings(alto, [strings[k][0] for k in range(len(strings)) if k not in kept])
+                alto = _set_contents(alto, {strings[g[0]][0]: p[0] for g, p in smap
+                                            if len(p) == 1 and strings[g[0]][1] != p[0] and not shyph(g, p)})
+                for g, p in smap:
+                    if len(p) > 1:
+                        alto = _split_string(alto, strings[g[0]][0], p)
+                alto = _refit(alto, block_of[i])
         blocks = _alto_blocks(alto)                  # the later rules compare with the new contents
         for c in changes:                            # and what was written is what was meant
             if c["kind"] == "plain" and "skipped" not in c and c["text"]:
-                got = [x for _, x, _ in blocks.get(block_of[c["region"]], [])]
-                if got != c["text"].split():         # never seen: the page is left as it was, and reported
+                got, half = [], None
+                for x in blocks.get(block_of[c["region"]], []):
+                    if x[2] == "HypPart1":
+                        half = x[1].rstrip("-")
+                    elif x[2] == "HypPart2" and half is not None:
+                        got.append(half + x[1])      # a hyphen pair as its word
+                        half = None
+                    else:
+                        got.append(x[1])
+                if [_norm(x) for x in got] != [_norm(t) for t in c["text"].split()]:  # never seen: page left as it was
                     return doc, words_doc, alto, [dict(kind="page", skipped=f"plain: region {c['region']}'s ALTO "
                                                                             f"strings aren't its text")]
 
@@ -171,7 +300,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         strings = blocks.get(block_of.get(i))
         # either file may have lost the region already (a run interrupted before the page JSON was written)
         if (wreg is not None and [_norm(w[4]) for w in ws] != toks) or \
-                (strings is not None and [_norm(c) for _, c, _ in strings] != toks):
+                (strings is not None and [_norm(c) for _, c, *_ in strings] != toks):
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match"))
             return
         changes.append(dict(region=i, kind=kind, text=r["text"]))
@@ -199,7 +328,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
             strings = blocks.get(bid) or []
             toks = [_norm(t) for t in (r.get("text") or "").split()]
-            if hyph or [_norm(w[4]) for w in ws] != toks or [_norm(c) for _, c, _ in strings] != toks:
+            if hyph or [_norm(w[4]) for w in ws] != toks or [_norm(c) for _, c, *_ in strings] != toks:
                 changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
                 continue
             gone = {k for a, z in spans for k in range(a, z)}
@@ -236,13 +365,13 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 changes.append(dict(region=i, kind="spill", k=k, skipped="no words or ALTO strings"))
                 continue
             wn = [_norm(w[4]) for w in wtoks]
-            sn = [_norm(c) for _, c, _ in strings]
+            sn = [_norm(c) for _, c, *_ in strings]
             done_words, done_alto = wn == kept, sn == kept   # removed already (an interrupted run)
             if not ((done_words or wn[-k:] == gone) and (done_alto or sn[-k:] == gone)):
                 changes.append(dict(region=i, kind="spill", k=k, skipped="words or ALTO don't match"))
                 continue
             if (not done_words and any(len(w) > 6 for w in wtoks[-k - 1:])) or \
-                    (not done_alto and any(st for _, _, st in strings[-k - 1:])):
+                    (not done_alto and any(st for _, _, st, *_ in strings[-k - 1:])):
                 changes.append(dict(region=i, kind="spill", k=k, skipped="hyphenated word at the cut"))
                 continue
             _record_fix(r, f"spill_trim:k={k}")
@@ -253,7 +382,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                  for li, ln in enumerate(wreg["lines"])]
                 wreg["lines"] = [ln for ln in wreg["lines"] if ln]
             if not done_alto:
-                alto = _drop_strings(alto, [sid for sid, _, _ in strings[-k:]])
+                alto = _drop_strings(alto, [sid for sid, *_ in strings[-k:]])
             changes.append(dict(region=i, kind="spill", k=k, removed=" ".join(toks[-k:]), text=r["text"]))
     if describe:
         for i, r in enumerate(regions):
@@ -273,8 +402,9 @@ def _alto_blocks(alto: str) -> dict:
     out = {}
     for b in ET.fromstring(alto.encode()).iter():
         if tag(b) == "TextBlock":
-            out[b.get("ID")] = [(s.get("ID"), s.get("CONTENT") or "", s.get("SUBS_TYPE"))
-                                for s in b.iter() if tag(s) == "String"]
+            out[b.get("ID")] = [(s.get("ID"), s.get("CONTENT") or "", s.get("SUBS_TYPE"), li, s.get("SUBS_CONTENT"))
+                                for li, ln in enumerate(x for x in b.iter() if tag(x) == "TextLine")
+                                for s in ln.iter() if tag(s) == "String"]
     return out
 
 
