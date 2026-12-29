@@ -203,3 +203,37 @@ class TestSeamsKeepBothWhenUnsure:
     def test_spans_must_match_texts(self):
         with pytest.raises(ValueError):
             chunking.merge_chunk_texts(["a", "b"], spans=[(0, 10)])
+
+
+# How GLM-OCR read the ends of two bands of a New York Herald column (1873), an ad in the overlap each time.
+_BEFORE = "WANTED, A GIRL TO COOK, WASH AND IRON; CALL AT 9 PEARL ST.\n" * 30
+
+
+@pytest.mark.parametrize("upper, lower, joined", [
+    ("232 EAST 22D ST., SEOOND FLOOR.\u2014A RESPECTABLE Protestant young woman as good plain cook; good reference.",   # capitals
+     "232 EAST 22D ST., SEOOND FLOOR.-A RESpectable Protestant young woman as good plain cook; good reference.\nNEXT",
+     "232 EAST 22D ST., SEOOND FLOOR.-A RESpectable Protestant young woman as good plain cook; good reference.\nNEXT"),
+    ("117 WEST 24TH ST., REAR, FIRST FLOOR.\u2014A respectable young girl to do general housework in",                 # a hyphen
+     "117 WEST 24TH ST., REAR, FIRST FLOOR.\u2014A RE-spectable young girl to do general housework in a small family.",
+     "117 WEST 24TH ST., REAR, FIRST FLOOR.\u2014A RE-spectable young girl to do general housework in a small family."),
+    ("WANTED\u2014BY AN AMERICAN WIDOW, SITUATION as housekeeper, in a widower's family preferred; or would do general "  # long
+     "housework in a small family; would go for low wages where she could have her boy, aged 10 years, with her; good "
+     "seamstress. Address Mrs. C.",
+     "as housekeeper, in a widower's family preferred; or woul do general housework in a small family; would go for low "
+     "wages where she could have her boy, aged 10 years, with her; good seamstress. Address Mrs. C. YOUNG, Brooklyn.",
+     "WANTED\u2014BY AN AMERICAN WIDOW, SITUATION as housekeeper, in a widower's family preferred; or woul do general "
+     "housework in a small family; would go for low wages where she could have her boy, aged 10 years, with her; good "
+     "seamstress. Address Mrs. C. YOUNG, Brooklyn."),
+])
+def test_an_ad_read_twice_at_a_join_is_kept_once(upper, lower, joined):
+    after = "\n" + "SITUATION WANTED BY A COACHMAN; SOBER; CALL AT 12 OAK ST.\n" * 30
+    got = chunking.merge_chunk_texts([_BEFORE + upper, lower + after], spans=[(0, 1000), (940, 1940)], min_window=160)
+    assert got == _BEFORE + joined + after
+
+
+def test_a_join_that_can_not_be_told_keeps_both():
+    a = "130 WEST 19TH ST., BETWEEN 5TH AND 6TH avs., rear.\u2014A respectable girl as chambermaid; call for two days."
+    b = "130 avs., rear.\u2014A respectable girl as chambermaid; call for two days."
+    assert chunking.merge_chunk_texts([_BEFORE + a, b], spans=[(0, 1000), (940, 1940)]) == _BEFORE + a + "\n" + b
+    a, b = "SMITH, John, laborer, h 14 Oak.", "SMITH, Jane, laborer, h 14 Oak."          # two people
+    assert chunking.merge_chunk_texts([_BEFORE + a, b], spans=[(0, 1000), (940, 1940)]) == _BEFORE + a + "\n" + b

@@ -10,6 +10,8 @@ Ported from the production dangerouspress-ocr pipeline (``chunked_ocr`` /
 """
 from __future__ import annotations
 
+import os.path
+
 #: Default band height and overlap, in pixels (production values).
 CHUNK_HEIGHT = 500
 CHUNK_OVERLAP = 50
@@ -54,6 +56,17 @@ def _digits(s: str) -> list[str]:
     return re.findall(r"\d+", s)
 
 
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"), "-")
+
+
+def _fold(s: str) -> str:
+    """*s* for comparing two reads, as long as it was: one read's small capitals ("RESPECTABLE") are the other's
+    lower case, and a dash is a dash."""
+    s = s.translate(_DASHES)
+    low = s.lower()
+    return low if len(low) == len(s) else "".join(c.lower() if len(c.lower()) == 1 else c for c in s)
+
+
 def _agree(a: str, b: str) -> bool:
     """*a* and *b* are one stretch of print read twice (see SEAM_SIMILARITY)."""
     import difflib
@@ -68,6 +81,9 @@ def _agree(a: str, b: str) -> bool:
 #: the previous chunk's searched text; repeated copy (ads, directory runs) can't
 #: tell which occurrence the next chunk starts at.
 SEAM_UNIQUE_CHARS = 20
+#: Starting points this close are one: a letter only one of the reads has ("RE-spectable") puts what follows it, and so
+#: the start, one off.
+SEAM_SLACK = 3
 
 
 def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
@@ -79,7 +95,9 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
     *window* chars. The longest stretches it shares with the start of *nxt* are
     tried as anchors: each puts the start of *nxt* at some point of *prev*,
     which passes if what follows agrees with the start of *nxt* (exactly, from
-    11 chars, or by :func:`_agree` from 12). Anything ambiguous keeps both
+    11 chars, or by :func:`_agree` from 12, capitals and kinds of dash aside).
+    Of starts within ``SEAM_SLACK`` of each other, the one whose first
+    characters match furthest is taken. Anything else ambiguous keeps both
     texts (a duplicate is cheap, lost text is silent):
 
     - an alignment that uses up all of the previous chunk's text, unless exact
@@ -91,10 +109,11 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
     """
     import difflib
     first = max(lo, len(prev) - window)
-    tail, head = prev[first:], nxt[:window]
-    sm = difflib.SequenceMatcher(None, tail, head, autojunk=False)
+    tail = prev[first:]
+    ftail, fnxt = _fold(tail), _fold(nxt)
+    sm = difflib.SequenceMatcher(None, ftail, fnxt[:window], autojunk=False)
     anchors = sorted((m for m in sm.get_matching_blocks() if m.size >= 6), key=lambda m: -m.size)[:3]
-    passed = set()
+    passed = {}                                 # cut: how many first characters match there
     for m in anchors:
         start = m.a - m.b                       # where nxt[0] falls in tail
         if start < 0:
@@ -108,20 +127,22 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
         if cut > 0 and prev[cut - 1].isdigit() and (prev[cut].isdigit() or nxt[:1].isdigit()):
             continue                            # nor is "12 Main Street" the end of "112 Main Street"
         exact = tail[start:] == nxt[:span]
-        if not exact and (cut <= lo or span < 12 or not _agree(tail[start:], nxt[:span])):
+        if not exact and (cut <= lo or span < 12 or not _agree(ftail[start:], fnxt[:span])):
             continue
-        opening = tail[start:start + SEAM_UNIQUE_CHARS]
-        if tail.count(opening) > 1 or _shifted_alignment(tail, nxt, start, span):
+        opening = ftail[start:start + SEAM_UNIQUE_CHARS]
+        if ftail.count(opening) > 1 or _shifted_alignment(ftail, fnxt, start, span):
             return None
-        passed.add(cut)
-    return passed.pop() if len(passed) == 1 else None
+        passed.setdefault(cut, len(os.path.commonprefix([ftail[start:], fnxt])))
+    if not passed or max(passed) - min(passed) > SEAM_SLACK:
+        return None
+    return max(passed, key=passed.get)
 
 
 def _shifted_alignment(tail: str, nxt: str, start: int, span: int) -> bool:
     """Whether *nxt* would also line up with *tail* starting later than
-    *start*: repeated copy, where it can't be told which occurrence the next
+    *start* (by more than ``SEAM_SLACK``): repeated copy, where it can't be told which occurrence the next
     chunk begins at."""
-    for d in range(1, span - 10):
+    for d in range(SEAM_SLACK + 1, span - 10):
         s2 = start + d
         if tail[s2:s2 + 6] != nxt[:6]:
             continue
@@ -134,7 +155,7 @@ def _shifted_alignment(tail: str, nxt: str, start: int, span: int) -> bool:
 def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
                       overlap_px: int | None = None,
                       heights: list[int] | None = None,
-                      spans: list[tuple[int, int]] | None = None) -> str:
+                      spans: list[tuple[int, int]] | None = None, min_window: int = 0) -> str:
     """Concatenate chunk *texts*, removing the text duplicated across the seam.
 
     Only text printed in the pixel overlap can repeat across a seam. *spans*
@@ -146,7 +167,7 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
     start of the next (:func:`_seam_cut`) within a window sized to the overlap:
     about overlap / height of each chunk's text, x2.5 plus 40 chars (at most
     ``MAX_SEAM_CHARS``), or ``2 * overlap_chars`` when the caller gives no
-    geometry. Only the text the previous chunk contributed is searched: a seam
+    geometry; never under *min_window*. Only the text the previous chunk contributed is searched: a seam
     never reaches back into a chunk that doesn't touch this one. Where they
     agree the overlap is kept once; otherwise both are kept: a duplicated line
     is cheap, a deleted directory entry is silent loss.
@@ -170,7 +191,7 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
         if ov is not None and heights is not None:
             exp = [ov / h * len(t) for t, h in ((texts[i - 1], heights[i - 1]), (text, heights[i])) if h]
             if exp:
-                window = min(MAX_SEAM_CHARS, int(2.5 * max(exp)) + 40)
+                window = max(min_window, min(MAX_SEAM_CHARS, int(2.5 * max(exp)) + 40))
         base = result.rstrip()
         cut = _seam_cut(base, text, window, lo=min(own, len(base)))
         if cut is not None:

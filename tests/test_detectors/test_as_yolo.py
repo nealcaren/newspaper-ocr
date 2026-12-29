@@ -310,6 +310,9 @@ def test_a_lengthened_box_stops_at_the_region_below():
     header, across = ("newspaper_header", (0, 60, 900, 130)), ("article", (100, 1990, 400, 2300))
     assert _lengthen([tall, header], again, 1792) == [("article", (100, 100, 400, 2500)), header]
     assert _lengthen([tall, across], again, 1792) == [("article", (100, 90, 400, 2020)), across]
+    for near in (("headline", (100, 1990, 400, 2040)), ("headline", (100, 90, 400, 120))):     # short, across an end
+        (_, box), _ = _lengthen([tall, near], again, 1792)
+        assert box == ((100, 90, 400, 2020) if near[1][1] > 1000 else (100, 100, 400, 2500))
     assert _lengthen([tall], [("article", (300, 90, 700, 2500))], 1792) == [tall]        # another column
     assert _lengthen([tall], [("table", (100, 90, 400, 2500))], 1792) == [tall]          # another kind
     assert _lengthen([tall], [("article", (100, 100, 400, 1500))], 1792) == [tall]       # never shorter
