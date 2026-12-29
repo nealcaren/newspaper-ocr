@@ -30,8 +30,8 @@ COUNTS = ("regions", "words", "empty", "withheld", "flags", "late_dates")
 
 def _stem(rel: str) -> str:
     """A page's path in the tree without its image's extension (``a/page.001.jp2`` -> ``a/page.001``)."""
-    from newspaper_ocr.scheme.runner import _rel_stem
-    return Path(_rel_stem(rel, "/tree")).relative_to("/tree").as_posix()
+    from newspaper_ocr.runner import rel_stem
+    return Path(rel_stem(rel, "/tree")).relative_to("/tree").as_posix()
 
 
 def tree_pages(site) -> list[str]:
@@ -45,7 +45,7 @@ def tree_pages(site) -> list[str]:
 
 def _alto(stem: Path):
     """The page's newspaper-ocr ALTO as (path, text), or None: LoC's own may lie beside it."""
-    from newspaper_ocr.scheme.fixes import is_our_pixel_alto
+    from newspaper_ocr.fixes import is_our_pixel_alto
     for ext in ALTO:
         p = stem.with_name(stem.name + ext)
         if p.is_file():
@@ -83,10 +83,10 @@ def _holds(region: dict, text: list[str], norm) -> bool:
 def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[str]:
     """Problems: regions whose words aren't the same in the page JSON, words.json and the ALTO."""
     from newspaper_ocr.formatters.alto import xml_text
-    from newspaper_ocr.page_checks import _parse
-    from newspaper_ocr.verdict import _norm
+    from newspaper_ocr.page_checks import parse_alto
+    from newspaper_ocr.verdict import norm_word
     bad = []
-    one = lambda t: _norm(xml_text(t))
+    one = lambda t: norm_word(xml_text(t))
     norm = lambda toks: [one(t) for t in toks]
     texts = {i: norm(xml_text(r.get("text") or "").split()) for i, r in enumerate(doc["regions"])
              if xml_text(r.get("text") or "").strip()}
@@ -97,7 +97,7 @@ def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[st
         if off:
             bad.append(f"words.json has other words than the page for {len(off)} regions" + first(off))
     if alto_text is not None:
-        parsed = [b.tokens for b in _parse(alto_text) if b.tokens]
+        parsed = [b.tokens for b in parse_alto(alto_text) if b.tokens]
         blocks = [norm(t.words[0].full or t.words[0].text for t in toks) for toks in parsed]
         n = sum(len(t.words) == 2 and "".join(norm(w.text for w in t.words)) != one(t.words[0].full)
                 for toks in parsed for t in toks if t.words[0].full)

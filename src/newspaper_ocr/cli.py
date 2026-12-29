@@ -153,7 +153,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
       newspaper-ocr --files-from pdfs.txt --shard 3/50 --outdir out/ \\
           --skip-existing --log out/log-3.jsonl     # one task of a job array
       newspaper-ocr ndnp BATCH_DIR --outdir NEW/   # re-OCR an NDNP batch
-      newspaper-ocr scheme PAGES --outdir OUT/     # a named profile on a GPU server
+      newspaper-ocr run PAGES --outdir OUT/     # a named profile on a GPU server
                                                    # (newspaper-ocr ndnp --help)
 
     PDF inputs (needs newspaper-ocr[pdf]) are read page by page; with --outdir
@@ -377,7 +377,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
         sys.exit(1)
 
 
-@click.command(name="scheme")
+@click.command(name="run")
 @click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
 @click.option("--outdir", default=None, type=click.Path(file_okay=False),
               help="Where the page files go (not needed with --layout-only)")
@@ -446,7 +446,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
+def run_profile(pages, outdir, profile_name, server, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
            pad_frac, input_root, files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -454,10 +454,10 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
            print_vllm_command):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
-      vllm serve ...   # newspaper-ocr scheme --outdir x --print-vllm-command
-      newspaper-ocr scheme pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
+      vllm serve ...   # newspaper-ocr run --outdir x --print-vllm-command
+      newspaper-ocr run pages/*.jp2 --outdir out/ --input-root pages/ --skip-existing --log out/log.jsonl
     """
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import profiles as P
     if scale is not None and scale != "auto":
         try:
             scale = int(scale)
@@ -484,7 +484,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
         workers = max(1, cpus - 4)
     if not from_crops and workers:                         # layout runs here: will it fit the job's memory?
-        from newspaper_ocr.scheme.runner import LAYOUT_WORKER_GB, MEASURE_WORKER_GB
+        from newspaper_ocr.runner import LAYOUT_WORKER_GB, MEASURE_WORKER_GB
         need = workers * LAYOUT_WORKER_GB + (max(1, measure_workers) * MEASURE_WORKER_GB if prof.scale == "auto" else 0)
         limit = os.environ.get("SLURM_MEM_PER_NODE")       # MB
         if limit and need > 0.9 * int(limit) / 1024:
@@ -497,7 +497,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         import torch
         if torch.cuda.is_available():
             torch.cuda.set_per_process_memory_fraction(doctr_gpu_fraction)
-    from newspaper_ocr.scheme.runner import run, write_crops
+    from newspaper_ocr.runner import run, write_crops
     pages = list(pages) + ([ln.strip() for ln in files_from if ln.strip()] if files_from else [])
     if layout_only:
         if not crops_out or bool(pages) == bool(from_parquet):
@@ -541,7 +541,7 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
         sys.exit(1)
 
 
-@click.command(name="scheme-fix")
+@click.command(name="fix")
 @click.argument("site", type=click.Path(exists=True, file_okay=False))
 @click.option("--trim-spill/--no-trim-spill", default=True,
               help="Cut a heading's tail that is the first line of the region below (default on)")
@@ -561,11 +561,11 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                                             "each with its own --report and --summary-json")
 @click.option("--summary-json", type=click.Path(dir_okay=False), default=None,
               help="Write the counts here as JSON, once every page is done (the summary line goes to stderr)")
-def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
+def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
     import json
-    from newspaper_ocr.scheme.fixes import fix_tree
+    from newspaper_ocr.fixes import fix_tree
     for name, f in (("--summary-json", summary_json), ("--report", report)):
         if f and Path(f).suffix == ".json" and Path(site).resolve() in Path(f).resolve().parents:
             raise click.UsageError(f"{name} can't be a .json file inside SITE: shards running at once would count it "
@@ -643,12 +643,17 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
 
 
 def entry():
-    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files,
-    ``verify`` checks a finished tree; anything else OCRs pages."""
+    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``run`` reads pages with a profile on a GPU server,
+    ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a finished tree; anything else OCRs pages."""
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme, "scheme-fix": scheme_fix, "verify": verify_tree}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "run": run_profile, "fix": fix_site, "verify": verify_tree}
+    old = {"scheme": "run", "scheme-fix": "fix"}           # their names before #140
     name = sys.argv[1] if len(sys.argv) > 1 else ""
-    if name in sub and not Path(name).is_file():
+    if name in old and not Path(name).is_file():
+        click.echo(f"newspaper-ocr {name} is now newspaper-ocr {old[name]}; the old name still works for now.",
+                   err=True)
+        name = old[name]
+    if name in sub and not Path(sys.argv[1]).is_file():
         sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")
     else:
         main()

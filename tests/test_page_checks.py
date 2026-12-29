@@ -307,11 +307,11 @@ def test_print_after_an_exercise_stays(rows, left):
 
 def test_spans_are_in_order_and_never_overlap():
     from newspaper_ocr.messages import find
-    from newspaper_ocr.page_checks import _parse
+    from newspaper_ocr.page_checks import parse_alto
     rows = ["THE NEWS", BLURRY + " #", "1. What is the purpose of this image?", "The purpose of this image is to provide a "
             "clean and simple layout for a list of items, likely related to a product or service.",
             "2. What is the main theme of the image?", PICTURE, PIXELS, "Flour is two dollars."]
-    spans = find(_parse(_alto(_region(rows, 100, 100, wc=0.2)))[0].tokens)
+    spans = find(parse_alto(_alto(_region(rows, 100, 100, wc=0.2)))[0].tokens)
     assert len(spans) >= 3 and all(a < b for a, b in spans) and all(x[1] <= y[0] for x, y in zip(spans, spans[1:]))
     toks = " ".join(rows).split()
     assert " ".join(t for k, t in enumerate(toks) if not any(a <= k < b for a, b in spans)) == \

@@ -1,10 +1,10 @@
-"""American Stories articles and their crops (newspaper_ocr.scheme.articles)."""
+"""American Stories articles and their crops (newspaper_ocr.crops)."""
 import io
 
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
-from newspaper_ocr.scheme import articles as A
+from newspaper_ocr import crops as A
 
 
 def _r(label, x0, y0, x1, y1):
@@ -242,7 +242,7 @@ def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed()
 def test_the_profile_keeps_a_dateline_printed_past_its_box():
     """pad_frac 0.5 cut Chicago Defender datelines mid-line and GLM finished them with invented years ("March 21,
     2014"): the profile's crop must hold all of a line whose box was drawn 10 px short."""
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import profiles as P
     page = Image.new("RGB", (600, 200), "white")
     page.paste("black", (40, 80, 400, 106))                    # the printed line; its box ends 10 px above its foot
     line = [[Region(bbox=BBox(30, 80, 420, 96), image=None, label="author")]]

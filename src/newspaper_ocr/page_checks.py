@@ -85,7 +85,7 @@ def _key(s: str) -> str:
     return re.sub(r"[\W_]+", "", s.lower())
 
 
-def _parse(xml: str) -> list[_Block]:
+def parse_alto(xml: str) -> list[_Block]:
     blocks = []
     for bm in _BLOCK.finditer(xml):
         s = bm.group()
@@ -297,7 +297,7 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     and a list number or rule when nothing else is left.  Returns the new text and one record per block: ``block``,
     ``lines``, ``words``, ``whole`` and the ``text`` that went, a passage each.
     """
-    blocks, log = _parse(xml), []
+    blocks, log = parse_alto(xml), []
     for b in blocks:
         spans = messages.find(b.tokens)
         if not spans:
@@ -320,7 +320,7 @@ def remove_repeats(xml: str) -> tuple[str, list[dict]]:
     (``kept_in``), their number, their text, and whether the whole block went.
     A file with nothing repeated comes back as it was, byte for byte.
     """
-    blocks = _parse(xml)
+    blocks = parse_alto(xml)
     widths = sorted((b.box[2] - b.box[0], len(b.tokens)) for b in blocks if b.tokens)
     half, seen, column = sum(n for _, n in widths) / 2, 0, 0.0
     for w, n in widths:                              # the width of the box a typical word is in
@@ -384,7 +384,7 @@ def suspect_lines(xml: str, issue_date: str | None = None, min_run: int = SUSPEC
     """
     issue = int(issue_date[:4]) if issue_date else None
     out = []
-    for b in _parse(xml):
+    for b in parse_alto(xml):
         ws = [(w, ln.id) for ln in b.lines for w in ln.words]
 
         def record(reason, part):

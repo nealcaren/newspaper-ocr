@@ -43,7 +43,7 @@ Two ways in, by what is known about the region:
 
 * :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
   picture-description lines go.
-* :func:`find`, from its words as placed, with what the word detector saw (the scheme, ``scheme-fix --messages``,
+* :func:`find`, from its words as placed, with what the word detector saw (the scheme, ``fix --messages``,
   ``check-alto``).  The same go, but only if the detector did not find them on the page.  Since it can tell, it also
   takes what comes with a message: a sentence that goes on about the image, a list the model ran on with, rules and
   list numbers left over.

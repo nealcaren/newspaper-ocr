@@ -24,9 +24,10 @@ import pytest
 from PIL import Image
 
 from newspaper_ocr.models import BBox, PageLayout, Region
-from newspaper_ocr.scheme import fixes, runner
-from newspaper_ocr.scheme import profile as P
-from newspaper_ocr.scheme.reader import ServerReader
+from newspaper_ocr import fixes
+from newspaper_ocr import runner
+from newspaper_ocr import profiles as P
+from newspaper_ocr.recognizers.server import ServerReader
 from newspaper_ocr.verify import check_page
 from newspaper_ocr.word_geometry import DetWord, has_wordfreq
 
@@ -119,7 +120,7 @@ def write_source(src: Path) -> None:
 
 def _read(tmp_path, monkeypatch, **settings) -> Path:
     """The page read by the runner with *settings* changed; the folder its files are in."""
-    from newspaper_ocr.scheme import articles
+    from newspaper_ocr import crops as articles
     src = tmp_path / "src"
     src.mkdir()
     write_source(src)

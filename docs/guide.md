@@ -840,8 +840,10 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 
 ### A named profile on a GPU server (the as-reocr scheme)
 
-`newspaper-ocr scheme` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
-(issue #110). It doesn't use `Pipeline`. The pieces are in `newspaper_ocr.scheme`:
+`newspaper-ocr run` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
+(issue #110). It doesn't use `Pipeline`. The code is in `newspaper_ocr.runner`, `.profiles`, `.crops`,
+`.recognizers.server`, `.verdict`, `.duplicates` and `.outputs`. (This command was `newspaper-ocr scheme` and the
+modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now.) What it does:
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
@@ -852,8 +854,8 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
 
 ```bash
-vllm serve ...    # the exact command: newspaper-ocr scheme --outdir x --print-vllm-command
-newspaper-ocr scheme --files-from pages.txt --input-root pages/ --outdir out/ --server http://localhost:8000/v1 \
+vllm serve ...    # the exact command: newspaper-ocr run --outdir x --print-vllm-command
+newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ --server http://localhost:8000/v1 \
     --shard 3/50 --skip-existing --log out/log-3.jsonl      # --scale 2 for Dangerous Press
 ```
 
@@ -886,10 +888,10 @@ So give an all-in-one GPU job about 32 CPUs, or split layout out. Clusters and c
 
 ```bash
 # CPU jobs (cheap, many): layout and crops, one shard per task
-newspaper-ocr scheme --files-from pages.txt --input-root pages/ --shard 7/400 --workers 8 \
+newspaper-ocr run --files-from pages.txt --input-root pages/ --shard 7/400 --workers 8 \
     --layout-only --crops-out crops/shard_0007.parquet
 # GPU jobs: read and finish from the shards (the page images must be reachable: --input-root rebases them)
-newspaper-ocr scheme --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
+newspaper-ocr run --from-crops crops/shard_0007.parquet --input-root pages/ --outdir out/ \
     --doctr-workers 4 --doctr-gpu-fraction 0.07 --skip-existing --log out/log-7.jsonl
 ```
 
@@ -897,7 +899,7 @@ Pages can also come from Hugging Face image shards (`--from-parquet SHARD.parque
 path). The dataset path names the outputs, so Dangerous Press drops into its site layout:
 
 ```bash
-newspaper-ocr scheme --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
+newspaper-ocr run --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
     --alto-suffix .xml --image-source hf://NealCaren/newspaper-pages/ --doctr-workers 4 --skip-existing
 ```
 
@@ -956,7 +958,7 @@ Layout is where this acts, so crop shards must be made with the same value, and 
 does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
 trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr scheme-fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
@@ -965,18 +967,18 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 
 Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
 Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
-are stripped. Spanish, French and German are Latin script and never touched. `scheme-fix --foreign-scripts` blanks
+are stripped. Spanish, French and German are Latin script and never touched. `fix --foreign-scripts` blanks
 such regions in written trees; stray characters there are only reported.
 
-`scheme-fix --plain` converts GLM's markdown and LaTeX in written pages, and `scheme-fix --messages` removes the
+`fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
 model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
 and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
 
-On a big tree, `scheme-fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
+On a big tree, `fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
 (a Slurm array). Give each its own `--report` too. The summary file has the counts as JSON and is written only when the
 shard finishes, so a script can check it (keep it outside the tree, where it would count as a page); a second run should count 0 `pages_changed`.
 
-`scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
+`fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
 
