@@ -13,6 +13,7 @@ from newspaper_ocr.detectors.as_yolo import (
     _letterbox,
     _model_input_spec,
     _resolve_model_path,
+    _run_layout_detection,
     _run_line_detection,
     _xywh2xyxy,
 )
@@ -232,6 +233,34 @@ class TestLineDetectionInputSize:
         with pytest.raises(_StopInference):
             _run_line_detection(session, "images", self._crops(), size=1280)
         assert session.fed[0][-2:] == (1280, 1280)
+
+
+class _FindsTheBlackBox:
+    """A model that finds the black box in the square it is given."""
+
+    def run(self, _, feed):
+        im = next(iter(feed.values()))[0]
+        ys, xs = np.nonzero(im.max(axis=0) < 0.1)
+        x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+        out = np.zeros((1, 4 + 9, 1), dtype=np.float32)
+        out[0, :5, 0] = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0.9
+        return [out]
+
+
+@pytest.mark.parametrize("w, h", [(1934, 800), (800, 1934), (3850, 5600), (1500, 1500), (500, 300), (300, 500),
+                                  (1280, 700), (700, 1281)])
+def test_boxes_land_where_the_print_is(w, h):
+    page = np.full((h, w, 3), 255, dtype=np.uint8)
+    box = (w // 4, h // 4, w // 2, h // 2)
+    page[box[1]:box[3], box[0]:box[2]] = 0
+    px = max(1, max(w, h) / 1280) + 2                                     # a pixel of the model's square, and rounding
+    (_, found, _), = _run_layout_detection(_FindsTheBlackBox(), "images", page, 1280)
+    assert all(abs(a - b) <= px for a, b in zip(found, box)), (found, box)
+    if h <= 2 * w:                                                        # (a taller crop is read in chunks)
+        crops = [("article", (0, 0, w, h), Image.fromarray(page))]
+        (_, _, _, y, _), = _run_line_detection(_FindsTheBlackBox(), "images", crops, size=640)
+        px = max(1, max(w, h) / 640) + 2
+        assert abs(y[1] - box[1]) <= px and abs(y[3] - box[3]) <= px, (y, box)
 
 
 @pytest.mark.skipif(not _MODELS_AVAILABLE, reason="ONNX models not found")
