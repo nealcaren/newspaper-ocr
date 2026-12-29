@@ -253,7 +253,7 @@ the default.
 **Refusals.** Given a blank or blurry crop, a VLM may answer about the image
 instead of reading it: "The image provided is too blurry to accurately
 recognize any text.", "I'm sorry, but I can't read the text in this image."
-These are cut sentence by sentence from a list of 702 seen in real output
+These are cut sentence by sentence from a list of 938 seen in real output
 (`newspaper_ocr.refusal_sentences`: GLM-OCR on 1.15M Chronicling America pages
 and the Dangerous Press, and other VLMs on NewsBench), compared ignoring case, spacing and punctuation.
 The words they use are everywhere in real papers ("any case of Catarrh that
@@ -269,6 +269,11 @@ bracketed description, `[Image of a man with a mustache and a suit]` (with an
 optional trailing period), is cut, and a region left with nothing else is
 blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image:
 ...]` is kept, because Gemini uses it to wrap a picture's printed caption.
+
+It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
+main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
+questions right after it go with it. Other questions about pictures are left alone, because quizzes, picture puzzles
+and photographers' adverts print them.
 
 **Text read twice.** Overlapping boxes (a column box and a paragraph box inside
 it, or two boxes overlapping partway) are each read, so passages can come out
@@ -948,7 +953,7 @@ headings side by side there are the columns' own. A headline that moves to anoth
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
-**On by default** (since 2026-12-30c): markup converted to plain text, foreign scripts handled as the page command
+**On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
 trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
 
@@ -1247,7 +1252,8 @@ provided is too blurry to accurately recognize any text.") instead of reading it
 listed in `refusal_sentences.py`, word for word, and at most one in five of its words was detected on the page (`WC`
 1.00). In a block with such a sentence, others that go on about the image ("It appears to be a page from a book or a
 report.") go too if none of their words was detected, and so does a list the model ran on with ("1. 2. 3. ..." up to
-841, or "1. John Doe 2. Mary Smith" over and over). Everything that goes is in the log's `messages`: the page, the
+841, or "1. John Doe 2. Mary Smith" over and over). Bracketed descriptions (`[Image of a man in a suit]`) and made-up
+reading exercises go too, as in the page command, if at most one in five of their words was detected. Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
 of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions

@@ -145,7 +145,10 @@ PROFILES = {
     # 2026-12-30c: the model's messages removed while reading (check-alto's detection, after word placement; DP had
     # 7,903 such regions), and the heading-spill trim on (neighbour masking leaves ~1% of spill; the trim, with its
     # last-line guard, took 30 of 30 right).  Default output is now what the DP final pass makes.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30c"),
+    # 2026-12-30d: more kinds of message: "[Image of ...]" lines and invented reading exercises ("1. What is the purpose
+    # of the image?"), rare on DP (~0.6 regions per 1,000 pages have the exercise).  The DP final pass
+    # (5e1a980) is without them.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30d"),
 }
 
 

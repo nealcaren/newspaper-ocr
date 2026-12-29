@@ -28,7 +28,8 @@ region below, so that line is read twice.  A heading or byline whose text ends w
 the heading's last line, loses that tail; the region below is left as it is, so the trim can only remove a duplicate,
 never invent text.  "Below": the region overlaps the heading across more than 30% of the heading's width, and its top
 is between 15 px above and 40 px below the heading's bottom.  A heading is never trimmed to nothing.  On
-chicago-defender-003 (~600 pages) 19.9% of headings and bylines carried such a spill (18,295 doubled words); on muskogee 1.9%.
+chicago-defender-003 (~600 pages) 19.9% of headings and bylines carried such a spill (18,295 doubled words); on
+muskogee 1.9%.
 
 **Picture descriptions.**  GLM-OCR sometimes describes an illustration instead of transcribing it ("A farm scene with
 a barn, a house, and a fence.").  :func:`is_description`: an ad, photograph or figure region whose whole text is one

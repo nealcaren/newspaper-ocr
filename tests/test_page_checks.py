@@ -257,6 +257,23 @@ def test_other_brackets_stay(text, wc):
     assert remove_messages(xml) == (xml, [])
 
 
+EXERCISE = "1. What is the purpose of the image? 2. What is the main theme of the image? 3. How does it"
+
+
+def test_invented_exercise_goes_unless_the_detector_read_it():
+    xml = _alto(_region(["Lodge No. 4 meets.", EXERCISE], 100, 100, wc=lambda k, i: 0.2 if k else 1.0))
+    clean, log = remove_messages(xml)
+    assert _blocks(clean) == {"TB.1": "Lodge No. 4 meets."} and log[0]["text"] == [EXERCISE]
+    printed = _alto(_region([EXERCISE], 100, 100, wc=1.0))
+    assert remove_messages(printed) == (printed, [])
+
+
+def test_exercise_with_answers_goes_whole():
+    rows = ["1. What is the purpose of this image?", "The purpose of this image is to show a list of goods.",
+            "It serves as a visual aid.", "--- 1. 1.1."]
+    assert _blocks(remove_messages(_alto(_region(rows, 100, 100, wc=0.2)))[0]) == {}
+
+
 def test_check_files_logs_messages_with_their_page(tmp_path):
     page = tmp_path / "site/paper/1920/1920-05-01/page_02.xml"
     page.parent.mkdir(parents=True)

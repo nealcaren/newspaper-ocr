@@ -27,6 +27,14 @@ Dangerous Press reads checked.  ``[Image: ...]`` is left alone: gemini writes a
 picture's printed caption that way ("[Image: Hopkins House, Where Washington
 Stayed on First Visit to Providence.]"), so it holds text that is on the page.
 
+**Invented questions.**  GLM-OCR sometimes writes a reading exercise: "1. What is the purpose of the image? 2. What is
+the main theme of the image? 3. ..." or "# 1. What is the purpose of this image?" and an answer.  Questions about
+pictures are common in print (quizzes, picture puzzles, photographers' adverts, sermons), so only one is a sign:
+numbered, and word for word one of :data:`QUESTIONS`.  The numbered questions that follow it in order go with it,
+whatever they ask; the answers are listed sentences.  In 10.3M Dangerous Press reads and 11.8M American Stories ones
+that sentence stood in 129 regions, none of which looked like print; ~950 other regions had a question naming a picture,
+photograph or text, nearly all of them print.  Without a number it is left alone.
+
 Two ways in, by what is known about the region:
 
 * :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
@@ -51,6 +59,9 @@ _ABBREV = re.compile(
 # A line that is only a picture description: "[Image of a man in a suit]".
 _IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
                          re.IGNORECASE)
+_NUMBER = re.compile(r"(\d{1,4})[.)]")
+# What a message leaves behind: rules, bullets, list numbers ("1.", "1.1.").
+_LEFT = re.compile(r"[-–—*•_.|/#]+|(?:\d{1,2}[.)]){1,3}")
 # A list marker that is all a region has left once its item was cut ("1.", "-").
 _MARKER = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*$")
 
@@ -97,15 +108,60 @@ def is_refusal(sentence: str) -> bool:
     return _key(sentence) in _KNOWN
 
 
+#: The question that gives an invented exercise away, when it has a list number (as :func:`normalize` leaves it).
+QUESTIONS = frozenset({"what is the purpose of the image", "what is the purpose of this image"})
+_ITEM_WORDS = 40                                  # an item of the exercise is at most this long
+_ASKS = re.compile(r"(what|who|whom|whose|where|when|why|how|which|is|are|does|do|did|can|could|should|would) ")
+
+
+def _exercise(text: list[str]) -> list[tuple[int, int, int]]:
+    """Invented exercises in a region's tokens: (first, last + 1, questions) of each."""
+    def number(i):
+        m = _NUMBER.fullmatch(text[i]) if i < len(text) else None
+        return int(m[1]) if m else None
+
+    def question(i):                              # where the question of the item numbered at i ends, or 0
+        for j in range(i + 1, min(i + 1 + _ITEM_WORDS, len(text))):
+            if number(j) is not None:
+                return 0
+            if re.search(r"\?[\"'”’)\]*]*$", text[j]):
+                return j + 1
+        return 0
+
+    out, i = [], 0
+    while i < len(text):
+        end = question(i) if number(i) is not None else 0
+        if not end or normalize(" ".join(text[i + 1:end])) not in QUESTIONS:
+            i += 1
+            continue
+        start = i - 1 if i and re.fullmatch(r"#{1,6}", text[i - 1]) else i
+        n, asked = number(i), 1
+        while number(end) == n + 1:
+            nxt = question(end)
+            # the last one can be cut off ("10. How does the image")
+            if not nxt and len(text) - end <= 12 and _ASKS.match(normalize(" ".join(text[end + 1:])) + " "):
+                nxt = len(text)
+            if not nxt:
+                break
+            end, n, asked = nxt, n + 1, asked + 1
+        out.append((start, end, asked))
+        i = end
+    return out
+
+
 def strip_refusals(text: str) -> tuple[str, int]:
     """Return ``text`` without the listed sentences (and picture-description
-    lines), and how many were cut.
+    lines and invented exercises), and how many were cut.
 
     Everything else stays as read, including the whitespace between the
     sentences that remain (a table's tabs)."""
     if not text:
         return text, 0
-    out, cut = [], 0
+    whole, out, cut = text, [], 0
+    if exercises := _exercise(text.split()):
+        from newspaper_ocr.verdict import drop_tokens
+        text = drop_tokens(text, {k for i, j, _ in exercises for k in range(i, j)})
+        cut = sum(n for _, _, n in exercises)
     for line in text.split("\n"):
         if _IMAGE_LINE.match(line):
             cut += 1
@@ -119,9 +175,11 @@ def strip_refusals(text: str) -> tuple[str, int]:
                 continue
         out.append(line)
     if not cut:
-        return text, 0
+        return whole, 0
     rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
-    return ("" if _MARKER.match(rest) else rest), cut
+    if _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()):
+        rest = ""
+    return rest, cut
 
 
 # --- with the word detector's support ----------------------------------------------------------------------------
@@ -130,11 +188,9 @@ def strip_refusals(text: str) -> tuple[str, int]:
 _MORE = re.compile(r"(it appears (to be|this|that)|due to the |"
                    r"(the|this) (image|text|document|content|background)( of the (image|text)| content| provided)? "
                    r"(is|are|appears?|seems?|should|contains?|shows?|has|does|cannot) |"
+                   r"the purpose of (the|this) image is |it serves as a visual |"
                    r"therefore |there (is|are) no |without clear |however the (text|image) |if there is )")
 _STOP = re.compile(r"[.!?:][\"'”’)\]*]*$")
-
-
-_NUMBER = re.compile(r"(\d{1,4})[.)]")
 
 
 def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
@@ -211,6 +267,10 @@ def find(toks: list) -> list[tuple[int, int]]:
         if hit:
             found.append((i, hit))
         i = hit or i + 1
+    taken = {k for i, j in found for k in range(i, j)}
+    for i, j, _ in _exercise(text):
+        if unsure(i, j) and not taken & set(range(i, j)):
+            found.append((i, j))
     if not found:
         return []
     # the sentences around a message that go on about the image
@@ -235,7 +295,7 @@ def find(toks: list) -> list[tuple[int, int]]:
             found.append((i, j))
             taken |= set(range(i, j))
     # nothing but rules, bullets and list numbers left: they came with the message
-    if all(i in taken or re.fullmatch(r"[-–—*•_.|/]+|\d{1,2}[.)]", text[i]) and toks[i].words[0].wc < 0.995
+    if all(i in taken or _LEFT.fullmatch(text[i]) and toks[i].words[0].wc < 0.995
            for i in range(len(toks))):
         return [(0, len(toks))]
     return sorted(found)
