@@ -926,7 +926,9 @@ was read from its own crop and again with the box around it. With this on, it is
 It applies to a heading with at least 80% of its box inside an article or ad box 1.3 times its size or more, and only
 when its edges appear to run through blank paper: blanking a box that cuts through a line or a word would lose it, so
 those, and headings that are very faint or on a dark ground, are left, for `check-alto` to find the repeat in the finished text. The check can
-still be fooled, for one by an edge in a very wide gap between two letters. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
+still be fooled: by an edge in a very wide gap between two letters, by print faded on one side only, or by light print
+on a grey ground with a dark rule in it. Duplicate removal doesn't know what was whited out, so in an ad it can take a
+heading's words out of a sentence that repeats them. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
 back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
 crops, so crop shards must be made with the same value.
