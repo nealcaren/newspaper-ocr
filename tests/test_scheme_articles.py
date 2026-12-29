@@ -107,3 +107,25 @@ def test_span_headlines_joins_the_first_column():
     # over one column, no change
     one = [_r("headline", 0, 0, 320, 50), b1, b2]
     assert A.group_as(one, span_headlines=True) == A.group_as(one) == [[one[0], b1], [b2]]
+
+
+def test_a_headline_moved_to_the_first_column_stays_out_of_the_others_crops():
+    import io
+
+    page = Image.new("RGB", (1000, 900), "white")
+    page.paste((0, 0, 0), (256, 0, 744, 100))                                    # the headline's ink
+    head = _r("headline", 256, 0, 744, 100)
+    b1, b2, b3 = _r("article", 0, 110, 320, 900), _r("article", 340, 75, 660, 900), _r("article", 680, 110, 1000, 900)
+    arts = A.group_as([head, b1, b2, b3], span_headlines=True)
+    assert arts == [[head, b1], [b2], [b3]]
+
+    def dark(**kw):
+        c = A.crops(page, arts, **kw)[2]
+        assert c.region is b2
+        return Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50           # in the headline's bottom 25 px
+    assert dark() and dark(mask=False, span_headlines=True)
+    assert not dark(span_headlines=True)
+    # a heading inside its own column isn't touched: only one that runs past the column's side
+    own = _r("headline", 350, 60, 650, 140)
+    c = A.crops(page, [[own], [b2]], span_headlines=True)[1]
+    assert Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50

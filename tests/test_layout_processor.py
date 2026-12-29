@@ -977,3 +977,57 @@ def test_headline_spans():
                   "y": ("article", 500, 60, 1000, 500)}) == {}
     assert spans({"h": ("headline", 0, 0, 1000, 50), "x": ("cartoon_or_advertisement", 0, 60, 480, 500),
                   "y": ("cartoon_or_advertisement", 500, 60, 1000, 500)}) == {}
+
+
+def _span_names(named):
+    from newspaper_ocr.layout_processor import headline_spans
+    names = list(named)
+    found = headline_spans([_region(*box, label=label) for label, *box in named.values()])
+    return {names[h]: [names[i] for i in under] for h, under in found.items()}
+
+
+_COLS = {"a": ("article", 0, 80, 320, 900), "b": ("article", 340, 80, 660, 900), "c": ("article", 680, 80, 1000, 900)}
+
+
+def test_a_column_with_its_own_headline_beside_is_not_spanned():
+    assert _span_names({"h1": ("headline", 0, 0, 280, 50), "h2": ("headline", 286, 0, 660, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {}
+    # nor across an ad between two columns with headlines of their own
+    assert _span_names({"l": ("headline", 0, 0, 250, 50), "m": ("headline", 256, 0, 744, 50),
+                        "r": ("headline", 750, 0, 1000, 50), "x": ("article", 0, 60, 320, 900),
+                        "ad": ("cartoon_or_advertisement", 340, 60, 660, 900),
+                        "y": ("article", 680, 60, 1000, 900)}) == {}
+    # a small byline beside the headline doesn't take the column the headline runs into (chicago-defender 1921-12-03)
+    assert _span_names({"h": ("headline", 10, 0, 520, 50), "by": ("headline", 560, 0, 640, 50),
+                        "x": ("article", 0, 60, 320, 900), "y": ("article", 340, 60, 660, 900)}) == {"h": ["x", "y"]}
+
+
+def test_a_banner_leaves_each_columns_own_headings_alone():
+    # palmetto-leader 1925-08-01 p. 1: a banner over the page, a headline over each column, a byline under one of them
+    found = _span_names({"banner": ("headline", 0, 0, 1000, 70),
+                         "h1": ("headline", 10, 76, 310, 100), "h2": ("headline", 350, 76, 650, 100),
+                         "h3": ("headline", 690, 76, 990, 95), "by": ("author", 760, 98, 900, 108),
+                         "x": ("article", 0, 112, 320, 900), "y": ("article", 340, 112, 660, 900),
+                         "z": ("article", 680, 112, 1000, 900)})
+    assert found == {"banner": ["x", "y", "z"]}
+
+
+def test_a_deck_or_byline_goes_with_its_headline():
+    head = {"h": ("headline", 256, 0, 744, 50)}
+    abc = ["a", "b", "c"]
+    assert _span_names({**head, "deck": ("headline", 355, 55, 645, 74), **_COLS}) == {"h": abc, "deck": abc}
+    # a byline a few pixels below the top of a column beside it
+    assert _span_names({**head, "by": ("author", 355, 55, 645, 74), **_COLS,
+                        "a": ("article", 0, 61, 320, 900)}) == {"h": abc, "by": abc}
+    # a byline under the deck
+    assert _span_names({"h": ("headline", 256, 0, 744, 40), "deck": ("headline", 355, 42, 645, 58),
+                        "by": ("author", 420, 60, 580, 74), **_COLS}) == {"h": abc, "deck": abc, "by": abc}
+    # one heading over one of two columns is that column's
+    assert _span_names({"h": ("headline", 0, 0, 660, 50), "own": ("headline", 350, 55, 650, 74),
+                        "a": _COLS["a"], "b": _COLS["b"]}) == {"h": ["a", "b"]}
+    # so is a centred one level with the first lines of the others (cleveland-gazette 1928-12-08)
+    assert _span_names({**head, "own": ("headline", 355, 72, 645, 91), **_COLS,
+                        "b": ("article", 340, 94, 660, 900)}) == {"h": abc}
+    # and one in a row of headings, though the others start a little lower (california-eagle 1917-04-07)
+    assert _span_names({**head, "own": ("headline", 355, 55, 645, 75), "own2": ("headline", 700, 63, 980, 95), **_COLS,
+                        "c": ("article", 680, 97, 1000, 900)}) == {"h": abc}

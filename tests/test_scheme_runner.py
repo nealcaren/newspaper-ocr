@@ -923,6 +923,8 @@ def test_older_shards_read_with_new_defaults(tmp_path):
 def test_span_headlines_is_off_and_a_layout_setting(tmp_path):
     pytest.importorskip("pyarrow")
     assert P.get("newsprint-2026").span_headlines is False
+    # added last: arguments given by position keep their meaning
+    assert P.Profile("p", "1", 1, True, True, 150, 12, None, True, "my-model").model == "my-model"
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())

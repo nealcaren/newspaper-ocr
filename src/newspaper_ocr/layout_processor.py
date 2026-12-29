@@ -357,27 +357,33 @@ SPAN_ABOVE, SPAN_BELOW = 0.25, 1.0
 
 def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
     """The columns each multi-column headline stands over: {headline: body boxes, left to right}, as indices into
-    *regions*.  A byline between such a headline and its columns gets the same entry.  Mastheads, ads, tables, pictures
-    and captions are neither headlines nor columns.
+    *regions*.  A byline or deck between such a headline and its columns gets the same entry.  Mastheads, ads, tables,
+    pictures and captions are neither headlines nor columns.
 
     A centred headline is often narrower than its story: over three columns, it can cover the middle one and only
     the inner edges of the other two.  Its width then doesn't show what it spans, but the columns do: they all start
     right below it.  So a headline spans the body boxes that start at its bottom and that it reaches into, when
     there are two or more, side by side, the first of them the leftmost thing starting there.  A column that runs
-    past the headline starts elsewhere and isn't spanned.
+    past the headline starts elsewhere and isn't spanned, nor is one that a headline beside this one covers more of.
     """
-    bodies = [i for i, r in enumerate(regions) if role(r.label) == BODY and r.label != "author"]
-    out = {}
-    for h, head in enumerate(regions):
-        if head.label not in TITLE_LABELS or head.label == "masthead":
-            continue
-        top, height = head.bbox.y1, max(head.bbox.height, 1)
+    def shared(a: BBox, b: BBox) -> int:
+        return min(a.x1, b.x1) - max(a.x0, b.x0)
 
-        def shared(a: BBox, b: BBox) -> int:
-            return min(a.x1, b.x1) - max(a.x0, b.x0)
+    def level(a: BBox, b: BBox) -> bool:            # in one row: half the lower one's height shared
+        return min(a.y1, b.y1) - max(a.y0, b.y0) >= 0.5 * max(1, min(a.height, b.height))
+    bodies = [i for i, r in enumerate(regions) if role(r.label) == BODY and r.label != "author"]
+    heads = [i for i, r in enumerate(regions) if r.label in TITLE_LABELS and r.label != "masthead"]
+    out = {}
+    for h in heads:
+        head = regions[h]
+        top, height = head.bbox.y1, max(head.bbox.height, 1)
+        beside = [regions[i].bbox for i in heads if i != h and level(regions[i].bbox, head.bbox)
+                  and shared(regions[i].bbox, head.bbox) <= 0]
         under = [i for i in bodies
                  if shared(head.bbox, regions[i].bbox) >= SPAN_COVER * max(regions[i].bbox.width, 1)
-                 and -SPAN_ABOVE * height <= regions[i].bbox.y0 - top <= SPAN_BELOW * height]
+                 and -SPAN_ABOVE * height <= regions[i].bbox.y0 - top <= SPAN_BELOW * height
+                 and not any(shared(b, regions[i].bbox) >= max(0.5 * b.width, shared(head.bbox, regions[i].bbox))
+                             for b in beside)]
         under.sort(key=lambda i: regions[i].bbox.x0)
         pairs = [(regions[i].bbox, regions[j].bbox) for i, j in zip(under, under[1:])]
         if not pairs or any(shared(a, b) > SPAN_COVER * min(a.width, b.width) for a, b in pairs):
@@ -389,13 +395,31 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
                and -SPAN_ABOVE * height <= r.bbox.y0 - top <= SPAN_BELOW * height for r in regions):
             continue
         out[h] = under
-        # a byline between the headline and its columns stands over them too
-        right = max(regions[i].bbox.x1 for i in under)
+    for h, under in list(out.items()):
+        # a byline or deck between the headline and its columns stands over them too
+        head = regions[h].bbox
+        left, right = regions[under[0]].bbox.x0, max(regions[i].bbox.x1 for i in under)
         first_line = min(regions[i].bbox.y0 for i in under)
-        for i, r in enumerate(regions):
-            if (r.label == "author" and r.bbox.y0 >= head.bbox.y0 and r.bbox.y0 + r.bbox.y1 < 2 * first_line
-                    and left <= (r.bbox.x0 + r.bbox.x1) / 2 <= right):
-                out[i] = under
+        titles = [i for i, r in enumerate(regions) if r.label == "author" or i in heads]
+        # a byline may dip further below the first line of a column than a deck (whose place a column's own heading,
+        # level with the text beside it, can take)
+        between = [i for i in titles if i not in out and regions[i].bbox.y0 >= head.y0
+                   and regions[i].bbox.y0 + (0.25 if regions[i].label == "author" else 0.5) * regions[i].bbox.height
+                   < first_line and left <= (regions[i].bbox.x0 + regions[i].bbox.x1) / 2 <= right]
+        for i in between:
+            r = regions[i]
+            # side by side, or under another headline of the row, they are the columns' own headings
+            if any(j != i and shared(regions[j].bbox, r.bbox) <= 0 and level(regions[j].bbox, r.bbox)
+                   and left <= (regions[j].bbox.x0 + regions[j].bbox.x1) / 2 <= right for j in titles):
+                continue
+            nearest = max((j for j in heads if j != i and shared(regions[j].bbox, r.bbox) > 0
+                           and regions[j].bbox.y0 < r.bbox.y0), key=lambda j: regions[j].bbox.y1, default=h)
+            if nearest != h and out.get(nearest) != under:
+                continue
+            # a deck is centred under its headline; a heading over one of the columns isn't
+            if r.label != "author" and abs(r.bbox.x0 + r.bbox.x1 - head.x0 - head.x1) > 2 * SPAN_COVER * head.width:
+                continue
+            out[i] = under
     return out
 
 

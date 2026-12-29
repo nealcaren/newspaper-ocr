@@ -28,7 +28,6 @@ class Profile:
     pad: int = 12
     pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
     mask_neighbours: bool = True                # other regions whited out in a crop's pad (not its own box)
-    span_headlines: bool = False                # a headline spans every column that starts right below it
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
@@ -55,6 +54,8 @@ class Profile:
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
+    # layout, added later (last, so positional arguments keep their meaning)
+    span_headlines: bool = False                # a headline spans every column that starts right below it
 
     def __post_init__(self):
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
