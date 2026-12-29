@@ -468,16 +468,16 @@ def test_unread_regions_are_logged(tmp_path):
     assert json.loads(log.read_text().splitlines()[0])["unread"] == 1
 
 
-def test_the_batch_under_another_name_is_refused(tmp_path):
+def test_the_batch_under_another_name_is_refused(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
     src = tmp_path / "batch"
     _bag(src)
-    (tmp_path / "BATCH").symlink_to(src)
-    assert ndnp._inside(tmp_path / "BATCH" / "new", src) and not ndnp._inside(tmp_path / "other", src)
-    import os
-    real = os.path.samefile                              # a Mac's file system: DIE is die
-    os.path.samefile = lambda a, b: str(a).lower() == str(b).lower()
-    try:
-        (tmp_path / "Batch").mkdir()
-        assert ndnp._inside(tmp_path / "Batch", src)
-    finally:
-        os.path.samefile = real
+    (tmp_path / "alias").symlink_to(src)
+    assert ndnp._inside(tmp_path / "alias" / "new", src) and not ndnp._inside(tmp_path / "other", src)
+    monkeypatch.setattr(ndnp.os.path, "samefile", lambda a, b: str(a).lower() == str(b).lower())
+    (tmp_path / "Batch").mkdir(exist_ok=True)               # the same folder on a Mac, as samefile says here
+    assert ndnp._inside(tmp_path / "Batch", src)
+    monkeypatch.setattr(cli, "_build_pipeline", lambda **kw: _Pipe())
+    got = CliRunner().invoke(cli.ndnp, [str(src), "--outdir", str(src / "new")])
+    assert got.exit_code == 2 and "outside the old one" in got.output

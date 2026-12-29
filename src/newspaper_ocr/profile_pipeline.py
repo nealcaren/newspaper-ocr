@@ -42,7 +42,7 @@ class ProfilePipeline(Pipeline):
         self._recent = deque(maxlen=500)                   # the last regions' reads: failed or not
 
     def __getstate__(self):                                # loaded models stay here: a copy loads its own
-        return {**self.__dict__, **dict.fromkeys(self._made), "_made": set()}
+        return {**self.__dict__, **dict.fromkeys(self._made), "_made": set(), "_recent": deque(maxlen=500)}
 
     def __setstate__(self, state):
         self.__dict__.update(state)

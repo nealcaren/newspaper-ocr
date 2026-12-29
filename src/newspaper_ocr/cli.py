@@ -385,10 +385,14 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
 
     To reload into Open ONI: purge_batch, then load_batch.
     """
-    from newspaper_ocr.ndnp import reocr_batch
+    from newspaper_ocr.ndnp import check_outdir, reocr_batch
     from newspaper_ocr.recognizers.server import ServerFailing
     _check_profile_options(profile_name, server)
     part = _parse_shard(shard) if shard else None
+    try:
+        check_outdir(batch_dir, outdir)                    # before the models load
+    except ValueError as e:
+        raise click.UsageError(str(e)) from e
     pipe = _profile_pipeline(profile_name, server) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,

@@ -225,6 +225,12 @@ def _inside(a: Path, b: Path) -> bool:
     return any(p == b or (p.exists() and b.exists() and os.path.samefile(p, b)) for p in (a, *a.parents))
 
 
+def check_outdir(batch_dir, outdir) -> None:
+    """ValueError when the new batch would be written into the old one, or around it."""
+    if _inside(Path(outdir), Path(batch_dir)) or _inside(Path(batch_dir), Path(outdir)):
+        raise ValueError("write the new batch to a folder outside the old one (--outdir)")
+
+
 def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool = False,
                 log_path=None, shard: tuple[int, int] | None = None, copy_rest: bool = False,
                 on_page=None, files=None, dpi: float | None = None) -> Summary:
@@ -241,8 +247,7 @@ def reocr_batch(pipe, batch_dir, outdir, merge: bool = True, skip_existing: bool
     from newspaper_ocr.recognizers.server import ServerFailing
     t0 = time.monotonic()
     batch_dir, outdir = Path(batch_dir), Path(outdir)
-    if _inside(outdir, batch_dir) or _inside(batch_dir, outdir):
-        raise ValueError("write the new batch to a folder outside the old one (--outdir)")
+    check_outdir(batch_dir, outdir)
     summary = Summary()
     every = find_pages(batch_dir)
     pages = every
