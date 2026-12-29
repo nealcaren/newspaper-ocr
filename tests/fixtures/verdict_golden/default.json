@@ -15,9 +15,13 @@
     70
    ],
    "label": "headline",
-   "text": "BOXING INSTRUCTOR AT THE CLUB Joe Gans is going to be",
+   "text": "BOXING INSTRUCTOR AT THE CLUB",
    "status": "ok",
-   "article": "page_01/a0"
+   "article": "page_01/a0",
+   "raw_text": "BOXING INSTRUCTOR AT THE CLUB Joe Gans is going to be",
+   "fixes": [
+    "spill_trim:k=6"
+   ]
   },
   {
    "bbox": [
@@ -151,9 +155,14 @@
     1100
    ],
    "label": "article",
-   "text": "This image contains no text.",
-   "status": "ok",
-   "article": "page_01/a8"
+   "text": "",
+   "status": "message",
+   "article": "page_01/a8",
+   "raw_text": "This image contains no text.",
+   "fixes": [
+    "message"
+   ],
+   "blanked_after": true
   },
   {
    "bbox": [

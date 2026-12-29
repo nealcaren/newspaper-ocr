@@ -11,8 +11,8 @@ GPU, server, page images or downloads, and must write exactly the files that wer
     python replay.py check rec/e15 rec/dp47
 
 ``check`` writes the pages three ways and compares each with the recording, leaving out the time, the versions and the
-settings: ``default`` (the profile), ``all_rules`` (with trim_spill and blank_descriptions on) and ``fixed`` (the
-default files after ``fix_tree`` with every rule on).  It exits 1 and lists the files that differ; after a change of
+settings: ``default`` (the profile), ``all_rules`` (every rule on) and ``fixed`` (read with trim_spill and messages
+off, then ``fix_tree`` with every rule on).  It exits 1 and lists the files that differ; after a change of
 output that was meant, ``check --update`` makes the new files the expected ones, with no GPU.  It covers what
 happens after reading; ``check --requests`` also replays the server's raw replies through the reader (bands, strips,
 loops).  That needs ``full.parquet``, and the Pillow version of the recording, whose JPEGs the replies are kept by.
@@ -37,7 +37,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-VARIANTS = {"default": {}, "all_rules": {"trim_spill": True, "blank_descriptions": True}}
+#: How the pages are written; "fixed" is then put through ``fix_tree``, so its run leaves those rules' work to it.
+VARIANTS = {"default": {}, "all_rules": {"trim_spill": True, "messages": True, "blank_descriptions": True},
+            "fixed": {"trim_spill": False, "messages": False}}
 FIX_RULES = ("trim", "describe", "foreign", "markup", "messages")
 
 
@@ -149,7 +151,7 @@ def _calls(rec: Path, saved: dict) -> dict:
             if f.name.endswith(".words.json"):
                 continue
             doc = json.loads(f.read_text(encoding="utf-8"))
-            regions = [r["bbox"] for r in doc["regions"] if r["text"] or r["status"] == "described"]
+            regions = [r["bbox"] for r in doc["regions"] if r["text"] or r["status"] in ("described", "message")]
             k = _words_key(Image.new("1", (doc["width"], doc["height"])), regions)
             if k in saved:
                 out[k] = [[doc["width"], doc["height"]], regions]
@@ -193,7 +195,9 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
     failed = []
     from newspaper_ocr.scheme import fixes, runner
     from newspaper_ocr.scheme import profile as P
+    known = {f.name for f in dataclasses.fields(P.Profile)}
     for name, extra in VARIANTS.items():
+        extra = {k: v for k, v in extra.items() if k in known}
         s = runner.run([], outdir / name, P.get("newsprint-2026", **settings, **extra), crops=[shard], reader=reader,
                        words=words, workers=0, input_root=input_root, log_path=outdir / f"{name}.log")
         log = outdir / f"{name}.log"
@@ -201,8 +205,6 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
             failed += [f"{name}: {r['source']}: {r['error']}" for r in map(json.loads, log.read_text().splitlines())
                        if r["status"] == "error"]
         log.unlink(missing_ok=True)
-    (outdir / "default").mkdir(exist_ok=True)                  # no page was written
-    shutil.copytree(outdir / "default", outdir / "fixed")
     known = inspect.signature(fixes.fix_tree).parameters
     fixes.fix_tree(outdir / "fixed", **{r: True for r in FIX_RULES if r in known})
     for f in outdir.rglob("*"):

@@ -5,7 +5,7 @@ tests hold the finished files of one made-up page still while it happens.  The p
 its layout, replies and detected words are fixed, so nothing is downloaded and no server is needed:
 
 - ``default``: the newsprint profile as it is
-- ``all_rules``: with the rules that are off by default on too
+- ``all_rules``: with the rule that is off by default (picture descriptions) on too
 - ``fixed``: read with the rules off, then ``fix_tree`` with every rule on
 
 The saved files are in ``fixtures/verdict_golden``.  After a deliberate change of output, rewrite them and read the
@@ -177,7 +177,7 @@ def _by_raw(out: Path) -> dict:
     return {r.get("raw_text") or r["text"]: r for r in doc["regions"]}
 
 
-OFF = dict(markup="keep", foreign_scripts="none", duplicates="off")
+OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False)
 needs_wordfreq = pytest.mark.skipif(not has_wordfreq(), reason="needs wordfreq")
 
 
@@ -190,17 +190,18 @@ def test_default_profile(tmp_path, monkeypatch):
     assert (r[INVENTED]["status"], r[INVENTED]["text"]) == ("implausible", "")
     assert r[STRAY]["fixes"] == ["foreign_strip"] and "船" not in r[STRAY]["text"]
     assert r[TABLE]["fixes"] == ["plain", "foreign_strip", "duplicates:n=3"] and r[BODY]["fixes"] == ["plain"]
-    assert r[HEAD]["text"] == HEAD and r[DESCRIBED]["text"] == DESCRIBED      # these two rules are off
+    assert r[HEAD]["text"] == "BOXING INSTRUCTOR AT THE CLUB" and r[HEAD]["fixes"] == ["spill_trim:k=6"]
+    assert (r[CHATTER]["status"], r[CHATTER]["text"]) == ("message", "")
+    assert r[DESCRIBED]["text"] == DESCRIBED                                         # this rule is off
     assert [x["status"] for x in r.values()].count("error") == 1
     _compare("default", out)
 
 
 @needs_wordfreq
 def test_every_rule_on(tmp_path, monkeypatch):
-    out = _read(tmp_path, monkeypatch, trim_spill=True, blank_descriptions=True)
+    out = _read(tmp_path, monkeypatch, blank_descriptions=True)
     _consistent(out)
     r = _by_raw(out)
-    assert r[HEAD]["text"] == "BOXING INSTRUCTOR AT THE CLUB" and r[HEAD]["fixes"] == ["spill_trim:k=6"]
     assert (r[DESCRIBED]["status"], r[DESCRIBED]["text"]) == ("described", "")
     _compare("all_rules", out)
 
