@@ -607,7 +607,7 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
       newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.jsonl
     """
     import json
-    from newspaper_ocr.verify import compare, tree_pages, verify
+    from newspaper_ocr.verify import compare, verify
     if images and expected is None:
         raise click.UsageError("--images needs --expected.")
     if against and (images or unreadable):
@@ -628,8 +628,7 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
         if out:
             out.close()
     click.echo(json.dumps(t))
-    if part and not any(t.get(k) for k in ("pages", "unsound", "only_site", "only_other")) and (
-            pages if pages is not None else tree_pages(site)):
+    if t["of"] and not t["pages"] and not t.get("unsound"):
         click.echo("No pages in this shard.", err=True)    # more shards than pages: nothing wrong
         return
     if against:
