@@ -146,6 +146,18 @@
   {
    "bbox": [
     520,
+    1000,
+    978,
+    1100
+   ],
+   "label": "article",
+   "text": "This image contains no text.",
+   "status": "ok",
+   "article": "page_01/a8"
+  },
+  {
+   "bbox": [
+    520,
     800,
     976,
     900
@@ -153,7 +165,7 @@
    "label": "article",
    "text": "",
    "status": "error",
-   "article": "page_01/a8"
+   "article": "page_01/a9"
   }
  ]
 }

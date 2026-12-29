@@ -12,12 +12,14 @@ GPU, server, page images or downloads, and must write exactly the files that wer
 
 ``check`` writes the pages three ways and compares each with the recording, leaving out the time, the versions and the
 settings: ``default`` (the profile), ``all_rules`` (with trim_spill and blank_descriptions on) and ``fixed`` (the
-default files after ``fix_tree`` with every rule on).  It exits 1 and lists the files that differ.  It covers what
+default files after ``fix_tree`` with every rule on).  It exits 1 and lists the files that differ; after a change of
+output that was meant, ``check --update`` makes the new files the expected ones, with no GPU.  It covers what
 happens after reading; ``check --requests`` also replays the server's raw replies through the reader (bands, strips,
 loops).  That needs ``full.parquet``, and the Pillow version of the recording, whose JPEGs the replies are kept by.
 
 A recording is a folder: ``meta.json``, ``pages.parquet`` (layouts, with a key for each crop), ``reads.json.gz``,
-``words.json.gz``, ``alto/`` (the LoC ALTO beside the images, if any), ``expected/``, and for ``--requests``
+``words.json.gz`` and ``calls.json.gz`` (the regions they were asked for),
+``alto/`` (the LoC ALTO beside the images, if any), ``expected/``, and for ``--requests``
 ``replies.json.gz`` and ``full.parquet`` (the crops, ~1.5 MB a page: leave it out when sharing the rest).
 """
 from __future__ import annotations
@@ -65,10 +67,21 @@ class NotRecorded(KeyError):
 
 
 class Words:
-    """docTR's words: from *detector*, saved as they come, or from the *saved* ones."""
+    """docTR's words: from *detector*, saved as they come, or from the *saved* ones.  *calls* has what was asked for:
+    {key: [page size, regions]}.  A page asked for again without some of its regions (a rule now blanks them) gets
+    the words saved for the rest of them."""
 
-    def __init__(self, saved: dict, detector=None):
-        self.saved, self.detector = saved, detector
+    def __init__(self, saved: dict, calls: dict, detector=None):
+        self.saved, self.calls, self.detector = saved, calls, detector
+
+    def _within(self, image, regions):
+        size, want = list(image.size), {tuple(map(float, r)) for r in regions or []}
+        for k, (at, had) in self.calls.items():
+            if at == size and want <= {tuple(map(float, r)) for r in had}:
+                return [w for w in self.saved[k] if any(
+                    r[0] - 3 <= (w["x0"] + w["x1"]) / 2 <= r[2] + 3 and r[1] - 3 <= (w["y0"] + w["y1"]) / 2 <= r[3] + 3
+                    for r in want)]                        # inside a region as DoctrWords keeps a word for it
+        raise NotRecorded("words were asked for in regions that had no text when recorded")
 
     def _load(self):
         if hasattr(self.detector, "_load"):
@@ -79,7 +92,8 @@ class Words:
         k = _words_key(image, regions)
         if k not in self.saved:
             if self.detector is None:
-                raise NotRecorded("words were asked for in other regions than when recorded")
+                return [DetWord(**w) for w in self._within(image, regions)]
+            self.calls[k] = [list(image.size), [[float(v) for v in r] for r in regions or []]]
             self.saved[k] = [dataclasses.asdict(w) for w in self.detector(image, regions=regions, outside=outside)]
         return [DetWord(**w) for w in self.saved[k]]
 
@@ -123,6 +137,23 @@ class Reads:
                 self.saved[k] = [[r.text, r.flags] for r in self.reader.read_all(crops, executor, scales,
                                                                                max_error_share=max_error_share)]
         return [Read(t, list(f)) for t, f in self.saved[k]]
+
+
+def _calls(rec: Path, saved: dict) -> dict:
+    """What *rec*'s words were asked for, from its first expected files, for a recording made before
+    ``calls.json.gz``: the regions with text when words were placed."""
+    from PIL import Image
+    out = {}
+    for name in VARIANTS:
+        for f in (rec / "expected" / name).rglob("*.json"):
+            if f.name.endswith(".words.json"):
+                continue
+            doc = json.loads(f.read_text(encoding="utf-8"))
+            regions = [r["bbox"] for r in doc["regions"] if r["text"] or r["status"] == "described"]
+            k = _words_key(Image.new("1", (doc["width"], doc["height"])), regions)
+            if k in saved:
+                out[k] = [[doc["width"], doc["height"]], regions]
+    return out
 
 
 def _slim(full: Path, dest: Path) -> dict:
@@ -213,14 +244,16 @@ def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhos
     if words is None:
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=prof.det_arch, reco_arch=prof.reco_arch, scope=prof.word_scope)
-    replies, reads, found = {}, {}, {}
+    replies, reads, found, calls = {}, {}, {}, {}
     live = recorded_replies(reader or _live_reader(url, settings), replies, live=True)
-    bad = _write_all(out / "full.parquet", out / "expected", settings, Reads(reads, live), Words(found, words), input_root)
+    bad = _write_all(out / "full.parquet", out / "expected", settings, Reads(reads, live), Words(found, calls, words),
+                     input_root)
     if bad:
         raise RuntimeError(f"{len(bad)} pages failed, so {out} is no recording; the first: {bad[0]}")
     _save(out / "replies.json.gz", replies)
     _save(out / "reads.json.gz", reads)
     _save(out / "words.json.gz", found)
+    _save(out / "calls.json.gz", calls)
     failed = sum(any(str(f).startswith("error") for f in fl) for page in reads.values() for _, fl in page)
     meta = dict(settings=settings, profile_version=prof.version, sizes=sizes, pages=counts["ok"],
                 regions=sum(map(len, reads.values())), failed_reads=failed, pillow=PIL.__version__)
@@ -228,14 +261,19 @@ def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhos
     return meta
 
 
-def check(rec, requests: bool = False, keep=None) -> list[str]:
+def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[str]:
     """The files that differ from the recording *rec* when its pages are written by this code ([]: none).  *keep*: a
-    new folder to leave the new files in."""
+    new folder to leave the new files in.  *update* makes the new files the expected ones, after a change of output
+    that was meant (the model's side of the recording stays as it is, so no GPU is needed)."""
     from PIL import Image
     from newspaper_ocr.scheme import runner
     rec = Path(rec)
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
     sizes = meta["sizes"]
+    saved = _load(rec / "words.json.gz")
+    if not (rec / "calls.json.gz").exists():
+        _save(rec / "calls.json.gz", _calls(rec, saved))
+    calls = _load(rec / "calls.json.gz")
     with tempfile.TemporaryDirectory() as tmp:
         new = Path(keep) if keep else Path(tmp) / "new"
         root = (rec / "alto").resolve()
@@ -251,15 +289,22 @@ def check(rec, requests: bool = False, keep=None) -> list[str]:
         load_page, runner.load_page = runner.load_page, blank
         try:
             failed = _write_all(rec / ("full.parquet" if requests else "pages.parquet"), new, meta["settings"], reader,
-                                Words(_load(rec / "words.json.gz")), root)
+                                Words(saved, calls), root)
         finally:
             runner.load_page = load_page
         for f in failed[:5]:                               # e.g. words asked for in regions that had none before
             print("  page failed: " + f)
         old = {f.relative_to(rec / "expected").as_posix(): f for f in (rec / "expected").rglob("*") if f.is_file()}
         got = {f.relative_to(new).as_posix(): f for f in new.rglob("*") if f.is_file()}
-        return sorted(k for k in old.keys() | got.keys()
+        diff = sorted(k for k in old.keys() | got.keys()
                       if k not in old or k not in got or old[k].read_bytes() != got[k].read_bytes())
+        if update and failed:
+            raise RuntimeError(f"{len(failed)} pages failed, so the expected files are left as they were")
+        if update and diff:
+            shutil.copytree(new, rec / "expected.new")
+            shutil.rmtree(rec / "expected")
+            (rec / "expected.new").rename(rec / "expected")
+        return diff
 
 
 def main(argv=None) -> int:
@@ -278,6 +323,7 @@ def main(argv=None) -> int:
     c.add_argument("recordings", nargs="+")
     c.add_argument("--requests", action="store_true")
     c.add_argument("--keep", default=None, help="leave the new files here (one recording)")
+    c.add_argument("--update", action="store_true", help="make this code's files the expected ones")
     a = ap.parse_args(argv)
     if a.cmd == "record":
         if bool(a.pages) == bool(a.from_parquet):
@@ -285,16 +331,17 @@ def main(argv=None) -> int:
         meta = record(a.out, a.pages, parquet=a.from_parquet, input_root=a.input_root, url=a.server,
                       settings=dict(scale=a.scale, duplicates=a.duplicates), workers=a.workers)
         print(f"{a.out}: {meta['pages']} pages, {meta['regions']} regions, {meta['failed_reads']} failed reads")
-        a.recordings, a.requests, a.keep = [a.out], False, None
+        a.recordings, a.requests, a.keep, a.update = [a.out], False, None, False
     elif a.keep and len(a.recordings) > 1:
         ap.error("--keep takes one recording")
     bad = 0
     for rec in a.recordings:
-        diff = check(rec, a.requests, a.keep)
-        print(f"{rec}: " + (f"{len(diff)} files differ" if diff else "every file is the same"))
+        diff = check(rec, a.requests, a.keep, a.update)
+        print(f"{rec}: " + (f"{len(diff)} files differ" + (" (now the expected ones)" if a.update else "")
+                               if diff else "every file is the same"))
         for f in diff[:40]:
             print("  " + f)
-        bad += bool(diff)
+        bad += bool(diff) and not a.update
     return 1 if bad else 0
 
 

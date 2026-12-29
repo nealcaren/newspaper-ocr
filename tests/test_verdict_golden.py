@@ -39,6 +39,7 @@ COUNCIL = "The council met last night and voted bonds for the new bridge over th
 DESCRIBED = "A farm scene with a barn, a house, and a fence."
 FOREIGN = "什么是区块链 区块链是什么"
 STRAY = "The steamer船 Dallas left the wharf at noon with forty passengers"
+CHATTER = "This image contains no text."
 INVENTED = "An invented paragraph of fluent text on a speck of dirt."
 DOUBLED = "MARKET REPORT TODAY"
 #: Three rules change this one, so the saved ``fixes`` hold their order: markup, foreign script, duplicates.
@@ -55,6 +56,7 @@ REGIONS = {
     "market": ("headline", (520, 40, 972, 70), DOUBLED),
     "table": ("table", (520, 35, 974, 300), TABLE),
     "speck": ("article", (520, 700, 534, 712), INVENTED),
+    "chatter": ("article", (520, 1000, 978, 1100), CHATTER),
     "failed": ("article", (520, 800, 976, 900), None),
 }
 
@@ -206,20 +208,21 @@ def test_every_rule_on(tmp_path, monkeypatch):
 @needs_wordfreq
 def test_every_rule_in_the_fixer(tmp_path, monkeypatch):
     out = _read(tmp_path, monkeypatch, **OFF)
-    counts = fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True)
+    counts = fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True, messages=True)
     assert (counts["spill"], counts["described"], counts["foreign_script"], counts["plain"]) == (1, 1, 1, 2)
     assert counts["foreign_strip"] == 0 and counts["foreign_strip_skipped"] == 2     # reported, never rewritten
     _consistent(out)
     r = _by_raw(out)
+    assert r[CHATTER]["text"] == ""
     assert r[FOREIGN]["blanked_after"] and r[DESCRIBED]["blanked_after"] and r[STRAY]["text"] == STRAY
     before = _files(out)
-    fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True)
+    fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True, messages=True)
     assert _files(out) == before                                                     # a second run changes nothing
     _compare("fixed", out)
 
 
 @needs_wordfreq
-@pytest.mark.parametrize("rule, regions", [("trim", 1), ("describe", 1), ("foreign", 1), ("markup", 2)])
+@pytest.mark.parametrize("rule, regions", [("trim", 1), ("describe", 1), ("foreign", 1), ("markup", 2), ("messages", 1)])
 def test_each_fixer_rule_alone_keeps_the_files_consistent(tmp_path, monkeypatch, rule, regions):
     out = _read(tmp_path, monkeypatch, **OFF)
     counts = fixes.fix_tree(out, **{"trim": False, rule: True})
