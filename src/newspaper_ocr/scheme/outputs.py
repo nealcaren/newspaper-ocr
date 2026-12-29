@@ -34,20 +34,10 @@ from __future__ import annotations
 import time
 from collections import Counter
 
-from newspaper_ocr.scheme.reader import implausible
+from newspaper_ocr import verdict
 
 #: wc of a word in the viewer's file, by how its box was found.
 WC = {"anchor": 100, "gap": 80, "interp": 50, "block": 20}
-
-
-def _flags(read) -> list[str]:
-    """A read's flags as quality flags: their kinds, once each, in order (``repetition:1`` -> ``repetition``)."""
-    out = []
-    for f in getattr(read, "flags", []) or []:
-        k = f.split(":")[0]
-        if k != "error" and k not in out:
-            out.append(k)
-    return out
 
 
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
@@ -68,49 +58,24 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     regions, lay_regs = [], []
     for ai, art in enumerate(articles):
         for bi, g in enumerate(art):
-            r = reads.get((ai, bi))
-            t = (getattr(r, "text", "") or "").strip()
             box = [round(g.bbox.x0), round(g.bbox.y0), round(g.bbox.x1), round(g.bbox.y1)]
-            # a read missing altogether is a failure too (as-reocr refuses such a page outright)
-            failed = r is None or any(str(f).startswith("error") for f in getattr(r, "flags", []) or [])
-            status = "error" if failed else "ok"
-            flags = _flags(r)
-            raw, fixes = getattr(r, "raw_text", None), list(getattr(r, "fixes", None) or [])
-            if not failed and "foreign_script" in fixes:
-                status = "foreign_script"                # blanked: mostly a foreign script on a Latin page
-            if implausible(t, box):                      # blanked, but the raw read survives (as for every fix)
-                raw = raw or t
-                fixes.append("implausible")
-                status, t = "implausible", ""
-                flags.append("implausible")
+            v = verdict.settle(reads.get((ai, bi)), box)
             i = len(regions)
-            regions.append(dict(bbox=box, label=g.label, text=t, status=status, article=ids[ai]))
-            if flags:
-                regions[-1]["flags"] = flags
-            if fixes:                                    # changed after reading: the raw read and the rules kept
-                regions[-1].update(raw_text=raw or "", fixes=fixes)
-            if t:
-                lay_regs.append(Region(bbox=BBox(*box), image=None, label=g.label, text=t, confidence=1.0, id=str(i)))
+            regions.append(dict(bbox=box, label=g.label, text=v.text, status=v.status, article=ids[ai]))
+            if v.flags:
+                regions[-1]["flags"] = v.flags
+            if v.fixes:                                    # changed after reading: the raw read and the rules kept
+                regions[-1].update(raw_text=v.raw_text or "", fixes=v.fixes)
+            if v.text:
+                lay_regs.append(Region(bbox=BBox(*box), image=None, label=g.label, text=v.text, confidence=1.0,
+                                       id=str(i)))
     detected = (words(image, regions=[(r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1) for r in lay_regs],
                       outside=False) if words is not None and lay_regs else [])
     lay = PageLayout(image=None, regions=lay_regs, width=W, height=H)
     if words is not None:
         add_word_geometry(lay, detected)
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
-        from newspaper_ocr.scheme.fixes import is_description
-        keep = []
-        for r in lay.regions:
-            ws = [w for ln in (r.lines or []) for w in ln.words]
-            share = (sum(w.source in ("anchor", "gap") for w in ws) / len(ws)   # tokens on a detected box
-                     if ws and words is not None else None)
-            reg = regions[int(r.id)]
-            if is_description(r.text, r.label, share):
-                reg.setdefault("raw_text", reg["text"])
-                reg["fixes"] = reg.get("fixes", []) + ["described"]
-                reg.update(text="", status="described")
-            else:
-                keep.append(r)
-        lay.regions = keep
+        lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     src = Counter()
     wregs = []
     for r in lay.regions:
@@ -132,11 +97,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         reg = regions[int(r.id)]
         b = r.bbox
         inside = sum(1 for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1 and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1)
-        extra = []
-        if words is not None and n >= 8 and anchored < 0.3 * n:
-            extra.append("disagrees")
-        if words is not None and inside >= 20 and len(r.text.split()) < 0.5 * inside:
-            extra.append("short")
+        extra = verdict.doubts(r.text, n, anchored, inside) if words is not None else []
         if extra:
             reg["flags"] = reg.get("flags", []) + extra
     doc = dict(page_path=page_path, image_source=image_source, width=W, height=H,

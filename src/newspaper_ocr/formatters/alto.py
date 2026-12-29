@@ -25,6 +25,7 @@ from xml.sax.saxutils import escape as _escape, quoteattr as _quoteattr
 
 from newspaper_ocr.formatters.base import Formatter
 from newspaper_ocr.models import BBox, Line, PageLayout, Word
+from newspaper_ocr.verdict import BLANKED
 
 NS = "http://www.loc.gov/standards/alto/ns-v2#"
 
@@ -180,7 +181,7 @@ def _spread(text: str, b: BBox, conf: float, source: str) -> list[Word]:
 
 
 #: Region statuses whose text is not written: a blanked read, a failure, a placeholder.
-UNWRITTEN = frozenset({"hallucination", "error", "timeout"})
+UNWRITTEN = frozenset({"hallucination", "error", "timeout"}) | BLANKED
 
 
 def _bare(t: str) -> str:
