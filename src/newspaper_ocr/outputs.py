@@ -40,11 +40,27 @@ from newspaper_ocr import verdict
 WC = {"anchor": 100, "gap": 80, "interp": 50, "block": 20}
 
 
+def _only(lines, keep):
+    """The lines with only the words *keep* says (one yes or no per word); a line that loses some shrinks to the rest."""
+    from newspaper_ocr.models import BBox, Line
+    keep, out = iter(keep), []
+    for ln in lines:
+        ws = [w for w in ln.words if next(keep)]
+        if len(ws) == len(ln.words):
+            out.append(ln)
+        elif ws:
+            bs = [w.bbox for w in ws]
+            box = BBox(min(b.x0 for b in bs), min(b.y0 for b in bs), max(b.x1 for b in bs), max(b.y1 for b in bs))
+            out.append(Line(bbox=box, image=None, text=" ".join(w.text for w in ws), confidence=ln.confidence,
+                            words=ws))
+    return out
+
+
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
                  alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False) -> dict:
-    """A page's ``json``, ``words`` and ``alto`` (see the module docstring), and ``sources`` (words by how their box
-    was found).
+    """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
+    found) and ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`).
 
     *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.recognizers.server.Read`
     (or anything with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
@@ -77,7 +93,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
         lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     src = Counter()
-    wregs = []
+    wregs, shown = [], {}
     for r in lay.regions:
         lines, n, anchored = [], 0, 0
         for ln in r.lines or []:
@@ -91,6 +107,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                      WC.get(w.source, 20)]                     # inside the page
                 if w.hyphen in (1, 2) and w.full:
                     x.append(w.full)
+                shown[id(w)] = tuple(x[:5])
                 ws.append(x)
             lines.append(ws)
         wregs.append(dict(i=int(r.id), lines=lines))
@@ -116,4 +133,14 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                                                              messages=True)
     if not alto:
         out.pop("alto", None)
+    placed = {}
+    kept = {w["i"]: {tuple(x[:5]) for ln in w["lines"] for x in ln} for w in out["words"]["regions"]}
+    for r in lay.regions:
+        i, placed[int(r.id)] = int(r.id), r.lines
+        if r.text != out["json"]["regions"][i]["text"]:   # a message cut from a region: its words too
+            placed[i] = _only(r.lines, [shown[id(w)] in kept.get(i, ()) for ln in r.lines for w in ln.words])
+    out["layout"] = PageLayout(image=image, width=W, height=H, ordered=True, lines_detected=words is not None, regions=[
+        Region(bbox=BBox(*r["bbox"]), image=None, label=r["label"], text=r["text"], status=r["status"], id=f"r{i}",
+               confidence=1.0 if r["text"] else 0.0, lines=placed.get(i, []) if r["text"] else [])
+        for i, r in enumerate(out["json"]["regions"])])
     return out
