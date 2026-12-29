@@ -16,7 +16,7 @@ set -euo pipefail
 W=${WORK:-/work/users/${USER:0:1}/${USER:1:1}/$USER}
 : "${REPO:?set REPO to a checkout of the code to record}" "${OUT:?set OUT to a new folder}"
 [ ! -e "$OUT" ] || { echo "$OUT exists: give a new folder"; exit 1; }
-[ "$(wc -l < "$W/parity/e15_pages.txt")" -eq 38 ] && [ "$(wc -l < "$W/parity/dp_pages.txt")" -eq 47 ] ||
+[ "$(grep -c . "$W/parity/e15_pages.txt")" -eq 38 ] && [ "$(grep -c . "$W/parity/dp_pages.txt")" -eq 47 ] ||
   { echo "the page lists aren't 38 and 47 pages"; exit 1; }
 mkdir -p "$OUT"
 export PYTHONNOUSERSITE=1 HF_HOME=$W/hf_cache TMPDIR=$W/tmp VLLM_USE_FLASHINFER_SAMPLER=0 VLLM_CACHE_ROOT=$W/vllm_cache
