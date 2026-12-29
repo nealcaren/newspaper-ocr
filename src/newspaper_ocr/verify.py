@@ -2,7 +2,8 @@
 
 For each page the scheme should have written, its site JSON, ``words.json`` and pixel ALTO must all be there and
 parse, the JSON's ``page_path`` must be the page's own, the three must give one page size, every word box must lie
-inside the page, and ``words.json`` must have words for no region that has no text.  Nothing is changed.  From the
+inside the page, and the three must have the same words: each region's text, its words in ``words.json`` and its ALTO
+``TextBlock``, compared as the fixers do (case and punctuation aside).  Nothing is changed.  From the
 checks that Dangerous Press batches were marked done by (as-reocr's ``dpsw_check.py`` and ``dp_handover.py``).
 
 A page whose files are missing because its image can't be decoded is ``unreadable``, not a problem: one bad scan
@@ -58,6 +59,46 @@ def _issue_date(rel: str) -> str | None:
     return found[-1] if found else None
 
 
+def _placed(region: dict) -> list[str]:
+    """A words.json region's words as the text has them: a word hyphenated across lines once, whole."""
+    out, half = [], None
+    for ln in region["lines"]:
+        for w in ln:
+            full = w[6] if len(w) > 6 else None
+            if full is not None and full == half:     # its second part
+                half = None
+                continue
+            out.append(full or w[4])
+            half = full
+    return out
+
+
+def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[str]:
+    """Problems: regions whose words aren't the same in the page JSON, words.json and the ALTO."""
+    from newspaper_ocr.formatters.alto import xml_text
+    from newspaper_ocr.page_checks import _parse
+    from newspaper_ocr.verdict import _norm
+    bad = []
+    norm = lambda toks: [_norm(xml_text(t)) for t in toks]
+    texts = {i: norm(xml_text(r.get("text") or "").split()) for i, r in enumerate(doc["regions"])
+             if xml_text(r.get("text") or "").strip()}
+    first = lambda ids: f" (region {ids[0]}{', ...' if len(ids) > 1 else ''})"
+    if words is not None and any(ln for r in words["regions"] for ln in r["lines"]):   # none: read without docTR
+        placed = {r["i"]: norm(_placed(r)) for r in words["regions"]}
+        off = [i for i, t in texts.items() if placed.get(i) != t]
+        if off:
+            bad.append(f"words.json has other words than the page for {len(off)} regions" + first(off))
+    if alto_text is not None:
+        blocks = [norm(t.words[0].full or t.words[0].text for t in b.tokens) for b in _parse(alto_text) if b.tokens]
+        if len(blocks) != len(texts):
+            bad.append(f"the ALTO has {len(blocks)} blocks with words, the page {len(texts)} regions with text")
+        else:
+            off = [i for (i, t), b in zip(texts.items(), blocks) if t != b]
+            if off:
+                bad.append(f"the ALTO has other words than the page for {len(off)} regions" + first(off))
+    return bad
+
+
 def check_page(site, page: str, page_path: str | None = None) -> dict:
     """One page's record: ``page``, ``problems`` (a list, empty when it is sound), and its counts (:data:`COUNTS`)
     with ``late``, the late dates' text.  *page* is its path under *site* without extension; *page_path*, when given,
@@ -75,8 +116,17 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
             d = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(d, dict) or not isinstance(d.get("regions"), list):
                 raise ValueError("no regions")
+            if ext == ".words.json":                  # whole: each region's index, and its words' boxes and text
+                for r in d["regions"]:
+                    int(r["i"])
+                    for w in (w for ln in r["lines"] for w in ln):
+                        if len(w) < 5 or not isinstance(w[4], str) or not all(
+                                isinstance(v, (int, float)) for v in w[:4]):
+                            raise ValueError(f"region {r['i']} has a word without its box or text")
+            elif not all(isinstance(r, dict) and isinstance(r.get("text") or "", str) for r in d["regions"]):
+                raise ValueError("a region isn't one")
             int(d["width"]), int(d["height"])
-        except (ValueError, KeyError, TypeError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
             bad.append(f"{ext} doesn't parse: {type(e).__name__}: {e}")
             continue
         if ext == ".json":
@@ -123,7 +173,7 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
             if size and (W, H) != size:
                 bad.append(f"the ALTO Page is {W:g}x{H:g}, the page {size[0]}x{size[1]}")
             boxes = [[float(s.get(a)) for a in ("HPOS", "VPOS", "WIDTH", "HEIGHT")] for s in els.get("String", [])]
-            n = sum(not (x >= 0 and y >= 0 and x + w <= W and y + h <= H) for x, y, w, h in boxes)
+            n = sum(not (x >= 0 and y >= 0 and w > 0 and h > 0 and x + w <= W and y + h <= H) for x, y, w, h in boxes)
             if n:
                 bad.append(f"{n} words outside the page in the ALTO")
         except (IndexError, TypeError, ValueError):
@@ -132,6 +182,8 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
             date = _issue_date(page)
             late = [x["text"] for x in suspect_lines(found[1], date) if x["reason"] == "later_date"] if date else []
             rec.update(late_dates=len(late), late=late)
+    if doc is not None:
+        bad += _same_words(doc, words, found[1] if alto is not None else None)
     return rec
 
 

@@ -52,6 +52,15 @@ def test_a_sound_page(tmp_path):
     (".words.json", '"i": 0', '"i": 1', "words for 1 regions without text"),
     (".xml", 'WIDTH="600"', 'WIDTH="300"', "the ALTO Page is 300x400"),
     (".xml", "</alto>", "", "ALTO doesn't parse"),
+    (".xml", 'WIDTH="40"', 'WIDTH="-5"', "1 words outside the page in the ALTO"),
+    (".json", "council met", "council sat", "words.json has other words than the page for 1 regions (region 0)"),
+    (".json", "council met", "council sat", "the ALTO has other words than the page for 1 regions (region 0)"),
+    (".json", '"text": ""', '"text": "Lodge notices"', "the ALTO has 1 blocks with words, the page 2"),
+    (".words.json", '"council"', '"counsel"', "words.json has other words"),
+    (".xml", 'CONTENT="council"', 'CONTENT="counsel"', "the ALTO has other words"),
+    (".words.json", '"lines"', '"rows"', ".words.json doesn't parse: KeyError: 'lines'"),
+    (".words.json", "[20, 20, 60,", "[20, null, 60,", ".words.json doesn't parse"),
+    (".words.json", '"i": 0', '"i": null', ".words.json doesn't parse"),
     (".xml", "newspaper-ocr</softwareName>", "ABBYY</softwareName>", "no newspaper-ocr ALTO"),
 ])
 def test_problems(tmp_path, ext, old, new, problem):
@@ -59,6 +68,19 @@ def test_problems(tmp_path, ext, old, new, problem):
     got = check_page(tmp_path, PAGE, PAGE + ".jpg")["problems"]
     assert any(problem in p for p in got), got
     assert verify(tmp_path, [PAGE + ".jpg"])["problems"] == 1
+
+
+def test_a_word_hyphenated_across_lines_is_one_word(tmp_path):
+    words = [DetWord(20, 20, 60, 38, 0.9, "The", 0), DetWord(65, 20, 160, 38, 0.9, "coun-", 0),
+             DetWord(20, 42, 60, 58, 0.9, "cil", 1), DetWord(65, 42, 105, 58, 0.9, "met", 1)]
+    arts = [[Region(bbox=BBox(10, 10, 170, 60), image=None, label="article")]]
+    out = page_outputs(Image.new("RGB", (600, 400), "white"), arts, {(0, 0): Read("The council met")},
+                       lambda im, regions=None, outside=False: words, page_path="p.jpg")
+    assert "HypPart1" in out["alto"] and any(len(w) > 6 for ln in out["words"]["regions"][0]["lines"] for w in ln)
+    for ext, data in ((".json", json.dumps(out["json"])), (".words.json", json.dumps(out["words"])),
+                      (".xml", out["alto"])):
+        (tmp_path / f"p{ext}").write_text(data, encoding="utf-8")
+    assert check_page(tmp_path, "p")["problems"] == []
 
 
 def test_missing_and_unreadable_pages(tmp_path):
@@ -103,3 +125,8 @@ def test_cli(tmp_path):
     assert run("--expected", want, "--shard", "0/2").exit_code == 0
     assert json.loads(run("--against", site).stdout)["pages"] == 1
     assert run("--images", site).exit_code == 2
+    want.write_text(PAGE + ".jpg\n")                                    # more shards than pages: nothing wrong
+    assert run("--expected", want, "--shard", "1/2").exit_code == 0 and run("--shard", "1/2").exit_code == 0
+    want.write_text("")                                                 # but no pages at all is
+    assert run("--expected", want, "--shard", "1/2").exit_code == 1
+    assert run("--report", tmp_path / "new/dir/r.jsonl").exit_code == 0
