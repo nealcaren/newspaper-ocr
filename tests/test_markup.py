@@ -199,3 +199,21 @@ def test_padded_subscript_fraction_spans():
     assert to_plain("s e $ _{1/4} $ s w $ _{1/4} $ of section 20") == "s e ¼ s w ¼ of section 20"
     assert to_plain("Lot 3 $_{1/2}$ acre") == "Lot 3 ½ acre"
     assert to_plain("BUTTER $ 45 and $ 55") == "BUTTER $ 45 and $ 55"        # padded prices stay prices
+
+
+@pytest.mark.parametrize("raw, plain", [
+    ("**Sunday**Rev. Smith spoke", "Sunday Rev. Smith spoke"),
+    ("at 3 on Sunday**Rev. Smith**", "at 3 on Sunday Rev. Smith"),
+    ("**SUNDAY**Rev. J", "SUNDAY Rev. J"),
+    ("**Sunday****Rev.** J", "Sunday Rev. J"),
+    ("**May 4, 1912**The council", "May 4, 1912 The council"),
+    ("<b>Sunday</b>Rev. X", "Sunday Rev. X"),
+    ("**T**he council", "The council"),                       # a drop capital, a name, one word: as they were
+    ("**Mc**Donald", "McDonald"), ("**RAIL**ROAD", "RAILROAD"), ("**Sun**day", "Sunday"), ("**Dr**. Hill", "Dr. Hill"),
+])
+def test_taking_bold_out_does_not_glue_words(raw, plain):
+    assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+
+
+def test_a_wrapper_outside_math_does_not_glue_words():
+    assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"

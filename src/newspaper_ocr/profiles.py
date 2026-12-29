@@ -166,10 +166,12 @@ PROFILES = {
     # (5e1a980) is without them.
     # 2026-12-30e: layout boxes put right on images wider than tall, or under 1280 px both ways (#157); on other pages
     # nothing changes.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30e"),
+    # 2026-12-30f: a mostly foreign region with 5 or more different Latin-script words keeps them (on DP, 34 of 2,650
+    # blanked regions had real words), and taking bold out no longer glues two words ("**Sunday**Rev.", 58 of 10,487).
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30f"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30f", furniture=True),
 }
 
 

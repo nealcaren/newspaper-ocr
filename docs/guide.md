@@ -996,7 +996,8 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 
 Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
 Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
-are stripped. Spanish, French and German are Latin script and never touched. `fix --foreign-scripts` blanks
+are stripped. A region with five or more different Latin-script words of three letters or more is never blanked: it
+only loses the foreign characters (`fix` leaves such a region as it is, and reports it). Spanish, French and German are Latin script and never touched. `fix --foreign-scripts` blanks
 such regions in written trees; stray characters there are only reported.
 
 `fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
