@@ -309,6 +309,8 @@ def test_a_lengthened_box_stops_at_the_region_below():
     assert _lengthen([tall], [("article", (300, 90, 700, 2500))], 1792) == [tall]        # another column
     assert _lengthen([tall], [("table", (100, 90, 400, 2500))], 1792) == [tall]          # another kind
     assert _lengthen([tall], [("article", (100, 100, 400, 1500))], 1792) == [tall]       # never shorter
+    ads = [("cartoon_or_advertisement", (100, 90, 400, 2500))]                           # classified ads: either kind
+    assert _lengthen([tall], ads, 1792) == [("article", (100, 90, 400, 2500))]
 
 
 @pytest.mark.skipif(not _MODELS_AVAILABLE, reason="ONNX models not found")

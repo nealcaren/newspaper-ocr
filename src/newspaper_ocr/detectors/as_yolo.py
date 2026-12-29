@@ -233,6 +233,8 @@ def _layout_boxes(
 TALL = 0.70
 #: ...on the page drawn at this share of the square, where a column as tall as the page fits in a box.
 TALL_INNER = 0.70
+#: Kinds of region the two looks may tell apart differently: a column of classified ads can be either.
+_COLUMN = {"article", "cartoon_or_advertisement"}
 
 
 def _share(a0: int, a1: int, b0: int, b1: int) -> float:
@@ -242,11 +244,11 @@ def _share(a0: int, a1: int, b0: int, b1: int) -> float:
 
 def _lengthen(found: list, again: list, tall: float) -> list:
     """*found* with each box at least *tall* px high as long as the box of the same column in *again*, up to the
-    regions above and below it."""
+    regions above and below it.  It keeps its own label."""
     out = []
     for i, (label, (x0, y0, x1, y1)) in enumerate(found):
         if y1 - y0 >= tall:
-            same = [c for lab, c in again if lab == label and c[3] - c[1] > y1 - y0
+            same = [c for lab, c in again if (lab == label or {lab, label} <= _COLUMN) and c[3] - c[1] > y1 - y0
                     and min(x1, c[2]) - max(x0, c[0]) >= 0.7 * (max(x1, c[2]) - min(x0, c[0]))
                     and min(y1, c[3]) - max(y0, c[1]) >= 0.8 * (y1 - y0)]
             if same:
