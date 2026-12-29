@@ -159,9 +159,9 @@ _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{
 # GLM-OCR's reading of the "@" between two prices ("$4.80@7.10", "15@16c", Richmond Planet 1910 and 1912): a circled
 # mark right after the first price, holding either the second one ("$4.80$\textcircled{7.10}$") or a digit that is the
 # "@" itself, the second price after it ("15$\textcircled{6}$ 16c").
-_AT = re.compile(r"(?<![\d.,$])(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞]|[ac]\.?)?)[ \t]?"
-                 r"\$[ \t]*\\textcircled[ \t]*\{[ \t]*(\d[\d,]*(?:\.\d+)?)[ \t]*\}[ \t]*\$"
-                 r"([ \t]?(?=\$?\d))?")
+_AT = re.compile(r"(?<![\d.,])(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞]|[ac]\.?)?) ?"
+                 r"\$ *\\textcircled *\{ *(\d[\d,]*(?:\.\d+)?) *\} *\$"
+                 r"( ?(?=\$?\d))?")
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
 # "N^{1/2}", "_{1/4}", "\frac12": fraction forms GLM-OCR writes inline.
 _SUPER_SLASH = re.compile(r"[\^_]\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
@@ -178,9 +178,11 @@ def _at(m: re.Match) -> str:
     """"@" where a circled mark stands for it (see _AT); a space where it can't be told, so no two numbers become one."""
     first, inside, gap = m.groups()
     after = m.string[m.end():]
-    if gap is not None and len(inside) == 1 and (not first.startswith("$") or re.match(r"\$|\d*\.\d", after)):
+    priced, first = first.startswith("$"), first.replace("$", "\\$")       # escaped: it opens no math
+    year = re.fullmatch(r"1[5-9]\d\d", first)                              # "in 1914 (1) 3 persons": a footnote
+    if gap is not None and not year and len(inside) == 1 and (not priced or re.match(r"\$|\d*\.\d", after)):
         return f"{first}@"                              # "15@16c": the digit was the "@"
-    if first.startswith("$") and not after[:1].isalpha():
+    if priced and not after[:1].isalpha():
         return f"{first}@{inside}{' ' if gap is not None else ''}"
     return f"{first} {inside}{' ' if gap is not None else ''}"
 
