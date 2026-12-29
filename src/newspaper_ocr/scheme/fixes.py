@@ -218,6 +218,41 @@ def _set_contents(alto: str, new: dict) -> str:
     return alto
 
 
+def message_spans(alto: str) -> dict:
+    """{TextBlock ID: (number of String tokens, [(first, last + 1) token spans])} of the model's messages in an
+    ALTO file, found exactly as ``check-alto`` finds them (:func:`~newspaper_ocr.page_checks.remove_messages`: a
+    listed message the word detector didn't support, what goes on about the image, the lists it ran on with)."""
+    from newspaper_ocr.page_checks import _messages, _parse, known_messages
+    known, out = known_messages(), {}
+    for b in _parse(alto):
+        spans = _messages(b, known)
+        if spans:
+            out[b.id] = (len(b.tokens), spans, any(len(t.words) > 1 for t in b.tokens))
+    return out
+
+
+def drop_tokens(text: str, gone: set) -> str:
+    """*text* without its tokens at these indices.  Only the gaps where tokens went change: each run of removed
+    tokens and the whitespace around it becomes one separator (a newline if either side had one, else a tab if
+    either did, else a space), or nothing at the text's start or end.  The rest (empty table cells, paragraph
+    breaks) stays as it was."""
+    toks = list(_TOKEN.finditer(text))
+    keep = [k for k in range(len(toks)) if k not in gone]
+    if not keep:
+        return ""
+    out = [text[:toks[keep[0]].start()] if keep[0] == 0 else ""]
+    for a, b in zip(keep, keep[1:]):
+        out.append(toks[a].group())
+        if b == a + 1:
+            out.append(text[toks[a].end():toks[b].start()])
+        else:
+            gap = text[toks[a].end():toks[b].start()]
+            out.append("\n" if "\n" in gap else "\t" if "\t" in gap else " ")
+    out.append(toks[keep[-1]].group())
+    out.append(text[toks[keep[-1]].end():] if keep[-1] == len(toks) - 1 else "")
+    return "".join(out)
+
+
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
@@ -229,8 +264,8 @@ def _trimmed_before(r: dict) -> bool:
 
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
-             describe: bool = False, foreign: bool = False,
-             markup: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             describe: bool = False, foreign: bool = False, markup: bool = False,
+             messages: bool = False) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
@@ -239,7 +274,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
         return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
-                                      if (trim or describe or foreign or markup) else [])
+                                      if (trim or describe or foreign or markup or messages) else [])
     # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
     # which includes regions this fixer blanked since; regions blanked while reading never had a block)
     block_of, n = {}, 0
@@ -314,6 +349,38 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         nonlocal alto
         if strings:
             alto = _drop_block(alto, block_of[i])
+
+    if messages:                                     # the model's messages, as check-alto finds them in the ALTO
+        region_of = {b: i for i, b in block_of.items()}
+        found = message_spans(alto)
+        for bid, (n, spans, hyph) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
+            i = region_of.get(bid)
+            if i is None:
+                continue
+            r = regions[i]
+            said = [" ".join(r["text"].split()[a:z]) for a, z in spans] if r.get("text") else []
+            if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
+                blank(i, r, "message", "message")
+                continue
+            # part of it: the tokens go from all three files, if they are the same tokens in each
+            wreg = _words_of(words_doc, i)
+            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+            strings = blocks.get(bid) or []
+            toks = [_norm(t) for t in (r.get("text") or "").split()]
+            if hyph or [_norm(w[4]) for w in ws] != toks or [_norm(c) for _, c, _ in strings] != toks:
+                changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
+                continue
+            gone = {k for a, z in spans for k in range(a, z)}
+            changes.append(dict(region=i, kind="message", text=said, whole=False))
+            _record_fix(r, "message")
+            r["text"] = drop_tokens(r["text"], gone)
+            flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
+            drop = {flat[k] for k in gone}
+            wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
+                             for li, ln in enumerate(wreg["lines"])]
+            wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+            alto = _refit(_drop_strings(alto, [strings[k][0] for k in sorted(gone)]), bid)
+        blocks = _alto_blocks(alto)
 
     if foreign:                                      # a region mostly in a foreign script (a few stray characters
         fx = foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})   # are only reported)
@@ -396,6 +463,42 @@ def _drop_strings(alto: str, ids: list) -> str:
     return re.sub(r'<TextLine\b[^>]*>\s*</TextLine>\s*', "", alto)
 
 
+_POS = re.compile(r'\b(HPOS|VPOS|WIDTH|HEIGHT)=(["\'])(-?\d+)\2')
+
+
+def _box_of(tag: str):
+    a = {k: int(v) for k, _, v in _POS.findall(tag)}
+    return (a["HPOS"], a["VPOS"], a["HPOS"] + a["WIDTH"], a["VPOS"] + a["HEIGHT"]) if len(a) == 4 else None
+
+
+def _set_box(tag: str, b) -> str:
+    vals = dict(HPOS=b[0], VPOS=b[1], WIDTH=max(1, b[2] - b[0]), HEIGHT=max(1, b[3] - b[1]))
+    return _POS.sub(lambda m: f'{m[1]}={m[2]}{vals[m[1]]}{m[2]}', tag)
+
+
+def _refit(alto: str, block_id: str) -> str:
+    """The TextBlock's lines and the block itself redrawn around the Strings left in them (as check-alto does
+    after cutting words), so their boxes don't still cover what went."""
+    m = re.search(r'<TextBlock\b[^>]*\bID=(["\'])%s\1[^>]*>.*?</TextBlock>' % re.escape(block_id), alto, re.S)
+    if not m:
+        return alto
+    block = m.group()
+    def line(lm):
+        boxes = [b for b in (_box_of(t) for t in re.findall(r"<String\b[^>]*>", lm.group())) if b]
+        if not boxes:
+            return lm.group()
+        u = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+        head = re.match(r"<TextLine\b[^>]*>", lm.group()).group()
+        return _set_box(head, u) + lm.group()[len(head):]
+    block = re.sub(r"<TextLine\b[^>]*>.*?</TextLine>", line, block, flags=re.S)
+    boxes = [b for b in (_box_of(t) for t in re.findall(r"<TextLine\b[^>]*>", block)) if b]
+    if boxes:
+        u = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+        head = re.match(r"<TextBlock\b[^>]*>", block).group()
+        block = _set_box(head, u) + block[len(head):]
+    return alto[:m.start()] + block + alto[m.end():]
+
+
 def _drop_block(alto: str, block_id: str) -> str:
     return re.sub(r'<TextBlock\b[^>]*\bID=(["\'])%s\1[^>]*>.*?</TextBlock>\s*' % re.escape(block_id), "", alto,
                   count=1, flags=re.S)
@@ -407,8 +510,24 @@ def _write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _write_all(files: list) -> None:
+    """[(path, text), ...] written so that the page's files change together: every one written in full beside
+    its target first, then all swapped in back to back (an interruption can only fall between two renames)."""
+    tmps = []
+    try:
+        for path, text in files:
+            tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+            tmps.append((tmp, path))
+            tmp.write_text(text, encoding="utf-8")
+        for tmp, path in tmps:
+            os.replace(tmp, path)
+    finally:                                         # nothing left beside the page if a write failed
+        for tmp, _ in tmps:
+            tmp.unlink(missing_ok=True)
+
+
 def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None,
-             foreign: bool = False, markup: bool = False) -> dict:
+             foreign: bool = False, markup: bool = False, messages: bool = False) -> dict:
     """Fix every page under *site* (``page_NN.json`` with ``page_NN.words.json`` and ``page_NN.xml`` or
     ``.alto.xml`` beside it), rewriting the three files atomically unless *dry_run*.  *report* (a file) gets one JSON
     line per change.  Returns counts."""
@@ -430,7 +549,7 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             alto = ap.read_text(encoding="utf-8") if ap else None
             counts["pages"] += 1
             doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe, foreign=foreign,
-                                                 markup=markup)
+                                                 markup=markup, messages=messages)
             done = [c for c in changes if "skipped" not in c]
             counts["spill"] += sum(c["kind"] == "spill" for c in done)
             counts["spill_words"] += sum(c.get("k", 0) for c in done if c["kind"] == "spill")
@@ -444,7 +563,8 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
                     for k in c["kinds"]:
                         key = f"plain_{k}" + ("_skipped" if "skipped" in c else "")
                         counts[key] = counts.get(key, 0) + 1
-            for kk in (("foreign_script", "foreign_strip") if foreign else ()) + (("plain",) if markup else ()):
+            for kk in ((("foreign_script", "foreign_strip") if foreign else ()) + (("plain",) if markup else ())
+                       + (("message",) if messages else ())):
                 counts[kk] = counts.get(kk, 0) + sum(c["kind"] == kk and "skipped" not in c for c in changes)
                 counts[kk + "_skipped"] = counts.get(kk + "_skipped", 0) + sum(
                     c["kind"] == kk and "skipped" in c for c in changes)
@@ -454,11 +574,9 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             if done:
                 counts["pages_changed"] += 1
                 if not dry_run:                      # words and ALTO first, the page JSON last
-                    if words is not None:
-                        _write(wp, json.dumps(words, ensure_ascii=False, separators=(",", ":")))
-                    if ap is not None:
-                        _write(ap, alto)
-                    _write(jp, json.dumps(doc, ensure_ascii=False))
+                    _write_all(([(wp, json.dumps(words, ensure_ascii=False, separators=(",", ":")))]
+                                if words is not None else []) + ([(ap, alto)] if ap is not None else [])
+                               + [(jp, json.dumps(doc, ensure_ascii=False))])
     finally:
         if out:
             out.close()
