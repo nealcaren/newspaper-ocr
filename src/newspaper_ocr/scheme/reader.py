@@ -35,17 +35,16 @@ from PIL import Image
 
 from newspaper_ocr import repetition as rep
 from newspaper_ocr.chunking import chunk_spans, merge_chunk_texts
+from newspaper_ocr.verdict import CROP_PAD, IMPLAUSIBLE_CHARS_PER_PX, implausible  # noqa: F401 - re-exported
 
 #: GLM-OCR wraps the read of an empty crop in a ```markdown fence.
 FENCE = re.compile(r"^```[a-z]*[ \t]*$\n?", re.M)
 #: px of page around a region in its crop.
-PAD = 12
+PAD = CROP_PAD
 MAX_TOKENS = 4096
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
 PX_PER_TOKEN = 40
-#: Region text over this many characters per px of its padded crop is invented (status "implausible").
-IMPLAUSIBLE_CHARS_PER_PX = 0.03
 
 
 def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90,
@@ -81,14 +80,6 @@ def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90
     buf = io.BytesIO()
     c.save(buf, format="JPEG", quality=quality)
     return buf.getvalue()
-
-
-def implausible(text: str, box, pad: int = PAD) -> bool:
-    """Whether *text* is more than a region's crop can hold (20+ characters, over 0.03 per px of the crop with *pad*
-    px each side): GLM-OCR invented it, mostly on speck-sized boxes."""
-    t = (text or "").strip()
-    area = (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad)
-    return len(t) >= 20 and len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX
 
 
 class ServerFailing(RuntimeError):

@@ -1141,15 +1141,15 @@ def _finish_with_words(p, reads, profile, outdir, root, image_source="", alto_su
 def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):
     """A read page: duplicates, word positions and files; returns its log record (``_regions``: for the summary).
     Runs in a gpu thread, or in a process (then *words* is None and the page's words come detected, in p.words)."""
-    from newspaper_ocr.scheme.duplicates import alto_census, remove_duplicates
+    from newspaper_ocr.scheme.duplicates import alto_census
     from newspaper_ocr.scheme.outputs import page_outputs
+    from newspaper_ocr.verdict import before_words
     auto = profile.scale == "auto"
     t0 = time.monotonic()
     stem = _rel_stem(p.rel, outdir) if p.rel is not None else out_stem(p.source, outdir, root)
     p.times.setdefault("finish_start", t0)
     try:
         by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
-        dup = 0
         img = load_page(p.source, profile)
         page_words = words
         if p.words is None and words is not None and profile.duplicates == "detected":
@@ -1161,22 +1161,6 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                 # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
                 return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                              and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
-        if profile.markup == "plain":                  # GLM's markdown and LaTeX to plain text, as the page command
-            from newspaper_ocr.markup import to_plain
-            for r in by_key.values():
-                new = to_plain(r.text or "", strict=True).strip()
-                if new != (r.text or "").strip():
-                    r.raw_text = getattr(r, "raw_text", None) or r.text
-                    r.fixes = list(getattr(r, "fixes", None) or []) + ["plain"]
-                    r.text = new
-        if profile.foreign_scripts != "none":          # the page command's foreign-script policy
-            from newspaper_ocr.scheme.fixes import foreign_fixes
-            for kk, (new, fix) in foreign_fixes({kk: r.text for kk, r in by_key.items()},
-                                                profile.foreign_scripts).items():
-                r = by_key[kk]
-                r.raw_text = getattr(r, "raw_text", None) or r.text
-                r.fixes = list(getattr(r, "fixes", None) or []) + [fix]
-                r.text = new
         census = None
         if (profile.duplicates == "loc" and not isinstance(p.source, PageRef)
                 and (alto := _loc_alto(p.source)) is not None):
@@ -1185,28 +1169,8 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
             from newspaper_ocr.scheme.duplicates import detected_census
             boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
             census = detected_census(page_words(img, regions=boxes, outside=False))
-        if census:
-            texts, found = remove_duplicates(p.articles, {kk: r.text for kk, r in by_key.items()}, census)
-            removed = Counter()
-            for x in found["runs"]:
-                removed[x["key"]] += x["tokens"]
-            for kk, r in by_key.items():
-                if texts[kk] != r.text:                     # the raw read survives; the fix is named
-                    r.raw_text = getattr(r, "raw_text", None) or r.text
-                    r.fixes = list(getattr(r, "fixes", None) or []) + [f"duplicates:n={removed[kk]}"]
-                r.text = texts[kk]
-            dup = sum(x["tokens"] for x in found["runs"])
-        if profile.trim_spill:                         # a heading's spill of the line below it
-            from newspaper_ocr.scheme.fixes import find_spills, trim_tail
-            keys = [(ai, bi) for ai, art in enumerate(p.articles) for bi in range(len(art))]
-            regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
-                         text=(getattr(by_key.get(k), "text", "") or "").strip())
-                    for k, g in zip(keys, (g for art in p.articles for g in art))]
-            for i, k in find_spills(regs).items():
-                r = by_key[keys[i]]
-                r.raw_text = getattr(r, "raw_text", None) or regs[i]["text"]   # the raw read survives (the first)
-                r.fixes = list(getattr(r, "fixes", None) or []) + [f"spill_trim:k={k}"]
-                r.text = trim_tail(regs[i]["text"], k)
+        dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
+                           census=census, trim_spill=profile.trim_spill)
         rel = Path(stem).relative_to(outdir).as_posix()
         page_path = (p.rel if p.rel is not None else p.source.name if root is None
                      else Path(p.source).resolve().relative_to(root.resolve()).as_posix())

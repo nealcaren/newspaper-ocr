@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 import test_verdict_golden as G
 
-from newspaper_ocr.scheme import articles, fixes, outputs
+from newspaper_ocr import verdict
+from newspaper_ocr.scheme import articles, fixes
 from newspaper_ocr.word_geometry import has_wordfreq
 
 pytest.importorskip("pyarrow")
@@ -41,7 +42,7 @@ def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
     assert any("duplicates:n=3" in r.get("fixes", []) for r in doc["regions"])       # the LoC ALTO came along
     (rec / "full.parquet").rename(rec / "away")                # not needed without --requests
     assert R.main(["check", str(rec)]) == 0
-    monkeypatch.setattr(outputs, "implausible", lambda *a: False)
+    monkeypatch.setattr(verdict, "implausible", lambda *a: False)
     diff = R.check(rec)
     assert diff and all("page_01" in f for f in diff)
     assert R.main(["check", str(rec)]) == 1
@@ -50,15 +51,15 @@ def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
 def test_words_when_a_rule_blanks_more_or_less(rec, monkeypatch, capsys):
     calls = R._load(rec / "calls.json.gz")
     (rec / "calls.json.gz").unlink()                                    # as recorded at first: worked out again
-    monkeypatch.setattr(outputs, "implausible", lambda t, box: "council" in t or len(t) > 50 and box[2] - box[0] < 20)
+    monkeypatch.setattr(verdict, "implausible", lambda t, box: "council" in t or len(t) > 50 and box[2] - box[0] < 20)
     assert R.check(rec) and "page failed" not in capsys.readouterr().out
     assert R._load(rec / "calls.json.gz") == calls
-    monkeypatch.setattr(outputs, "implausible", lambda t, box: False)   # the speck has text now: no words for it
+    monkeypatch.setattr(verdict, "implausible", lambda t, box: False)   # the speck has text now: no words for it
     assert R.check(rec) and "had no text when recorded" in capsys.readouterr().out
 
 
 def test_expected_files_can_be_updated(rec, monkeypatch):
-    monkeypatch.setattr(outputs, "implausible", lambda t, box: "council" in t or box[2] - box[0] < 20)  # another region blanked
+    monkeypatch.setattr(verdict, "implausible", lambda t, box: "council" in t or box[2] - box[0] < 20)  # another region blanked
     diff = R.check(rec, update=True)
     assert diff and R.check(rec) == []
     monkeypatch.undo()
@@ -66,7 +67,7 @@ def test_expected_files_can_be_updated(rec, monkeypatch):
 
 
 def test_replay_notices_a_changed_fixer_rule(rec, monkeypatch):
-    monkeypatch.setattr(fixes, "is_description", lambda *a: False)
+    monkeypatch.setattr(verdict, "is_description", lambda *a: False)
     assert {f.split("/")[0] for f in R.check(rec)} == {"all_rules", "fixed"}
 
 
