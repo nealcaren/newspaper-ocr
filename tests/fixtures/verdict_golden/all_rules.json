@@ -1,0 +1,181 @@
+{
+ "page_path": "page_01.png",
+ "image_source": "",
+ "width": 1000,
+ "height": 1500,
+ "processed_at": "-",
+ "ocr_backend": "glm-ocr",
+ "pipeline": "-",
+ "regions": [
+  {
+   "bbox": [
+    20,
+    40,
+    460,
+    70
+   ],
+   "label": "headline",
+   "text": "BOXING INSTRUCTOR AT THE CLUB",
+   "status": "ok",
+   "article": "page_01/a0",
+   "raw_text": "BOXING INSTRUCTOR AT THE CLUB Joe Gans is going to be",
+   "fixes": [
+    "spill_trim:k=6"
+   ]
+  },
+  {
+   "bbox": [
+    20,
+    80,
+    462,
+    300
+   ],
+   "label": "article",
+   "text": "Joe Gans is going to be the instructor this winter and all members are invited to come",
+   "status": "ok",
+   "article": "page_01/a0",
+   "raw_text": "Joe Gans is going to be the instructor this winter and **all members** are invited to come",
+   "fixes": [
+    "plain"
+   ]
+  },
+  {
+   "bbox": [
+    20,
+    340,
+    464,
+    480
+   ],
+   "label": "article",
+   "text": "The council met last night and voted bonds for the new bridge over the river",
+   "status": "ok",
+   "article": "page_01/a1"
+  },
+  {
+   "bbox": [
+    20,
+    520,
+    466,
+    760
+   ],
+   "label": "cartoon_or_advertisement",
+   "text": "",
+   "status": "described",
+   "article": "page_01/a2",
+   "raw_text": "A farm scene with a barn, a house, and a fence.",
+   "fixes": [
+    "described"
+   ]
+  },
+  {
+   "bbox": [
+    20,
+    800,
+    468,
+    900
+   ],
+   "label": "article",
+   "text": "",
+   "status": "foreign_script",
+   "article": "page_01/a3",
+   "raw_text": "什么是区块链 区块链是什么",
+   "fixes": [
+    "foreign_script"
+   ]
+  },
+  {
+   "bbox": [
+    20,
+    940,
+    470,
+    1040
+   ],
+   "label": "article",
+   "text": "The steamer Dallas left the wharf at noon with forty passengers",
+   "status": "ok",
+   "article": "page_01/a4",
+   "raw_text": "The steamer船 Dallas left the wharf at noon with forty passengers",
+   "fixes": [
+    "foreign_strip"
+   ]
+  },
+  {
+   "bbox": [
+    520,
+    40,
+    972,
+    70
+   ],
+   "label": "headline",
+   "text": "MARKET REPORT TODAY",
+   "status": "ok",
+   "article": "page_01/a5"
+  },
+  {
+   "bbox": [
+    520,
+    35,
+    974,
+    300
+   ],
+   "label": "table",
+   "text": "Wheat closed higher and corn was steady at the close",
+   "status": "ok",
+   "article": "page_01/a6",
+   "raw_text": "MARKET REPORT TODAY\n**Wheat** closed higher船 and corn was steady at the close",
+   "fixes": [
+    "plain",
+    "foreign_strip",
+    "duplicates:n=3"
+   ]
+  },
+  {
+   "bbox": [
+    520,
+    700,
+    534,
+    712
+   ],
+   "label": "article",
+   "text": "",
+   "status": "implausible",
+   "article": "page_01/a7",
+   "flags": [
+    "implausible"
+   ],
+   "raw_text": "An invented paragraph of fluent text on a speck of dirt.",
+   "fixes": [
+    "implausible"
+   ]
+  },
+  {
+   "bbox": [
+    520,
+    1000,
+    978,
+    1100
+   ],
+   "label": "article",
+   "text": "",
+   "status": "message",
+   "article": "page_01/a8",
+   "raw_text": "This image contains no text.",
+   "fixes": [
+    "message"
+   ],
+   "blanked_after": true
+  },
+  {
+   "bbox": [
+    520,
+    800,
+    976,
+    900
+   ],
+   "label": "article",
+   "text": "",
+   "status": "error",
+   "article": "page_01/a9"
+  }
+ ]
+}

@@ -237,3 +237,18 @@ def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed()
                 masked[on, b.x0] = im.getpixel((60 + A.PAD, 97 - b.y0 + A.PAD)) > 200
     assert [x for x in (340, 680, 1020, 1360) if masked[False, x]] == [680]
     assert [x for x in (340, 680, 1020, 1360) if masked[True, x]] == [680]
+
+
+def test_the_profile_keeps_a_dateline_printed_past_its_box():
+    """pad_frac 0.5 cut Chicago Defender datelines mid-line and GLM finished them with invented years ("March 21,
+    2014"): the profile's crop must hold all of a line whose box was drawn 10 px short."""
+    from newspaper_ocr.scheme import profile as P
+    page = Image.new("RGB", (600, 200), "white")
+    page.paste("black", (40, 80, 400, 106))                    # the printed line; its box ends 10 px above its foot
+    line = [[Region(bbox=BBox(30, 80, 420, 96), image=None, label="author")]]
+
+    def ink_rows(pad_frac):
+        crop = Image.open(io.BytesIO(A.crops(page, line, pad=prof.pad, pad_frac=pad_frac)[0].jpeg)).convert("L")
+        return sum(crop.getpixel((100, y)) < 128 for y in range(crop.height))
+    prof = P.get("newsprint-2026")
+    assert ink_rows(prof.pad_frac) == 26 and ink_rows(0.5) == 24

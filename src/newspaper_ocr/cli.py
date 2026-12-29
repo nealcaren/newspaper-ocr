@@ -557,20 +557,84 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                    "regions with a few stray characters are reported, not rewritten")
 @click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
 @click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
-def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report):
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based): shards can run at once, "
+                                            "each with its own --report and --summary-json")
+@click.option("--summary-json", type=click.Path(dir_okay=False), default=None,
+              help="Write the counts here as JSON, once every page is done (the summary line goes to stderr)")
+def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
+    import json
     from newspaper_ocr.scheme.fixes import fix_tree
+    if summary_json:                                       # an earlier run's must not pass for this one's
+        Path(summary_json).unlink(missing_ok=True)
     counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
-                      foreign=foreign, markup=markup, messages=messages)
+                      foreign=foreign, markup=markup, messages=messages,
+                      shard=_parse_shard(shard) if shard else None)
+    if summary_json:
+        Path(summary_json).write_text(json.dumps(dict(counts, site=str(site), shard=shard, dry_run=dry_run)) + "\n",
+                                      encoding="utf-8")
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
 
 
+@click.command(name="verify")
+@click.argument("site", type=click.Path(exists=True, file_okay=False))
+@click.option("--expected", type=click.File("r"), default=None,
+              help="The pages that should be there, one image path per line, relative to the run's --input-root "
+                   "(default: the pages found, which can't show a page with no files)")
+@click.option("--images", type=click.Path(exists=True, file_okay=False), default=None,
+              help="The run's --input-root: a page without files whose image can't be decoded is counted as "
+                   "unreadable, not as a problem")
+@click.option("--unreadable", type=click.File("r"), default=None, help="Pages known to have no usable image, listed "
+                                                                       "as in --expected")
+@click.option("--against", type=click.Path(exists=True, file_okay=False), default=None,
+              help="Compare with this tree instead: the same pages' regions, words, flags and late dates in each")
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
+@click.option("--report", type=click.Path(dir_okay=False), default=None,
+              help="Write one JSON line per page (with --against: per page whose late dates differ)")
+def verify_tree(site, expected, images, unreadable, against, shard, report):
+    """Check the pages the scheme wrote under SITE; print the totals as JSON. Exits 1 if any page has a problem.
+
+    Each page needs its site JSON, words.json and ALTO, all parsing, with one page size and every word inside the
+    page. Late dates are counted, not judged: most are real, so compare two readings of the same pages (--against).
+
+      newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.jsonl
+    """
+    import json
+    from newspaper_ocr.verify import compare, verify
+    if images and expected is None:
+        raise click.UsageError("--images needs --expected.")
+    if against and (images or unreadable):
+        raise click.UsageError("--against takes neither --images nor --unreadable.")
+    lines = lambda f: [ln.strip() for ln in f if ln.strip()]
+    pages = lines(expected) if expected is not None else None
+    part = _parse_shard(shard) if shard else None
+    out = open(report, "w", encoding="utf-8") if report else None
+    try:
+        t = (compare(site, against, pages, part, out) if against else
+             verify(site, pages, images=images, unreadable=lines(unreadable) if unreadable else (), shard=part,
+                    report=out))
+    except ValueError as e:
+        raise click.UsageError(str(e))
+    finally:
+        if out:
+            out.close()
+    click.echo(json.dumps(t))
+    if against:
+        if not t["pages"]:
+            click.echo("No sound page is in both trees.", err=True)
+            sys.exit(1)
+    elif t["problems"] or not t["pages"]:
+        click.echo(f"{t['problems']} of {t['pages']} pages have problems" if t["pages"] else "No pages to check.",
+                   err=True)
+        sys.exit(1)
+
+
 def entry():
-    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files; anything
-    else OCRs pages."""
+    """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``check-alto`` cleans finished files,
+    ``verify`` checks a finished tree; anything else OCRs pages."""
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme, "scheme-fix": scheme_fix}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "scheme": scheme, "scheme-fix": scheme_fix, "verify": verify_tree}
     name = sys.argv[1] if len(sys.argv) > 1 else ""
     if name in sub and not Path(name).is_file():
         sub[name](args=sys.argv[2:], prog_name=f"newspaper-ocr {name}")
