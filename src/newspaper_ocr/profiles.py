@@ -168,12 +168,13 @@ PROFILES = {
     # nothing changes.
     # 2026-12-30g: a column too tall for the layout model to draw (75% of the page) is read to its end.  E15: 2.7%
     # of LoC's dictionary words were missed on 4 of 38 pages, whose columns stop three quarters of the way down.
-    # 2026-12-30h: a mostly foreign region with 5 or more different Latin-script words keeps them (on DP, 34 of 2,650
+    # 2026-12-30i: fewer lines read twice where a tall region's bands join (3 of 19 joins on Herald columns).
+    # 2026-12-30j: a mostly foreign region with 5 or more different Latin-script words keeps them (on DP, 34 of 2,650
     # blanked regions had real words), and taking bold out no longer glues two words ("**Sunday**Rev.", 58 of 10,487).
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30h"),
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30j"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30h", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30j", furniture=True),
 }
 
 
