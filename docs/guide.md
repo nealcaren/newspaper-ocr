@@ -908,7 +908,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`). With layout split out, a GPU job needs roughly one core per docTR process
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `mask_nested`). With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
 (`layout_s`, `detect_s`, `read_s`, `finish_wait_s`, `finish_s`...) and the requests in flight, which show where pages
@@ -919,6 +919,15 @@ whited out where they fall in a crop's 12-px pad, never inside its own box. A th
 but can't take in the first line below it. On Dangerous Press (47 silver pages, 2×) type F1 went 0.8290 → 0.8297
 and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
 before this read as unmasked, so `--no-mask-neighbours` to use them.
+
+**Headings inside other boxes** (`mask_nested`, off until tested on more pages; `--mask-nested`): an article's own
+headlines are whited out of its box's crop, but a headline or byline that joined another article, or that lies in an ad,
+was read from its own crop and again with the box around it. With this on, it is whited out of the larger box's crop.
+It applies to a heading with at least 80% of its box inside an article or ad box 1.3 times its size or more, and only
+when its top and bottom edges run through blank paper: blanking a box that cuts through a line would lose that line, so
+those (and headings printed white on black) are left, for `check-alto` to find the repeat in the finished text. The heading keeps its own
+place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
+crops, so crop shards with images must be made with the same value.
 
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):

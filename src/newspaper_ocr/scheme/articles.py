@@ -90,13 +90,56 @@ class Crop:
     jpeg: bytes
 
 
+#: :func:`nested_headings`: a heading is inside a box when this share of its area is...
+NESTED_INSIDE = 0.8
+#: ...the box is at least this many times its size...
+NESTED_LARGER = 1.3
+#: ...and at most this share of its top and bottom edges is ink (more, and the edge cuts through print).
+NESTED_EDGE_INK = 0.04
+
+
+def _clean_edges(page, box) -> bool:
+    """Whether a box's top and bottom edges run through blank paper.  An edge has 3 rows of pixels to be blank in.
+    Ink is darker than 0.6 of the paper, so on a dark ground every edge is ink."""
+    import numpy as np
+    x0, x1 = max(0, box.x0), min(page.width, box.x1)
+    around = page.crop((x0, max(0, box.y0 - 2), x1, min(page.height, box.y1 + 2))).convert("L")
+    a = np.asarray(around)
+    if a.size == 0:
+        return False
+    ink = (a < 0.6 * max(np.percentile(a, 90), 128)).mean(axis=1)
+    top, bottom = box.y0 - max(0, box.y0 - 2), box.y1 - max(0, box.y0 - 2)
+    return all(ink[max(0, y - 1):y + 2].min(initial=1) <= NESTED_EDGE_INK for y in (top, bottom))
+
+
+def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
+    """The boxes among *others* (regions of other articles) that are headlines or bylines inside *region*, an article
+    or ad box: each is read from its own crop, so *region*'s would read it a second time.  Only a heading whose top
+    and bottom edges are clear of print counts: blanking a box that cuts through a line would lose the line."""
+    if region.label not in ("article", AD):
+        return []
+    b, out = region.bbox, []
+    size = (b.x1 - b.x0) * (b.y1 - b.y0)
+    for h in others:
+        if h.label not in HEADS:
+            continue
+        c = h.bbox
+        area = max(1, (c.x1 - c.x0) * (c.y1 - c.y0))
+        inside = max(0, min(b.x1, c.x1) - max(b.x0, c.x0)) * max(0, min(b.y1, c.y1) - max(b.y0, c.y0))
+        if inside >= NESTED_INSIDE * area and size >= NESTED_LARGER * area and _clean_edges(page, c):
+            out.append((c.x0, c.y0, c.x1, c.y1))
+    return out
+
+
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None,
-          mask_neighbours: bool = False) -> list[Crop]:
+          mask_neighbours: bool = False, mask_nested: bool = False) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     *pad_frac* limits the pad above and below to that share of each box's height (see :func:`.reader.crop_jpeg`).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
-    inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it."""
+    inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
+    With *mask_nested*, a headline or byline of another article that lies inside an article or ad box is whited out of
+    that box's crop too (:func:`nested_headings`), so it is read once, from its own crop."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     out = []
     for i, art in enumerate(articles):
@@ -104,6 +147,8 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
             b = g.bbox
             heads = ([(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in art if h is not g and h.label in HEADS]
                      if mask and g.label == "article" else [])
+            if mask_nested:
+                heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
                                                                 pad_frac=pad_frac, neighbours=others)))
