@@ -895,7 +895,7 @@ text = pipe.ocr("page.jp2")
 ```
 
 Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
-rest, so options like `--backend` are refused beside it. Coordinates are in the pixels of the image you gave, also for a
+rest, so options like `--backend` are refused beside it (`--foreign-scripts` works). Coordinates are in the pixels of the image you gave, also for a
 JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
@@ -1246,6 +1246,19 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
   resolutions differ by more than 1%) is skipped, not written with shifted boxes.
 - gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
 - goes to its old relative path under `--outdir`.
+
+**With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
+server") instead of `--backend` and `--detector`, and also reads the masthead, running headers and page numbers, which
+`newsprint-2026` leaves out:
+
+```bash
+newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir batch_nc_foo_ver01_reocr/ --profile ndnp-2026 \
+    --server http://localhost:8000/v1 --shard 0/4 --log reocr-0.jsonl
+```
+
+Text read twice through overlapping boxes is removed against the old ALTO. Each command reads one page at a time, so
+run several shards beside one server to keep it busy, then `--skip-existing --copy-rest` once over the whole batch.
+Without `--server`, GLM-OCR runs in the same process. `--foreign-scripts` still works, for papers in other scripts.
 
 Pages without an old ALTO file are skipped and logged (`no_alto`). By default only the new ALTO files are written.
 `--copy-rest` writes a complete batch and updates the files that record the ALTO files' fixity:

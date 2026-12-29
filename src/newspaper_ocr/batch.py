@@ -108,12 +108,15 @@ def run_batch(
         for source in map(Path, inputs):
             for record in _run_source(pipe, source, outdir, fmt, pages, rotate, dpi,
                                       skip_existing, root):
+                stop = record.pop("_stop", None)           # raised once the page is logged
                 summary.counts[record["status"]] += 1
                 if log:
                     log.write(json.dumps(record) + "\n")
                     log.flush()
                 if on_page:
                     on_page(record)
+                if stop is not None:
+                    raise stop
     finally:
         if log:
             log.close()
@@ -165,7 +168,11 @@ def _run_page(pipe, task: _Page, load, skip_existing: bool) -> dict:
         tmp.write_text(result, encoding="utf-8")
         os.replace(tmp, task.output)
     except Exception as exc:  # one bad page must not end the run
-        return _record(task, "error", time.monotonic() - t0, error=exc)
+        from newspaper_ocr.recognizers.server import ServerFailing
+        record = _record(task, "error", time.monotonic() - t0, error=exc)
+        if isinstance(exc, ServerFailing):                 # a server that is down would fail them all
+            record["_stop"] = exc
+        return record
     regions = layout.regions
     return _record(
         task, "ok", time.monotonic() - t0,

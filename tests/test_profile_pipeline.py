@@ -12,6 +12,7 @@ from newspaper_ocr import Pipeline, profiles
 from newspaper_ocr.cli import main, run_profile
 from newspaper_ocr.formatters.alto import AltoFormatter
 from newspaper_ocr.profile_pipeline import ProfilePipeline
+from newspaper_ocr.recognizers.server import ServerFailing
 
 
 def _pipe(output="text", **settings):
@@ -69,9 +70,18 @@ def test_failures(run_out, tmp_path, caplog):
     _pipe().analyze(page)
     assert "1 of 11 regions could not be read" in caplog.text
     pipe = _pipe()
-    pipe.reader._post = lambda body: (_ for _ in ()).throw(OSError("refused"))
-    with pytest.raises(RuntimeError, match="is the server at http://h:1/v1 up"):
+    real, sent = pipe.reader._post, []
+
+    def dies(body):                                                         # after three regions (a failure is sent twice)
+        sent.append(1)
+        return real(body) if len(sent) <= 3 else 1 / 0
+    pipe.reader._post = dies
+    with pytest.raises(RuntimeError, match="of 11 regions could not be read: is the server at http://h:1/v1 up"):
         pipe.analyze(page)
+    with pytest.raises(ServerFailing, match="of the last 22 regions"):      # the next page: down for good
+        pipe.analyze(page)
+    pipe.reader._post = real
+    pipe.analyze(page)                                                      # back up: read again
     (tmp_path / "bad.png").write_bytes(b"not an image")
     with pytest.raises(OSError):
         _pipe().analyze(tmp_path / "bad.png")
@@ -127,13 +137,15 @@ def test_missing_extras_say_what_to_install(monkeypatch):
 def test_page_command(run_out, tmp_path, monkeypatch):
     made = []
 
-    def fake(name, server=None, output="text"):
-        made.append((name, server))
+    def fake(name, server=None, output="text", **over):
+        made.append((name, server, *over.values()))
         return _pipe(output)
     monkeypatch.setattr(Pipeline, "from_profile", fake)
     page, base = str(tmp_path / "src" / "page_01.png"), ["--profile", "newsprint-2026", "--server", "http://h:1/v1"]
     got = CliRunner().invoke(main, [*base, page])
     assert got.exit_code == 0 and G.COUNCIL in got.output and made == [("newsprint-2026", "http://h:1/v1")]
+    CliRunner().invoke(main, [*base, page, "--foreign-scripts", "none"])
+    assert made[-1] == ("newsprint-2026", "http://h:1/v1", "none")
     got = CliRunner().invoke(main, [*base, page, "--outdir", str(tmp_path / "o"), "-o", "alto", "--dpi", "150"])
     assert got.exit_code == 0, got.output
     monkeypatch.setattr(G.Server, "_post", lambda self, body: 1 / 0)
@@ -148,7 +160,7 @@ def test_page_command(run_out, tmp_path, monkeypatch):
     (["--profile", "newsprint-2026", "--no-residual", "--markup", "raw"], "--no-residual"),
     (["--server", "http://h:1/v1"], "--server needs --profile"),
     (["--profile", "newsprint-2026", "--server", ""], "it is empty"),
-    (["--profile", "nope"], "known: newsprint-2026"),
+    (["--profile", "nope"], "known: ndnp-2026, newsprint-2026"),
 ])
 def test_options_that_do_not_go_together(args, says):
     got = CliRunner().invoke(main, [*args, __file__])
@@ -160,3 +172,17 @@ def test_options_that_do_not_go_together(args, says):
 def test_run_refuses_server_options_with_the_local_reader(option, tmp_path):
     got = CliRunner().invoke(run_profile, ["--reader", "local", "--outdir", str(tmp_path), *option, __file__])
     assert got.exit_code == 2 and f"{option[0]} can't be used with --reader local" in got.output
+
+
+def test_a_dead_server_stops_a_batch(run_out, tmp_path, monkeypatch):
+    monkeypatch.setattr(G.Server, "_post", lambda self, body: 1 / 0)
+    monkeypatch.setattr(Pipeline, "from_profile", lambda name, server=None, output="text", **kw: _pipe(output))
+    pages = [str(tmp_path / f"p{i}.png") for i in range(4)]
+    for p in pages:
+        Image.new("RGB", G.SIZE, "white").save(p)
+    log = tmp_path / "log.jsonl"
+    got = CliRunner().invoke(main, ["--profile", "newsprint-2026", "--server", "http://h:1/v1", *pages, "--outdir",
+                                    str(tmp_path / "o"), "--log", str(log)])
+    assert got.exit_code == 1 and "Error: stopped: 22 of the last 22 regions" in got.output
+    recs = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [r["status"] for r in recs] == ["error", "error"] and "_stop" not in recs[1]      # not the other two

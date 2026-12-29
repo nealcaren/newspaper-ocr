@@ -20,18 +20,21 @@ PAD = CROP_PAD
 #: Labels that aren't read (as American Stories drops them); ads are read when asked for, one article each.
 SKIP = {"abandon", "figure", "masthead", "newspaper_header", "page_number", "photograph", "cartoon_or_advertisement"}
 AD = "cartoon_or_advertisement"
+#: The page's furniture, of those: read when asked for, each an article of its own.
+FURNITURE = {"masthead", "newspaper_header", "page_number"}
 #: Labels whose crops are headlines (the article's ``headline`` text).
 OPENS = {"title", "headline"}
 #: Labels that join the article box below them.
 HEADS = {"headline", "title", "author"}
 
 
-def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False) -> list[list]:
+def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False,
+             furniture: bool = False) -> list[list]:
     """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
     joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
     in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
     deck with no box below stands together.  Tables, captions and (with *ads*) ads are articles of their own;
-    mastheads, page numbers and pictures aren't read.  Each article lists its headlines (top first, a byline after a
+    pictures aren't read, nor (without *furniture*) mastheads, running headers and page numbers.  Each article lists its headlines (top first, a byline after a
     headline at the same height) and then its box.
 
     With *span_headlines*, a headline over several columns that start right below it
@@ -71,7 +74,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             owner[id(h)] = owner[id(best[1])] or best[1]
     arts = []
     for g in regions:                                   # reading order of the article boxes and loose items
-        if g.label in SKIP and not (ads and g.label == AD):
+        if g.label in SKIP and not (ads and g.label == AD) and not (furniture and g.label in FURNITURE):
             continue
         if g.label in HEADS and owner.get(id(g)) is not None:
             continue
@@ -191,14 +194,14 @@ def _clean_edges(page, box, region) -> bool:
 
 def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
     """The boxes among *others* (regions of other articles) that are headlines or bylines inside *region*, an article
-    or ad box: each is read from its own crop, so *region*'s would read it a second time.  Only a heading whose edges
+    or ad box (or a page number or running header inside a masthead): each is read from its own crop, so *region*'s
+    would read it a second time.  Only a heading whose edges
     are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
-    if region.label not in ("article", AD):
-        return []
+    inner = HEADS if region.label in ("article", AD) else FURNITURE if region.label in FURNITURE else ()
     b, out = region.bbox, []
     size = (b.x1 - b.x0) * (b.y1 - b.y0)
     for h in others:
-        if h.label not in HEADS:
+        if h.label not in inner:
             continue
         c = h.bbox
         area = max(1, (c.x1 - c.x0) * (c.y1 - c.y0))
@@ -236,7 +239,7 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
             if g.label == "article":
                 heads += [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in moved.get(id(g), ())
                           if not any(h is x for x in art)]
-            if mask_nested:
+            if mask_nested or g.label in FURNITURE:
                 heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
