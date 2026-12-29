@@ -30,8 +30,8 @@ COUNTS = ("regions", "words", "empty", "withheld", "flags", "late_dates")
 
 def _stem(rel: str) -> str:
     """A page's path in the tree without its image's extension (``a/page.001.jp2`` -> ``a/page.001``)."""
-    from newspaper_ocr.scheme.runner import _rel_stem
-    return Path(_rel_stem(rel, "/tree")).relative_to("/tree").as_posix()
+    from newspaper_ocr.runner import rel_stem
+    return Path(rel_stem(rel, "/tree")).relative_to("/tree").as_posix()
 
 
 def tree_pages(site) -> list[str]:
@@ -45,7 +45,7 @@ def tree_pages(site) -> list[str]:
 
 def _alto(stem: Path):
     """The page's newspaper-ocr ALTO as (path, text), or None: LoC's own may lie beside it."""
-    from newspaper_ocr.scheme.fixes import is_our_pixel_alto
+    from newspaper_ocr.fixes import is_our_pixel_alto
     for ext in ALTO:
         p = stem.with_name(stem.name + ext)
         if p.is_file():
@@ -86,9 +86,9 @@ def _holds(words: list[tuple], text: list[str], norm) -> bool:
 def _same_words(doc: dict, words: dict | None, blocks: list | None) -> list[str]:
     """Problems: regions whose words aren't the same in the page JSON, words.json and the ALTO (its parsed *blocks*)."""
     from newspaper_ocr.formatters.alto import xml_text
-    from newspaper_ocr.verdict import _norm
+    from newspaper_ocr.verdict import norm_word
     bad = []
-    norm = lambda t: _norm(xml_text(t))
+    norm = lambda t: norm_word(xml_text(t))
     texts = {i: [norm(t) for t in xml_text(r.get("text") or "").split()] for i, r in enumerate(doc["regions"])
              if xml_text(r.get("text") or "").strip()}
     first = lambda ids: f" (region {ids[0]}{', ...' if len(ids) > 1 else ''})"
@@ -143,7 +143,7 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
     """One page's record: ``page``, ``problems`` (a list, empty when it is sound), and its counts (:data:`COUNTS`)
     with ``late``, the late dates' text.  *page* is its path under *site* without extension; *page_path*, when given,
     is what its JSON must say."""
-    from newspaper_ocr.page_checks import _parse, suspect_lines
+    from newspaper_ocr.page_checks import parse_alto, suspect_lines
     stem, bad = Path(site) / page, []
     rec = dict(page=page, problems=bad)
     doc = words = alto = blocks = None
@@ -210,7 +210,7 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
             bad.append("the ALTO has a Page or String without its size and place")
         else:
             try:                                      # as the fixers read it: whole numbers, words with text
-                blocks = _parse(found[1])
+                blocks = parse_alto(found[1])
                 date = _issue_date(page)
                 late = [x["text"] for x in suspect_lines(found[1], date) if x["reason"] == "later_date"] if date else []
                 rec.update(late_dates=len(late), late=late)

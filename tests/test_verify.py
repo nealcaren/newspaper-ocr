@@ -7,8 +7,8 @@ from PIL import Image
 
 from newspaper_ocr.cli import verify_tree
 from newspaper_ocr.models import BBox, Region
-from newspaper_ocr.scheme.outputs import page_outputs
-from newspaper_ocr.scheme.reader import Read
+from newspaper_ocr.outputs import page_outputs
+from newspaper_ocr.recognizers.server import Read
 from newspaper_ocr.verify import check_page, compare, verify
 from newspaper_ocr.word_geometry import DetWord
 

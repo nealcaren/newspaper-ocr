@@ -1,0 +1,158 @@
+"""Named, versioned settings for the scheme: one name sets every value, and each output records it.
+
+``newsprint-2026`` is as-reocr's production scheme (``gated/METHODS_hfocr.md``): AS YOLO with boxes kept, ads read,
+American Stories articles with their own headlines masked, 12-px grey crops, GLM-OCR on vLLM (MTP 2,
+``--max-num-seqs 512``, 384 requests in flight), 1000-px bands, 250-px strip re-reads, the reply capped by crop area,
+implausible text left out, duplicates removed against LoC's words where a page has them, docTR word positions
+(fast_base inside the regions, the 1865-1870 reader pinned).  ``scale`` is the one value set per collection until
+``auto`` is calibrated: 1 for Chronicling America's JP2s (words ~19 px tall), 2 for Dangerous Press (~15 px; type F1
+against silver 0.803 -> 0.829).
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, replace
+
+RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68c86176e6946"
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    version: str
+    # the page image: a JPEG 2000 read at this reduce level (LoC JP2s at 1: ~3,850 px tall, as as-reocr read them)
+    jp2_reduce: int = 1
+    # layout and articles
+    ads: bool = True
+    mask: bool = True
+    reach: float = 150
+    pad: int = 12
+    pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
+    mask_neighbours: bool = True                # other regions whited out in a crop's pad (not its own box)
+    # reading
+    model: str = "glm-ocr"                      # the server's --served-model-name
+    model_id: str = "zai-org/GLM-OCR"
+    prompt: str = "Text Recognition:"
+    scale: int | str = 1                        # or "auto": 2 when the page's words are under upscale_below_px tall
+    upscale_below_px: float = 17
+    measure_regions: int = 3                    # "auto": text height from docTR detection on the largest articles
+    measure_per: str = "issue"                  # "issue": once per folder (a page's parent path), or "page"
+    measure_method: str = "detection:articles"  # article regions only; word boxes >= 1.5x as wide as tall
+    band: int = 1000
+    overlap: int = 60
+    small: int = 250
+    small_overlap: int = 30
+    concurrency: int = 384
+    # serving (vllm serve)
+    mtp_tokens: int = 2
+    max_num_seqs: int = 512
+    gpu_memory_utilization: float = 0.85
+    # after reading
+    markup: str = "plain"                       # "plain": GLM's markdown/LaTeX to plain text (raw read kept); "keep"
+    foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
+    trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
+    blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
+    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
+                                                # (docTR words: experimental, precision 0.37 against LoC's runs)
+    det_arch: str = "fast_base"
+    reco_arch: str = RECO3
+    word_scope: str = "regions"
+    # added later (last, so positional arguments keep their meaning)
+    span_headlines: bool = False                # a headline spans every column that starts right below it
+    mask_nested: bool = False                   # another article's heading inside a box whited out of its crop
+    messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
+
+    def __post_init__(self):
+        if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
+                                         and self.scale >= 1)):
+            raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
+        import math
+        if self.measure_per not in ("issue", "page"):
+            raise ValueError(f'measure_per must be "issue" or "page"; got {self.measure_per!r}')
+        if isinstance(self.measure_regions, bool) or not isinstance(self.measure_regions, int) or self.measure_regions < 1:
+            raise ValueError(f"measure_regions must be a whole number >= 1; got {self.measure_regions!r}")
+        if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
+                                              and self.pad_frac >= 0):
+            raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
+        if self.markup not in ("plain", "keep"):
+            raise ValueError(f'markup must be "plain" or "keep"; got {self.markup!r}')
+        if self.foreign_scripts not in ("all", "cjk", "none"):
+            raise ValueError(f'foreign_scripts must be "all", "cjk" or "none"; got {self.foreign_scripts!r}')
+
+    def scale_for(self, word_heights) -> int:
+        """The crop enlargement for a page: the profile's *scale*, or with ``"auto"`` 2 when the median height of the
+        page's detected words (3+ characters) is under *upscale_below_px*, else 1.
+
+        Provisional, from one collection on each side: Dangerous Press words are ~15 px (p90 20) and 2x crops gain
+        2.6 points of type F1 for 24% more reading time; E15's 1865-1890 Chronicling America words are ~19 px (p10 18)
+        and 2x gains 0.2 points of LoC dictionary words found for 2.2x the time.  17 px is the midpoint."""
+        if self.scale != "auto":
+            return self.scale
+        import statistics
+        hs = list(word_heights)
+        return 2 if hs and statistics.median(hs) < self.upscale_below_px else 1
+
+    def with_(self, **kw) -> "Profile":
+        """The profile with some values changed (recorded as such: see :meth:`settings`)."""
+        bad = set(kw) - set(asdict(self))
+        if bad:
+            raise ValueError(f"unknown profile settings {sorted(bad)}")
+        return replace(self, **kw)
+
+    def settings(self) -> dict:
+        """Every value, and which differ from the named profile's."""
+        base = PROFILES.get(self.name)
+        changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
+        return dict(asdict(self), changed=changed)
+
+    def pipeline(self) -> dict:
+        """The ``pipeline`` block of the site JSON."""
+        return dict(profile=self.name, version=self.version,
+                    layout_model="American Stories YOLO (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
+                    word_model=f"docTR {self.det_arch} + {self.reco_arch.split('@')[0].removeprefix('hf:')}",
+                    settings=self.settings())
+
+    def alto_settings(self, scale: int | None = None) -> str:
+        """One line for ALTO's ``processingStepSettings`` (*scale*: the page's, with ``"auto"``)."""
+        s = self.settings()
+        changed = ", ".join(f"{k}={v}" for k, v in s["changed"].items())
+        used = f"{self.scale}x" if self.scale != "auto" else f"auto ({scale}x on this page)" if scale else "auto"
+        return (f"Profile {self.name} ({self.version}): crops scaled {used}, {self.band}-px bands, "
+                f"{self.small}-px strip re-reads, reply capped by crop area" + (f"; changed: {changed}" if changed else ""))
+
+    def vllm_command(self, port: int = 8000, gpu_memory: float | None = None) -> str:
+        """The ``vllm serve`` command the profile was measured with (vLLM 0.31+).  *gpu_memory* overrides its GPU
+        memory share: with docTR on the same GPU, about 0.7 (and docTR capped near 0.2)."""
+        return (f"vllm serve {self.model_id} --served-model-name {self.model} --port {port} "
+                f"--speculative-config '{{\"method\": \"mtp\", \"num_speculative_tokens\": {self.mtp_tokens}}}' "
+                f"--gpu-memory-utilization {gpu_memory or self.gpu_memory_utilization} --max-model-len 16384 "
+                f"--max-num-seqs {self.max_num_seqs} --limit-mm-per-prompt '{{\"image\": 1}}'")
+
+
+PROFILES = {
+    # 2026-12-29: pad_frac 0.5 (DP 47 silver pages: type F1 0.8290 -> 0.8292, headlines doubling a neighbour's line
+    # 12.0% -> 8.5%); text heights for "auto" measured at layout.
+    # 2026-12-29b: pad_frac off again: on chicago-defender-003 (447 pages) tight pads cut datelines mid-line and GLM
+    # finished them with invented years ("March 21, 2014"): 31 dates later than the issue against 10.  Heights for
+    # "auto" from docTR detection on the 3 largest articles, once per issue.
+    # 2026-12-29c: mask_neighbours on: other regions whited out in a crop's 12-px pad.  DP 47 silver pages (2x):
+    # type F1 0.8290 -> 0.8297, heading spills 42 -> 1; chicago-defender-003: spills 4,106 -> 44, dates later than
+    # the issue 18 -> 14; E15 (1x): neutral (LoC dictionary words 0.8421 -> 0.8422, spills 5 -> 1).
+    # 2026-12-30: foreign scripts handled as the page command does ("all": on a Latin-script page a region mostly in
+    # a non-Latin script is blanked, stray characters are stripped), never ported from as-reocr before; on DP a
+    # near-blank page read "1. 什么是区块链?" twenty times.
+    # 2026-12-30b: markup "plain": GLM's markdown and LaTeX (**bold**, # headings, \frac, tables) converted as the
+    # page command does; the scheme never had it (DP sample: **bold** on 1.9% of pages, LaTeX 0.9%).
+    # 2026-12-30c: the model's messages removed while reading (check-alto's detection, after word placement; DP had
+    # 7,903 such regions), and the heading-spill trim on (neighbour masking leaves ~1% of spill; the trim, with its
+    # last-line guard, took 30 of 30 right).  Default output is now what the DP final pass makes.
+    # 2026-12-30d: more kinds of message: "[Image of ...]" lines and invented reading exercises ("1. What is the purpose
+    # of the image?"), rare on DP (~0.6 regions per 1,000 pages have the exercise).  The DP final pass
+    # (5e1a980) is without them.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30d"),
+}
+
+
+def get(name: str, **overrides) -> Profile:
+    if name not in PROFILES:
+        raise ValueError(f"unknown profile {name!r}; known: {sorted(PROFILES)}")
+    return PROFILES[name].with_(**overrides) if overrides else PROFILES[name]

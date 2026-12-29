@@ -1,12 +1,12 @@
-"""A read page's files (newspaper_ocr.scheme.outputs)."""
+"""A read page's files (newspaper_ocr.outputs)."""
 import json
 import re
 
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
-from newspaper_ocr.scheme.outputs import page_outputs
-from newspaper_ocr.scheme.reader import Read
+from newspaper_ocr.outputs import page_outputs
+from newspaper_ocr.recognizers.server import Read
 from newspaper_ocr.word_geometry import DetWord
 
 

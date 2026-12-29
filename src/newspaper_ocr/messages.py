@@ -43,7 +43,7 @@ Two ways in, by what is known about the region:
 
 * :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
   picture-description lines go.
-* :func:`find`, from its words as placed, with what the word detector saw (the scheme, ``scheme-fix --messages``,
+* :func:`find`, from its words as placed, with what the word detector saw (the scheme, ``fix --messages``,
   ``check-alto``).  The same go, but only if the detector did not find them on the page.  Since it can tell, it also
   takes what comes with a message: a sentence that goes on about the image, a list the model ran on with, rules and
   list numbers left over.
@@ -277,7 +277,7 @@ def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
 
 def find(toks: list) -> list[tuple[int, int]]:
     """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
-    tokens (:func:`~newspaper_ocr.page_checks._parse`): their printed ``line`` and their ``words``, each with its
+    tokens (:func:`~newspaper_ocr.page_checks.parse_alto`): their printed ``line`` and their ``words``, each with its
     ``text`` and the word detector's support for it (``wc``)."""
     known = known_messages()
     text = [t.words[0].full or t.words[0].text for t in toks]

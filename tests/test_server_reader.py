@@ -1,9 +1,9 @@
-"""The scheme's server reader (newspaper_ocr.scheme.reader): bands, the reply cap, strip re-reads, enlargement."""
+"""The scheme's server reader (newspaper_ocr.recognizers.server): bands, the reply cap, strip re-reads, enlargement."""
 import io
 
 from PIL import Image
 
-from newspaper_ocr.scheme import reader as R
+from newspaper_ocr.recognizers import server as R
 
 LOOP = "the same words again " * 40
 

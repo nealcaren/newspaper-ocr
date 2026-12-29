@@ -134,7 +134,7 @@ class Reads:
         self.concurrency = reader.concurrency if reader is not None else 4
 
     def read_all(self, crops, executor=None, scales=None, max_error_share=None):
-        from newspaper_ocr.scheme.reader import Read
+        from newspaper_ocr.recognizers.server import Read
         if not crops:
             return []
         if self.reader is None:
@@ -199,8 +199,9 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
     """The pages written each way under *outdir*, masked for comparison.  Returns the pages that failed (they get no
     files) and why."""
     failed = []
-    from newspaper_ocr.scheme import fixes, runner
-    from newspaper_ocr.scheme import profile as P
+    from newspaper_ocr import fixes
+    from newspaper_ocr import runner
+    from newspaper_ocr import profiles as P
     known = {f.name for f in dataclasses.fields(P.Profile)}
     for name, extra in VARIANTS.items():
         extra = {k: v for k, v in extra.items() if k in known}
@@ -220,8 +221,8 @@ def _write_all(shard: Path, outdir: Path, settings: dict, reader, words, input_r
 
 
 def _live_reader(url, settings):
-    from newspaper_ocr.scheme import profile as P
-    from newspaper_ocr.scheme.reader import ServerReader
+    from newspaper_ocr import profiles as P
+    from newspaper_ocr.recognizers.server import ServerReader
     p = P.get("newsprint-2026", **settings)
     return ServerReader(url, model=p.model, prompt=p.prompt, scale=1 if p.scale == "auto" else p.scale, band=p.band,
                         overlap=p.overlap, small=p.small, small_overlap=p.small_overlap, concurrency=p.concurrency)
@@ -231,8 +232,8 @@ def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhos
            detector=None, reader=None, words=None) -> dict:
     """Record *pages* (or the pages of *parquet* shards) into the new folder *out*; its ``meta.json``."""
     import PIL
-    from newspaper_ocr.scheme import profile as P
-    from newspaper_ocr.scheme import runner
+    from newspaper_ocr import profiles as P
+    from newspaper_ocr import runner
     out, settings = Path(out), dict(settings or {})
     prof = P.get("newsprint-2026", **settings)
     if out.exists() and any(out.iterdir()):
@@ -274,7 +275,7 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
     new folder to leave the new files in.  *update* makes the new files the expected ones, after a change of output
     that was meant (the model's side of the recording stays as it is, so no GPU is needed)."""
     from PIL import Image
-    from newspaper_ocr.scheme import runner
+    from newspaper_ocr import runner
     rec = Path(rec)
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
     sizes = meta["sizes"]

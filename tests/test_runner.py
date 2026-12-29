@@ -1,4 +1,4 @@
-"""The scheme's profile and batch runner (newspaper_ocr.scheme.profile, .runner)."""
+"""The scheme's profile and batch runner (newspaper_ocr.profiles, .runner)."""
 import base64
 import io
 import json
@@ -8,9 +8,9 @@ import pytest
 from PIL import Image, ImageDraw
 
 from newspaper_ocr.models import BBox, PageLayout, Region
-from newspaper_ocr.scheme import profile as P
-from newspaper_ocr.scheme import runner
-from newspaper_ocr.scheme.reader import ServerReader
+from newspaper_ocr import profiles as P
+from newspaper_ocr import runner
+from newspaper_ocr.recognizers.server import ServerReader
 from newspaper_ocr.word_geometry import DetWord
 
 BODY = "The council met last night and voted bonds for the new bridge"
@@ -120,7 +120,7 @@ def test_scale_and_layout_errors(tmp_path):
 
 
 def test_server_failure_stops_the_run(tmp_path):
-    from newspaper_ocr.scheme.reader import ServerFailing
+    from newspaper_ocr.recognizers.server import ServerFailing
     pages = _pages(tmp_path, 12)                                      # 24 regions: past the guard's first 20
 
     class Dead(Server):
@@ -166,7 +166,7 @@ def test_loc_duplicates(tmp_path):
 def test_cli(tmp_path, monkeypatch):
     from click.testing import CliRunner
     from newspaper_ocr import cli
-    res = CliRunner().invoke(cli.scheme, ["--outdir", str(tmp_path), "--print-vllm-command", "--scale", "2"])
+    res = CliRunner().invoke(cli.run_profile, ["--outdir", str(tmp_path), "--print-vllm-command", "--scale", "2"])
     assert res.exit_code == 0 and res.output.startswith("vllm serve zai-org/GLM-OCR")
     seen = {}
 
@@ -175,11 +175,11 @@ def test_cli(tmp_path, monkeypatch):
         return runner.Summary()
     monkeypatch.setattr(runner, "run", fake_run)
     pages = _pages(tmp_path, 2)
-    res = CliRunner().invoke(cli.scheme, [str(pages[0]), str(pages[1]), "--outdir", str(tmp_path / "o"), "--scale", "2",
+    res = CliRunner().invoke(cli.run_profile, [str(pages[0]), str(pages[1]), "--outdir", str(tmp_path / "o"), "--scale", "2",
                                           "--shard", "1/2", "--no-words", "--server", "http://gpu:9000/v1"])
     assert res.exit_code == 0, res.output
     assert seen["scale"] == 2 and seen["shard"] == (1, 2) and seen["words"] is None and seen["server"] == "http://gpu:9000/v1"
-    assert CliRunner().invoke(cli.scheme, ["--outdir", str(tmp_path)]).exit_code != 0     # no pages
+    assert CliRunner().invoke(cli.run_profile, ["--outdir", str(tmp_path)]).exit_code != 0     # no pages
 
 
 def test_names_collisions_and_reduce(tmp_path):
@@ -222,7 +222,7 @@ def test_rewrite_replaces_marker_last(tmp_path):
     class Boom(Server):
         def _post(self, body):
             return {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]}
-    import newspaper_ocr.scheme.outputs as O
+    import newspaper_ocr.outputs as O
     orig = O.page_outputs
     try:
         def broken(*a, **k):
@@ -493,12 +493,12 @@ def test_cli_split(tmp_path, monkeypatch):
     pages = _pages(tmp_path, 2)
     seen = {}
     monkeypatch.setattr(runner, "write_crops", lambda pages, dest, prof, **kw: seen.update(dest=dest, **kw) or {"ok": 2})
-    res = CliRunner().invoke(cli.scheme, [str(pages[0]), str(pages[1]), "--layout-only", "--crops-out",
+    res = CliRunner().invoke(cli.run_profile, [str(pages[0]), str(pages[1]), "--layout-only", "--crops-out",
                                           str(tmp_path / "c.parquet"), "--workers", "3"])
     assert res.exit_code == 0, res.output
     assert seen["workers"] == 3
-    assert CliRunner().invoke(cli.scheme, [str(pages[0]), "--layout-only"]).exit_code != 0       # no --crops-out
-    assert CliRunner().invoke(cli.scheme, [str(pages[0])]).exit_code != 0                         # no --outdir
+    assert CliRunner().invoke(cli.run_profile, [str(pages[0]), "--layout-only"]).exit_code != 0       # no --crops-out
+    assert CliRunner().invoke(cli.run_profile, [str(pages[0])]).exit_code != 0                         # no --outdir
 
 
 def test_split_keeps_rel_paths_and_checks(tmp_path):
@@ -598,8 +598,8 @@ def test_unsafe_paths_and_own_alto(tmp_path):
 def test_rel_stem_stays_inside(tmp_path):
     for bad in ("../x.jpg", "/x.jpg", "..jpg", ".", "a/../../b.jpg", ""):
         with pytest.raises(ValueError):
-            runner._rel_stem(bad, tmp_path / "out")
-    assert runner._rel_stem("a/b/page_01.jpg", tmp_path / "out") == str(tmp_path / "out" / "a" / "b" / "page_01")
+            runner.rel_stem(bad, tmp_path / "out")
+    assert runner.rel_stem("a/b/page_01.jpg", tmp_path / "out") == str(tmp_path / "out" / "a" / "b" / "page_01")
 
 
 def test_out_of_memory_retries_at_half_batch():
@@ -787,10 +787,10 @@ def test_pad_frac_none_on_cli_and_measure_regions(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(runner, "run", lambda pages, outdir, prof, server, **kw: seen.update(prof=prof) or runner.Summary())
     pages = _pages(tmp_path, 1)
-    res = CliRunner().invoke(cli.scheme, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "none"])
-    assert res.exit_code == 0, res.output and seen["prof"].pad_frac is None
+    res = CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "none"])
+    assert res.exit_code == 0, res.output
     assert seen["prof"].pad_frac is None
-    assert CliRunner().invoke(cli.scheme, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "x"]).exit_code != 0
+    assert CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "x"]).exit_code != 0
     for bad in (0, -1, 2.5, True):
         with pytest.raises(ValueError):
             P.get("newsprint-2026", measure_regions=bad)
@@ -826,7 +826,7 @@ def test_measurement_in_its_own_pool(tmp_path, monkeypatch):
 def test_limit_threads_sets_loaded_pools():
     import subprocess
     import sys
-    code = ("import torch; from newspaper_ocr.scheme import runner; runner._limit_threads(1); import os; "
+    code = ("import torch; from newspaper_ocr import runner; runner._limit_threads(1); import os; "
             "print(torch.get_num_threads(), os.environ['OMP_NUM_THREADS'])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.stdout.split()[-2:] == ["1", "1"], out.stderr[-500:]   # in its own process: nothing leaks here

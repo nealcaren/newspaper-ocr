@@ -4,8 +4,9 @@ from types import SimpleNamespace as NS
 
 from newspaper_ocr import verdict as V
 from newspaper_ocr.formatters.alto import UNWRITTEN
-from newspaper_ocr.scheme import fixes, reader
-from newspaper_ocr.scheme.reader import Read
+from newspaper_ocr import fixes
+from newspaper_ocr.recognizers import server as reader
+from newspaper_ocr.recognizers.server import Read
 
 
 def _region(label, *box):
