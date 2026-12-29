@@ -131,6 +131,36 @@ def _tail_words(wreg, k: int):
     return flat[-k:] if k <= len(flat) else None
 
 
+def foreign_fixes(texts: dict, scripts="all") -> dict:
+    """{key: (new text, fix)} for a page's reads (*texts*: {key: text}) under the page command's foreign-script
+    policy: on a page whose letters are mostly Latin (fewer foreign letters than its own), a region that is mostly
+    foreign script is blanked (``foreign_script``) and one with a few foreign characters in its text loses them
+    (``foreign_strip``; Cyrillic look-alikes are fixed in place).  Latin-script languages (Spanish, French, German)
+    are never foreign.  A page mostly in a foreign script is left as it is."""
+    from newspaper_ocr.script_filter import (_page_counts, fix_homoglyphs, is_mostly_foreign, patterns,
+                                              resolve_scripts, strip_foreign)
+    from types import SimpleNamespace
+    p = patterns(resolve_scripts(scripts))
+    if p.foreign is None:
+        return {}
+    page = SimpleNamespace(regions=[SimpleNamespace(text=t) for t in texts.values()])
+    foreign, latin = _page_counts(page, p)           # the page command's count, exactly
+    if foreign >= latin:
+        return {}
+    out = {}
+    for k, t in texts.items():
+        if not t or not p.foreign.search(t):
+            continue
+        fixed = fix_homoglyphs(t, p.scripts)
+        if is_mostly_foreign(fixed, scripts=p.scripts):
+            out[k] = ("", "foreign_script")
+        else:
+            new = strip_foreign(fixed, p.scripts)
+            if new != t:
+                out[k] = (new, "foreign_strip")
+    return out
+
+
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
@@ -142,7 +172,7 @@ def _trimmed_before(r: dict) -> bool:
 
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
-             describe: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             describe: bool = False, foreign: bool = False) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
@@ -151,18 +181,45 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
         return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
-                                      if (trim or describe) else [])
+                                      if (trim or describe or foreign) else [])
     # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
-    # which includes regions since blanked as "described")
+    # which includes regions this fixer blanked since; regions blanked while reading never had a block)
     block_of, n = {}, 0
     for i, r in enumerate(regions):
-        if (r.get("text") or "").strip() or r.get("status") == "described":
+        if (r.get("text") or "").strip() or r.get("blanked_after"):   # blanked by this fixer: its block was numbered
             n += 1
             block_of[i] = f"TB.{n}"
     try:
         blocks = _alto_blocks(alto)
     except Exception as e:  # noqa: BLE001 - an ALTO that doesn't parse: the page is left alone
         return doc, words_doc, alto, [dict(kind="page", skipped=f"ALTO doesn't parse: {e}")]
+    def blank(i, r, kind, status):
+        """Blank region *i* in all three files if its words and ALTO strings are its text; else report it."""
+        wreg = _words_of(words_doc, i)
+        ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+        toks = [_norm(t) for t in r["text"].split()]
+        strings = blocks.get(block_of.get(i))
+        # either file may have lost the region already (a run interrupted before the page JSON was written)
+        if (wreg is not None and [_norm(w[4]) for w in ws] != toks) or \
+                (strings is not None and [_norm(c) for _, c, _ in strings] != toks):
+            changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match"))
+            return
+        changes.append(dict(region=i, kind=kind, text=r["text"]))
+        _record_fix(r, kind)
+        r["text"], r["status"], r["blanked_after"] = "", status, True
+        words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
+        nonlocal alto
+        if strings:
+            alto = _drop_block(alto, block_of[i])
+
+    if foreign:                                      # a region mostly in a foreign script (a few stray characters
+        fx = foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})   # are only reported)
+        for i, (new, kind) in sorted(fx.items()):
+            if kind == "foreign_script":
+                blank(i, regions[i], "foreign_script", "foreign_script")
+            else:
+                changes.append(dict(region=i, kind="foreign_strip", skipped="stray characters: not rewritten",
+                                    text=regions[i]["text"]))
     if trim:
         for i, k in sorted(find_spills(regions).items()):
             r = regions[i]
@@ -202,17 +259,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
             share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 100) / len(ws)) if ws else None
             if is_description(r.get("text", ""), r.get("label", ""), share):
-                toks = [_norm(t) for t in r["text"].split()]
-                strings = blocks.get(block_of.get(i))
-                if [_norm(w[4]) for w in ws] != toks or [_norm(c) for _, c, _ in (strings or [])] != toks:
-                    changes.append(dict(region=i, kind="described", skipped="words or ALTO don't match"))
-                    continue
-                changes.append(dict(region=i, kind="described", text=r["text"]))
-                _record_fix(r, "described")
-                r["text"], r["status"] = "", "described"
-                words_doc["regions"] = [x for x in words_doc["regions"] if x.get("i") != i]
-                if strings:
-                    alto = _drop_block(alto, block_of[i])
+                blank(i, r, "described", "described")
     return doc, words_doc, alto, changes
 
 
@@ -254,7 +301,8 @@ def _write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None) -> dict:
+def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None,
+             foreign: bool = False) -> dict:
     """Fix every page under *site* (``page_NN.json`` with ``page_NN.words.json`` and ``page_NN.xml`` or
     ``.alto.xml`` beside it), rewriting the three files atomically unless *dry_run*.  *report* (a file) gets one JSON
     line per change.  Returns counts."""
@@ -275,7 +323,7 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             words = json.loads(wp.read_text(encoding="utf-8")) if wp.exists() else None
             alto = ap.read_text(encoding="utf-8") if ap else None
             counts["pages"] += 1
-            doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe)
+            doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe, foreign=foreign)
             done = [c for c in changes if "skipped" not in c]
             counts["spill"] += sum(c["kind"] == "spill" for c in done)
             counts["spill_words"] += sum(c.get("k", 0) for c in done if c["kind"] == "spill")
@@ -284,6 +332,11 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             counts["described"] += sum(c["kind"] == "described" for c in done)
             counts["described_skipped"] = counts.get("described_skipped", 0) + sum(
                 c["kind"] == "described" and "skipped" in c for c in changes)
+            if foreign:
+                for kk in ("foreign_script", "foreign_strip"):
+                    counts[kk] = counts.get(kk, 0) + sum(c["kind"] == kk and "skipped" not in c for c in changes)
+                    counts[kk + "_skipped"] = counts.get(kk + "_skipped", 0) + sum(
+                        c["kind"] == kk and "skipped" in c for c in changes)
             if out:
                 for c in changes:
                     out.write(json.dumps(dict(page=str(jp), **c), ensure_ascii=False) + "\n")

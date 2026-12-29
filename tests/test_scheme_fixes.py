@@ -132,10 +132,18 @@ def test_dry_run_and_descriptions(tmp_path):
     assert doc["regions"][1]["raw_text"] == desc and doc["regions"][1]["fixes"] == ["described"]
     assert [r["i"] for r in json.loads((d / "page_01.words.json").read_text())["regions"]] == [0]
     assert (d / "page_01.xml").read_text().count("<TextBlock ") == 1
-    # its ALTO gone already (not this page's): left alone
+    # its ALTO block gone already (a run interrupted before the JSON was written): finished
     (d / "page_01.json").write_text(json.dumps(out["json"]))
     (d / "page_01.words.json").write_text(json.dumps(out["words"]))
     (d / "page_01.xml").write_text(F._drop_block(out["alto"], "TB.2"))
+    assert F.fix_tree(tmp_path / "site", trim=False, describe=True)["described"] == 1
+    assert [r["i"] for r in json.loads((d / "page_01.words.json").read_text())["regions"]] == [0]
+    # words that aren't the region's text: left alone
+    words = json.loads(json.dumps(out["words"]))
+    words["regions"][1]["lines"][0][0][4] = "zzz"
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(words))
+    (d / "page_01.xml").write_text(out["alto"])
     assert F.fix_tree(tmp_path / "site", trim=False, describe=True)["described"] == 0
 
 
@@ -211,3 +219,39 @@ def test_description_rule_spares_printed_copy():
     assert not F.is_description("THE PICTURE SHOWS A MAN WITH A HAT.", ad, 0.0)          # capitals: printed
     assert not F.is_description("A farm scene with a barn,\na house and a fence.", ad, 0.0)  # two lines
     assert F.is_description("A farm scene with a barn, a house, and a fence.", ad, 0.0)
+
+
+def test_foreign_fixes_policy():
+    body = "The council met last night and voted on the new bridge bonds for the city."
+    texts = {"a": body, "b": "1. 什么是区块链? 2. 区块链是什么? 3. 什么是区块链?", "c": "Steam船 are on the way",
+             "d": "El señor García llegó ayer à Paris für München."}
+    fx = F.foreign_fixes(texts)
+    assert fx["b"] == ("", "foreign_script") and fx["c"] == ("Steam are on the way", "foreign_strip")
+    assert "a" not in fx and "d" not in fx                              # Latin-script languages are never foreign
+    assert F.foreign_fixes(texts, "none") == {}
+    assert F.foreign_fixes({"x": "中国人民共和国北京市朝阳区", "y": "abc"}) == {}   # a page mostly foreign: left
+
+
+def test_fixer_blanks_foreign_regions(tmp_path):
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
+            [Region(bbox=BBox(100, 140, 800, 400), image=None, label="article")]]
+    cjk = "什么是区块链 区块链是什么"
+    det = Det(_words(BODY, 105, 105) + _words(cjk, 105, 150))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read(BODY), (1, 0): Read(cjk)}, det)
+    d = tmp_path / "site" / "p"
+    d.mkdir(parents=True)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    assert F.fix_tree(tmp_path / "site", trim=False)["spill"] == 0        # off unless asked
+    counts = F.fix_tree(tmp_path / "site", trim=False, foreign=True)
+    assert counts["foreign_script"] == 1
+    doc = json.loads((d / "page_01.json").read_text())
+    r = doc["regions"][1]
+    assert r["status"] == "foreign_script" and r["text"] == "" and r["raw_text"] == cjk and r["fixes"] == ["foreign_script"]
+    assert (d / "page_01.xml").read_text().count("<TextBlock ") == 1
+    assert F.fix_tree(tmp_path / "site", trim=False, foreign=True)["foreign_script"] == 0
+    assert r["blanked_after"] is True
+    # a later spill trim still finds the headline's block (TB.1) and the blanked region's numbering holds
+    alto = (d / "page_01.xml").read_text()
+    assert 'ID="TB.1"' in alto
