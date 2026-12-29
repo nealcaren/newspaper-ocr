@@ -931,3 +931,24 @@ def test_span_headlines_is_off_and_a_layout_setting(tmp_path):
     assert len(list(runner._shard_pages([shard], P.get("newsprint-2026")))) == 1
     with pytest.raises(ValueError, match="span_headlines"):
         list(runner._shard_pages([shard], P.get("newsprint-2026", span_headlines=True)))
+
+
+def test_foreign_script_step(tmp_path):
+    pages = _pages(tmp_path, 1)
+
+    class Cjk(Server):
+        def _post(self, body):
+            url = body["messages"][0]["content"][0]["image_url"]["url"]
+            h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).height
+            text = "什么是区块链 区块链是什么" if h < 100 else BODY
+            return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+    for policy, want in (("none", "什么是区块链 区块链是什么"), ("all", "")):
+        out = tmp_path / policy
+        runner.run(pages, out, P.get("newsprint-2026", foreign_scripts=policy), workers=0, detector=Det(),
+                   reader=Cjk(concurrency=2), words=Words())
+        r = json.loads((out / "0000.json").read_text())["regions"][0]
+        assert r["text"] == want
+        if policy == "all":
+            assert r["status"] == "foreign_script" and r["fixes"] == ["foreign_script"]
+    with pytest.raises(ValueError):
+        P.get("newsprint-2026", foreign_scripts="latin")

@@ -1160,6 +1160,14 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                 # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
                 return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                              and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
+        if profile.foreign_scripts != "none":          # the page command's foreign-script policy
+            from newspaper_ocr.scheme.fixes import foreign_fixes
+            for kk, (new, fix) in foreign_fixes({kk: r.text for kk, r in by_key.items()},
+                                                profile.foreign_scripts).items():
+                r = by_key[kk]
+                r.raw_text = getattr(r, "raw_text", None) or r.text
+                r.fixes = list(getattr(r, "fixes", None) or []) + [fix]
+                r.text = new
         census = None
         if (profile.duplicates == "loc" and not isinstance(p.source, PageRef)
                 and (alto := _loc_alto(p.source)) is not None):

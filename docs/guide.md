@@ -942,6 +942,11 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
 
+Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
+Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
+are stripped. Spanish, French and German are Latin script and never touched. `scheme-fix --foreign-scripts` blanks
+such regions in written trees; stray characters there are only reported.
+
 `scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.

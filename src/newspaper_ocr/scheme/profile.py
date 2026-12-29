@@ -47,6 +47,7 @@ class Profile:
     max_num_seqs: int = 512
     gpu_memory_utilization: float = 0.85
     # after reading
+    foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = False                    # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
     duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
@@ -69,6 +70,8 @@ class Profile:
         if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
                                               and self.pad_frac >= 0):
             raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
+        if self.foreign_scripts not in ("all", "cjk", "none"):
+            raise ValueError(f'foreign_scripts must be "all", "cjk" or "none"; got {self.foreign_scripts!r}')
 
     def scale_for(self, word_heights) -> int:
         """The crop enlargement for a page: the profile's *scale*, or with ``"auto"`` 2 when the median height of the
@@ -129,7 +132,10 @@ PROFILES = {
     # 2026-12-29c: mask_neighbours on: other regions whited out in a crop's 12-px pad.  DP 47 silver pages (2x):
     # type F1 0.8290 -> 0.8297, heading spills 42 -> 1; chicago-defender-003: spills 4,106 -> 44, dates later than
     # the issue 18 -> 14; E15 (1x): neutral (LoC dictionary words 0.8421 -> 0.8422, spills 5 -> 1).
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-29c"),
+    # 2026-12-30: foreign scripts handled as the page command does ("all": on a Latin-script page a region mostly in
+    # a non-Latin script is blanked, stray characters are stripped), never ported from as-reocr before; on DP a
+    # near-blank page read "1. 什么是区块链?" twenty times.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30"),
 }
 
 
