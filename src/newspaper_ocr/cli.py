@@ -62,8 +62,45 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
     )
 
 
+#: Options that work beside --profile; the profile settles the others.
+_WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
+                 "shard", "skip_existing", "log_path", "input_root"}
+
+
+def _given(ctx) -> list:
+    """The options typed on the command line."""
+    typed = click.core.ParameterSource.COMMANDLINE
+    return [p for p in ctx.command.params if ctx.get_parameter_source(p.name) is typed]
+
+
+def _profile_pipeline(name, server, output, dpi):
+    """The Pipeline for --profile, its models loaded."""
+    from newspaper_ocr import Pipeline, profiles
+    if name not in profiles.PROFILES:
+        raise click.BadParameter(f"unknown profile {name!r}; known: {', '.join(sorted(profiles.PROFILES))}",
+                                 param_hint="--profile")
+    pipe = Pipeline.from_profile(name, server=server, output=output)
+    if output == "alto":
+        from newspaper_ocr.formatters.alto import AltoFormatter
+        pipe.formatter = AltoFormatter(dpi=dpi, settings=pipe.profile.alto_settings())
+    try:
+        pipe.load()
+    except ImportError as e:
+        raise click.ClickException(str(e)) from e
+    if not server:
+        import torch
+        if not torch.cuda.is_available():
+            click.echo("Reading with GLM-OCR on the CPU: a page takes minutes. --server uses a GPU server.", err=True)
+    return pipe
+
+
 @click.command()
 @click.argument("images", nargs=-1, type=click.Path(exists=True))
+@click.option("--profile", "profile_name", default=None,
+              help="Read pages with a named profile, as `newspaper-ocr run` does (newsprint-2026), instead of "
+                   "--backend and --detector: GLM-OCR in this process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
+@click.option("--server", default=None,
+              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
                    "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
@@ -141,7 +178,7 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -153,6 +190,7 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
       newspaper-ocr --files-from pdfs.txt --shard 3/50 --outdir out/ \\
           --skip-existing --log out/log-3.jsonl     # one task of a job array
       newspaper-ocr ndnp BATCH_DIR --outdir NEW/   # re-OCR an NDNP batch
+      newspaper-ocr --profile newsprint-2026 page.jp2   # with GLM-OCR and the newsprint settings
       newspaper-ocr run PAGES --outdir OUT/     # a named profile on a GPU server
                                                    # (newspaper-ocr ndnp --help)
 
@@ -163,6 +201,12 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
     failing page is logged and skipped rather than ending the run, and the exit
     status is 1 if any page failed.
     """
+    if profile_name is not None:
+        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
+        if clash:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
+    elif server is not None:
+        raise click.UsageError("--server needs --profile.")
     pages = _parse_pages(page_spec) if page_spec else None
     images = list(images)
     if files_from is not None:
@@ -176,12 +220,12 @@ def main(images, backend, detector, hole_fill_detector, output, model, model_dir
         raise click.UsageError("--skip-existing, --log and --input-root need --outdir.")
 
     formatter = output
-    if output == "alto":
+    if output == "alto" and profile_name is None:
         # ALTO measures in 1/1200 inch from the page image's resolution: a PDF page
         # rendered at --dpi is at that resolution; scans are taken as 300 dpi.
         from newspaper_ocr.formatters.alto import AltoFormatter
         formatter = AltoFormatter(dpi=dpi)
-    pipe = _build_pipeline(
+    pipe = _profile_pipeline(profile_name, server, output, dpi) if profile_name is not None else _build_pipeline(
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output=formatter,
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=no_layout_processing,
         no_text_cleaning=no_text_cleaning, spell_check=spell_check, fallback=fallback,
@@ -479,6 +523,15 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
             except ValueError:
                 raise click.BadParameter('a number or "none"', param_hint="--pad-frac") from None
     prof = P.get(profile_name, **over)
+    if prof.reader == "local":                             # options that would be left unused without a word
+        no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
+        if not doctr_workers:                              # it would hold GLM-OCR, in this process, to the cap too
+            no.add("doctr_gpu_fraction")
+        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name in no]
+        if clash:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --reader local: there is no server"
+                                   + (" (and --doctr-gpu-fraction needs --doctr-workers)."
+                                      if "--doctr-gpu-fraction" in clash else "."))
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory))
         return

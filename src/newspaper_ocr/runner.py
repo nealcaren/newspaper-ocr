@@ -270,6 +270,7 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
     global _DETECTOR
     from PIL import Image
     t0 = time.monotonic()
+    src = source if isinstance(source, (PageRef, Image.Image)) else Path(source)
     try:
         if detector is None:
             if _DETECTOR is None:
@@ -286,19 +287,20 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
                         mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
                         reach=profile.reach, mask_nested=profile.mask_nested)
-        src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
-        src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
                         rel=source.rel if isinstance(source, PageRef) else None)
 
 
 def load_page(source, profile: Profile):
     """A page image in RGB: a JPEG 2000 at the profile's ``jp2_reduce`` (LoC's JP2s at reduce 1, ~3,850 px tall, are
-    the size as-reocr read the 1865-1890 pages at); other images as they are.  Every output is in this image's px."""
+    the size as-reocr read the 1865-1890 pages at); other images, and an open image, as they are.  Every output is in
+    this image's px."""
     import io
     from PIL import Image
+    if isinstance(source, Image.Image):
+        return source.convert("RGB")
     with Image.open(io.BytesIO(source.data) if isinstance(source, PageRef) else source) as im:
         if im.format == "JPEG2000" and profile.jp2_reduce:
             im.reduce = profile.jp2_reduce
@@ -1142,49 +1144,55 @@ def _finish_with_words(p, reads, profile, outdir, root, image_source="", alto_su
     return _finish_page(p, reads, profile, outdir, root, None, image_source, alto_suffix)
 
 
-def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):
-    """A read page: duplicates, word positions and files; returns its log record (``_regions``: for the summary).
-    Runs in a gpu thread, or in a process (then *words* is None and the page's words come detected, in p.words)."""
+def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image_source: str = "",
+           file_name: str = "") -> tuple[dict, int]:
+    """A read page's outputs (:func:`~newspaper_ocr.outputs.page_outputs`) and how many duplicate tokens were removed:
+    the rules on its reads (*mine*, one per crop), then its words placed.  *name* starts its articles' ids."""
     from newspaper_ocr.duplicates import alto_census
     from newspaper_ocr.outputs import page_outputs
     from newspaper_ocr.verdict import before_words
-    auto = profile.scale == "auto"
+    by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
+    img = load_page(p.source, profile)
+    page_words = words
+    if p.words is None and words is not None and profile.duplicates == "detected":
+        # the census needs every region's words: found once here and reused for placement
+        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+        p.words = words(img, regions=boxes, outside=False) if boxes else []
+    if p.words is not None:                        # found already: the regions' words, reused
+        def page_words(image, regions=None, outside=False, _w=p.words):
+            # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
+            return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
+                                         and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
+    census = None
+    if (profile.duplicates == "loc" and isinstance(p.source, Path)
+            and (alto := _loc_alto(p.source)) is not None):
+        census = alto_census(alto.read_bytes(), *p.size)
+    elif profile.duplicates == "detected" and page_words is not None:
+        from newspaper_ocr.duplicates import detected_census
+        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+        census = detected_census(page_words(img, regions=boxes, outside=False))
+    dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
+                       census=census, trim_spill=profile.trim_spill)
+    scale = {"crop_scale": p.scale} if profile.scale == "auto" else {}
+    out = page_outputs(img, p.articles, by_key, page_words, article_ids=[f"{name}/a{i}" for i in range(len(p.articles))],
+                       page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
+                       file_name=file_name, alto_settings=profile.alto_settings(p.scale),
+                       describe=profile.blank_descriptions, messages=profile.messages)
+    return out, dup
+
+
+def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):
+    """A read page: duplicates, word positions and files; returns its log record (``_regions``: for the summary).
+    Runs in a gpu thread, or in a process (then *words* is None and the page's words come detected, in p.words)."""
     t0 = time.monotonic()
     stem = rel_stem(p.rel, outdir) if p.rel is not None else out_stem(p.source, outdir, root)
     p.times.setdefault("finish_start", t0)
     try:
-        by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
-        img = load_page(p.source, profile)
-        page_words = words
-        if p.words is None and words is not None and profile.duplicates == "detected":
-            # the census needs every region's words: found once here and reused for placement
-            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-            p.words = words(img, regions=boxes, outside=False) if boxes else []
-        if p.words is not None:                        # found already: the regions' words, reused
-            def page_words(image, regions=None, outside=False, _w=p.words):
-                # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
-                return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
-                                             and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
-        census = None
-        if (profile.duplicates == "loc" and not isinstance(p.source, PageRef)
-                and (alto := _loc_alto(p.source)) is not None):
-            census = alto_census(alto.read_bytes(), *p.size)
-        elif profile.duplicates == "detected" and page_words is not None:
-            from newspaper_ocr.duplicates import detected_census
-            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-            census = detected_census(page_words(img, regions=boxes, outside=False))
-        dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
-                           census=census, trim_spill=profile.trim_spill)
         rel = Path(stem).relative_to(outdir).as_posix()
         page_path = (p.rel if p.rel is not None else p.source.name if root is None
                      else Path(p.source).resolve().relative_to(root.resolve()).as_posix())
-        out = page_outputs(img, p.articles, by_key, page_words,
-                           article_ids=[f"{rel}/a{i}" for i in range(len(p.articles))],
-                           page_path=page_path, image_source=image_source + page_path if image_source else "",
-                           pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
-                           file_name=p.source.name,
-                           alto_settings=profile.alto_settings(p.scale), describe=profile.blank_descriptions,
-                           messages=profile.messages)
+        out, dup = finish(p, mine, profile, words, name=rel, page_path=page_path,
+                          image_source=image_source + page_path if image_source else "", file_name=p.source.name)
         _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
         _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
         _write(_out(stem, alto_suffix), out["alto"])

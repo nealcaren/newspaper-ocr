@@ -97,12 +97,7 @@ class Pipeline:
         else:
             self.recognizer = self._as_recognizer(recognizer)
 
-        # Resolve formatter
-        if isinstance(output, str):
-            fmt_cls = FORMATTERS.get(output)
-            self.formatter = fmt_cls()
-        else:
-            self.formatter = output
+        self.formatter = FORMATTERS.get(output)() if isinstance(output, str) else output
 
         # Resolve fallback recognizer (optional)
         if isinstance(fallback, str):
@@ -1247,6 +1242,19 @@ class Pipeline:
                 out.append(r)
         layout.regions = out
         return layout
+
+    @classmethod
+    def from_profile(cls, name: str = "newsprint-2026", *, server: str | None = None,
+                     output: Formatter | str = "text", **settings) -> "Pipeline":
+        """A pipeline that reads pages as ``newspaper-ocr run`` does with a named profile (its layout, crops, rules
+        and word positions), instead of one put together from a detector and a recognizer.
+
+        GLM-OCR runs in this process (``pip install "newspaper-ocr[run,glm-ocr]"``), or on the OpenAI-compatible
+        *server* (its base URL, ``http://localhost:8000/v1``).  *settings* change the profile's values, as
+        ``scale=2``.  See :class:`~newspaper_ocr.profile_pipeline.ProfilePipeline`.
+        """
+        from newspaper_ocr.profile_pipeline import ProfilePipeline
+        return ProfilePipeline(name, server=server, output=output, **settings)
 
     def __getstate__(self):
         state = self.__dict__.copy()

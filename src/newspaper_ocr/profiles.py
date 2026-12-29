@@ -15,6 +15,10 @@ from dataclasses import asdict, dataclass, replace
 RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68c86176e6946"
 
 
+#: Settings that mean nothing without a server (not recorded with ``reader="local"``).
+SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
+
+
 @dataclass(frozen=True)
 class Profile:
     name: str
@@ -106,8 +110,10 @@ class Profile:
         base = PROFILES.get(self.name)
         changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
         out = dict(asdict(self), changed=changed)
-        if self.reader == "server":                # as it was before there was another
-            del out["reader"]
+        # "reader" as it was before there was another; a server's own settings only where there is one
+        for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
+            del out[k]
+            changed.pop(k, None)
         return out
 
     def pipeline(self) -> dict:

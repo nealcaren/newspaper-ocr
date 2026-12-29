@@ -842,7 +842,7 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 
 `newspaper-ocr run` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
 (issue #110). It doesn't use `Pipeline`. The code is in `newspaper_ocr.runner`, `.profiles`, `.crops`,
-`.recognizers.server`, `.verdict`, `.duplicates` and `.outputs`. (This command was `newspaper-ocr scheme` and the
+`.recognizers.server`, `.recognizers.local`, `.verdict`, `.duplicates`, `.outputs` and `.fixes`. (This command was `newspaper-ocr scheme` and the
 modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now, with a
 `DeprecationWarning` on the old imports, so Python run with `-W error` needs the new ones.) What it does:
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
@@ -880,6 +880,23 @@ newspaper-ocr run page.jp2 --outdir out/ --reader local
 
 It reads one crop at a time, so it suits a few pages, not a collection. The files record that they were read this way.
 A server on your own machine works too, if it speaks the OpenAI chat API: point `--server` at it.
+
+**In the ordinary command.** `--profile` reads a few pages the same way, but prints or writes what the ordinary command
+does (text, JSON, hOCR, ALTO or HTML; PDFs too), instead of `run`'s three files:
+
+```bash
+newspaper-ocr --profile newsprint-2026 page.jp2                                    # GLM-OCR in this process
+newspaper-ocr --profile newsprint-2026 --server http://localhost:8000/v1 issue.pdf --outdir out/ -o alto
+```
+
+```python
+pipe = Pipeline.from_profile("newsprint-2026")                                     # server="http://...", scale=2
+text = pipe.ocr("page.jp2")
+```
+
+Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
+rest, so options like `--backend` are refused beside it. Coordinates are in the pixels of the image you gave, also for a
+JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
 contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
