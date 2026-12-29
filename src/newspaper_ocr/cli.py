@@ -79,6 +79,8 @@ def _profile_pipeline(name, server, output, dpi):
     if name not in profiles.PROFILES:
         raise click.BadParameter(f"unknown profile {name!r}; known: {', '.join(sorted(profiles.PROFILES))}",
                                  param_hint="--profile")
+    if server is not None and not server.strip():
+        raise click.BadParameter("it is empty", param_hint="--server")
     pipe = Pipeline.from_profile(name, server=server, output=output)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
@@ -254,6 +256,16 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
             sys.exit(1)
         return
 
+    try:
+        _print_pages(pipe, images, pages, int(rotate), dpi)
+    except RuntimeError as e:                              # a page a profile couldn't read: said without a traceback
+        if profile_name is None:
+            raise
+        raise click.ClickException(str(e)) from e
+
+
+def _print_pages(pipe, images, pages, rotate: int, dpi: int) -> None:
+    """Every page's output, printed."""
     for image_path in images:
         if Path(image_path).suffix.lower() == ".pdf":
             from newspaper_ocr.pdf import page_images
@@ -264,7 +276,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
                 raise click.BadParameter(
                     f"{Path(image_path).name} has only {count} pages",
                     param_hint="--pages")
-            images_iter = page_images(image_path, dpi=dpi, rotate=int(rotate),
+            images_iter = page_images(image_path, dpi=dpi, rotate=rotate,
                                       pages=numbers)
             for number, image in zip(numbers, images_iter):
                 click.echo(f"=== {Path(image_path).name} page {number + 1} ===",

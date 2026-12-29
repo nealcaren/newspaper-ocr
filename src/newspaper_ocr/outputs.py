@@ -41,13 +41,17 @@ WC = {"anchor": 100, "gap": 80, "interp": 50, "block": 20}
 
 
 def _only(lines, keep):
-    """The lines with only the words *keep* says (one yes or no per word)."""
-    from newspaper_ocr.models import Line
+    """The lines with only the words *keep* says (one yes or no per word); a line that loses some shrinks to the rest."""
+    from newspaper_ocr.models import BBox, Line
     keep, out = iter(keep), []
     for ln in lines:
         ws = [w for w in ln.words if next(keep)]
-        if ws:
-            out.append(Line(bbox=ln.bbox, image=None, text=" ".join(w.text for w in ws), confidence=ln.confidence,
+        if len(ws) == len(ln.words):
+            out.append(ln)
+        elif ws:
+            bs = [w.bbox for w in ws]
+            box = BBox(min(b.x0 for b in bs), min(b.y0 for b in bs), max(b.x1 for b in bs), max(b.y1 for b in bs))
+            out.append(Line(bbox=box, image=None, text=" ".join(w.text for w in ws), confidence=ln.confidence,
                             words=ws))
     return out
 

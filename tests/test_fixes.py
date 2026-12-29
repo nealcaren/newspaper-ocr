@@ -423,6 +423,8 @@ def test_messages_removed_while_reading():
     layout = out["layout"].regions                                       # the same page as a PageLayout
     assert [(r.text, r.status) for r in layout] == [(r["text"], r["status"]) for r in regs] and layout[1].lines == []
     assert [w.text for ln in layout[2].lines for w in ln.words] == ["THE", "WEEKLY", "NEWS"]
+    line = layout[2].lines[0]                                            # its line ends with the last word left
+    assert line.bbox.x1 == line.words[-1].bbox.x1 and line.text == "THE WEEKLY NEWS"
     assert plain["json"]["regions"][1]["text"] == MSG                    # off: as before
     # no word positions, no veto: nothing is removed
     bare = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, None, messages=True, **kw)

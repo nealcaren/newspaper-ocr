@@ -28,13 +28,19 @@ class ProfilePipeline(Pipeline):
         from newspaper_ocr.formatters import FORMATTERS
         if "reader" in settings:
             raise ValueError("give server=URL to read on a server; without it the model runs in this process")
+        if server is not None and not server.strip():
+            raise ValueError("server is empty: give its base URL, or None to read in this process")
+        unused = [k for k in profiles.SERVER_SETTINGS if k in settings]
+        if server is None and unused:
+            raise ValueError(f"{', '.join(unused)} need a server")
         self.profile = profiles.get(name, reader="server" if server else "local", **settings)
         self.server = server
         self.formatter = FORMATTERS.get(output)() if isinstance(output, str) else output
         self.detector = self.words = self.reader = None
+        self._made = set()                                 # which of them load() made
 
-    def __getstate__(self):
-        return self.__dict__.copy()
+    def __getstate__(self):                                # loaded models stay here: a copy loads its own
+        return {**self.__dict__, **dict.fromkeys(self._made), "_made": set()}
 
     def __setstate__(self, state):
         self.__dict__.update(state)
@@ -54,6 +60,7 @@ class ProfilePipeline(Pipeline):
                 from newspaper_ocr.recognizers.server import ServerReader
                 reader = ServerReader.of(self.profile, self.server)
             self.reader = reader
+            self._made.add("reader")
         if self.words is None:
             from newspaper_ocr.word_geometry import DoctrWords
             p = self.profile
@@ -63,6 +70,7 @@ class ProfilePipeline(Pipeline):
             except ImportError as e:
                 raise ImportError(f"{p.name} needs docTR: {INSTALL}") from e
             self.words = _OomRetry(words)
+            self._made.add("words")
 
     def analyze(self, image):
         """A page (a path, or an open image) read, in the pixels of the image given.  Raises RuntimeError when its
