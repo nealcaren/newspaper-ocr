@@ -42,6 +42,8 @@ from newspaper_ocr.verdict import CROP_PAD, IMPLAUSIBLE_CHARS_PER_PX, implausibl
 #: GLM-OCR wraps the read of an empty crop in a ```markdown fence.
 FENCE = re.compile(r"^```[a-z]*[ \t]*$\n?", re.M)
 MAX_TOKENS = 4096
+#: Characters searched first, by the strict rule, for the overlap of two bands (then more, where the text is dense).
+SEAM_WINDOW = 160
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
 PX_PER_TOKEN = 40
@@ -159,7 +161,7 @@ class CropReader:
         img = Image.open(io.BytesIO(jpeg))
         if img.height <= self.small:
             return None
-        parts, status = [], "ok"
+        parts, at, status = [], [], "ok"
         for y0, y1 in chunk_spans(img.height, self.small, self.small_overlap):
             t, f = self.read(jpeg_bytes(img.crop((0, y0, img.width, y1)), 92), scale)
             if f and f.startswith("error"):
@@ -169,8 +171,10 @@ class CropReader:
                 t, status = rep.truncate_runaway(t), "loop"
             elif f == "length" and status == "ok":
                 status = "length"
-            parts.append(t)
-        text = merge_chunk_texts([p for p in parts if p])
+            if t:
+                parts.append(t)
+                at.append((y0, y1))
+        text = merge_chunk_texts(parts, spans=at, strict_window=SEAM_WINDOW)
         return (text, status) if text.strip() else ("", "empty")
 
     # --- many regions --------------------------------------------------------------------------------------------
@@ -186,11 +190,11 @@ class CropReader:
         ex = executor or ThreadPoolExecutor(self.concurrency)
         try:
             keys, futs, kept = [], [], {}
-            nbands = []
+            bands = []
             for i, c in enumerate(crops):
                 k = self.scale if scales is None else int(scales[i])
                 spans = self.spans(c, k)
-                nbands.append(len(spans))
+                bands.append(spans)
                 for j, span in enumerate(spans):
                     keys.append((i, j))
                     futs.append(ex.submit(self._read_band, c, span, k))
@@ -223,8 +227,9 @@ class CropReader:
             n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
             if n_err > share * max(1, len(keys)):
                 raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
-            return [Read(merge_chunk_texts([texts[i, j] for j in range(nbands[i])]), flags[i])
-                    for i in range(len(crops))]
+            return [Read(texts[i, 0] if len(at) == 1 else
+                         merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=at, strict_window=SEAM_WINDOW),
+                         flags[i]) for i, at in enumerate(bands)]
         finally:
             if own:
                 ex.shutdown()

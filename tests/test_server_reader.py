@@ -109,3 +109,15 @@ def test_crop_and_implausible():
     assert R.implausible("x" * 30, (0, 0, 5, 5))                      # 30 chars on 29x29 px (0.036/px): invented
     assert not R.implausible("x" * 19, (0, 0, 1, 1))                  # under 20 characters: kept
     assert not R.implausible("a real paragraph of text " * 4, (0, 0, 400, 100))
+
+
+def test_a_long_overlap_is_found_from_the_bands_positions():
+    """Over 160 characters printed in the overlap, one letter missed in the second read of it."""
+    before = "\n".join(f"No. {i}, a parcel of land in the town of Hope, sold for taxes." for i in range(60))
+    ad = ("WANTED, A SITUATION AS HOUSEKEEPER in a widower's family preferred; or would do general housework in a small "
+          "family; would go for low wages where she could have her boy, aged 10 years, with her; good seamstress.")
+    after = "\n".join(f"Lot {i}, a house and barn on the river road, to be let." for i in range(60))
+    second = ad.replace("would do", "woul do")
+    replies = {1000: f"{before}\n{ad}", 960: f"{second}\n{after}"}
+    r = Fake(lambda w, h, m: (replies[h], "stop"))
+    assert r.read_all([_crop(400, 1900)])[0].text == f"{before}\n{second}\n{after}"
