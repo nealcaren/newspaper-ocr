@@ -183,17 +183,20 @@ def _nms_yolov8(
 # ---------------------------------------------------------------------------
 
 
-def _run_layout_detection(
+def _layout_boxes(
     session: ort.InferenceSession,
     input_name: str,
     ca_img: np.ndarray,
-    size: int = LAYOUT_INPUT_SIZE,
-) -> list[tuple[str, tuple[int, int, int, int], Image.Image]]:
-    """Detect layout regions on a full page image (BGR numpy).
-
-    Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
-    """
-    im = _letterbox(ca_img, (size, size))[0]
+    size: int,
+    inner: int | None = None,
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """The model's regions, as (class label, box in *ca_img*'s px).  With *inner* the page is drawn that big in the
+    middle of the model's square of *size*, instead of filling it."""
+    inner = inner or size
+    im = _letterbox(ca_img, (inner, inner))[0]
+    edge = (size - inner) // 2
+    if edge:
+        im = cv2.copyMakeBorder(im, edge, edge, edge, edge, cv2.BORDER_CONSTANT, value=(114, 114, 114))
     im = im.transpose((2, 0, 1))[::-1]  # HWC->CHW, BGR->RGB
     im = np.expand_dims(np.ascontiguousarray(im), axis=0).astype(np.float32) / 255.0
 
@@ -203,17 +206,13 @@ def _run_layout_detection(
         predictions, conf_thres=0.01, iou_thres=0.1, max_det=2000, agnostic=True
     )[0]
 
-    bboxes = predictions[:, :4]
-    labels = predictions[:, -1]
-
-    layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
-    im_width, im_height = layout_img.size
-
+    im_height, im_width = ca_img.shape[:2]
     # Compute rescaling from the letterboxed square back to the original
-    w_ratio, h_ratio, w_trans, h_trans = _letterboxed(im_width, im_height, size)
+    w_ratio, h_ratio, w_trans, h_trans = _letterboxed(im_width, im_height, inner)
+    w_trans, h_trans = w_trans + edge, h_trans + edge
 
-    results: list[tuple[str, tuple[int, int, int, int], Image.Image]] = []
-    for bbox, pred_class in zip(bboxes, labels):
+    found = []
+    for bbox, pred_class in zip(predictions[:, :4], predictions[:, -1]):
         x0, y0, x1, y1 = torch.round(bbox)
         x0 = int(floor((x0.item() - w_trans) * im_width / w_ratio))
         y0 = int(floor((y0.item() - h_trans) * im_height / h_ratio))
@@ -225,12 +224,59 @@ def _run_layout_detection(
 
         if x1 <= x0 or y1 <= y0:
             continue
+        found.append((LAYOUT_CLASSES.get(int(pred_class.item()), "unknown"), (x0, y0, x1, y1)))
+    return found
 
-        crop = layout_img.crop((x0, y0, x1, y1))
-        class_label = LAYOUT_CLASSES.get(int(pred_class.item()), "unknown")
-        results.append((class_label, (x0, y0, x1, y1), crop))
 
-    return results
+#: The model can't draw a box taller than 75% of its square (its edges are at most 15 cells of 32 px from the box's
+#: middle), so a longer column is cut.  Boxes from this share of the square on are looked at again...
+TALL = 0.70
+#: ...on the page drawn at this share of the square, where a column as tall as the page fits in a box.
+TALL_INNER = 0.70
+
+
+def _share(a0: int, a1: int, b0: int, b1: int) -> float:
+    """How much of the shorter of two stretches they have in common."""
+    return max(0, min(a1, b1) - max(a0, b0)) / max(1, min(a1 - a0, b1 - b0))
+
+
+def _lengthen(found: list, again: list, tall: float) -> list:
+    """*found* with each box at least *tall* px high as long as the box of the same column in *again*, up to the
+    regions above and below it."""
+    out = []
+    for i, (label, (x0, y0, x1, y1)) in enumerate(found):
+        if y1 - y0 >= tall:
+            same = [c for lab, c in again if lab == label and c[3] - c[1] > y1 - y0
+                    and min(x1, c[2]) - max(x0, c[0]) >= 0.7 * (max(x1, c[2]) - min(x0, c[0]))
+                    and min(y1, c[3]) - max(y0, c[1]) >= 0.8 * (y1 - y0)]
+            if same:
+                best = max(same, key=lambda c: min(x1, c[2]) - max(x0, c[0]))
+                over = [b for j, (_, b) in enumerate(found) if j != i and _share(x0, x1, b[0], b[2]) > 0.2]
+                top = max((b[3] for b in over if (b[1] + b[3]) / 2 < y0), default=0)
+                bottom = min((b[1] for b in over if (b[1] + b[3]) / 2 > y1), default=best[3])
+                y0, y1 = min(y0, max(best[1], top)), max(y1, min(best[3], bottom))
+        out.append((label, (x0, y0, x1, y1)))
+    return out
+
+
+def _run_layout_detection(
+    session: ort.InferenceSession,
+    input_name: str,
+    ca_img: np.ndarray,
+    size: int = LAYOUT_INPUT_SIZE,
+) -> list[tuple[str, tuple[int, int, int, int], Image.Image]]:
+    """Detect layout regions on a full page image (BGR numpy).
+
+    Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
+    """
+    found = _layout_boxes(session, input_name, ca_img, size)
+    tall = TALL * max(size, *ca_img.shape[:2])             # in page px: a smaller page isn't enlarged
+    if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
+        inner = int(size * TALL_INNER) // 32 * 32
+        found = _lengthen(found, _layout_boxes(session, input_name, ca_img, size, inner), tall)
+
+    layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
+    return [(label, box, layout_img.crop(box)) for label, box in found]
 
 
 # ---------------------------------------------------------------------------

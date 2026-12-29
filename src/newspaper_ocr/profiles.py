@@ -166,10 +166,12 @@ PROFILES = {
     # (5e1a980) is without them.
     # 2026-12-30e: layout boxes put right on images wider than tall, or under 1280 px both ways (#157); on other pages
     # nothing changes.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30e"),
+    # 2026-12-30f: a column taller than 75% of the page, more than the layout model can draw, is read to its end.  E15: 2.7%
+    # of LoC's dictionary words were missed on 4 of 38 pages, whose columns stop three quarters of the way down.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30f"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30b", furniture=True),
 }
 
 
