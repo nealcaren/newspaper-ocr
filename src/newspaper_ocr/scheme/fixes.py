@@ -2,7 +2,7 @@
 
 **Heading spill.**  A thin headline or byline box's crop (12 px of page around it) takes in the first line of the
 region below, so that line is read twice.  A heading or byline whose text ends with exactly the first *k* word tokens
-(3 <= k <= 25, the longest that matches; tokens lowercased with punctuation stripped) of a region below it, starting a line of the heading's text, loses that
+(3 <= k <= 25, the longest that matches; tokens lowercased with punctuation stripped) of a region below it, within the heading's last line, loses that
 tail; the region below is left as it is, so the trim can only remove a duplicate, never invent text.  "Below": the
 region overlaps the heading across more than 30% of the heading's width, and its top is between 15 px above and
 40 px below the heading's bottom.  A heading is never trimmed to nothing.  On chicago-defender-003 (~600 pages)
@@ -41,14 +41,16 @@ def _norm(t: str) -> str:
 
 def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
     """How many tokens at the end of *head* are exactly the first tokens of *below* (the longest k in
-    [min_k, max_k], leaving at least one token of *head*), or 0.  The tail must start a line of *head*: a spill is
-    a whole extra line, so a heading's own last words ("... GARVEY?") are never cut."""
+    [min_k, max_k], leaving at least one token of *head*), or 0.  The tail stays within *head*'s last line (GLM
+    usually runs the spilled line on after the heading's own, with no break): a tail reaching back across a line
+    break would take the heading's own words ("... GARVEY?")."""
     toks = list(_TOKEN.finditer(head))
-    starts = {i for i, m in enumerate(toks) if i and "\n" in head[toks[i - 1].end():m.start()]}
+    last = head.rstrip().rfind("\n")
+    first_on_last = next((i for i, m in enumerate(toks) if m.start() > last), len(toks))   # 0 with no break
     h = [_norm(m.group()) for m in toks]
     b = [_norm(t) for t in below.split()]
     for k in range(min(max_k, len(h) - 1, len(b)), min_k - 1, -1):
-        if len(h) - k in starts and h[-k:] == b[:k] and any(h[-k:]):
+        if len(h) - k >= first_on_last and h[-k:] == b[:k] and any(h[-k:]):
             return k
     return 0
 

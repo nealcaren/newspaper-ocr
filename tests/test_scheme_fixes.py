@@ -11,7 +11,7 @@ from newspaper_ocr.scheme.outputs import page_outputs
 from newspaper_ocr.scheme.reader import Read
 from newspaper_ocr.word_geometry import DetWord
 
-HEAD = "Boxing Instructor at Jones' A. C.\nNew Orleans Joe Gans is going to be"
+HEAD = "Boxing Instructor at Jones' A. C. New Orleans Joe Gans is going to be"   # run on, as GLM writes it
 BODY = "New Orleans Joe Gans is going to be the boxing instructor at the club this winter"
 
 
@@ -23,7 +23,10 @@ def test_spill_length_and_trim():
     assert F.spill_length("THE NEWS\nNew Orleans, Joe", "new orleans joe gans") == 3
     assert F.spill_length("WHO IS GARVEY?\nGarvey is coming", "Garvey is coming to town") == 3
     assert F.spill_length("WHAT ABOUT\nMARCUS GARVEY?", "MARCUS GARVEY? is the man") == 2 * 0   # under 3 tokens
-    assert F.spill_length("WHO IS MARCUS GARVEY?", "IS MARCUS GARVEY? the man") == 0   # mid-line: the heading's own   # case and punctuation aside
+    assert F.spill_length("WHO IS\nMARCUS GARVEY? the man", "MARCUS GARVEY? the man is") == 4  # the whole last line
+    assert F.spill_length("WHO IS\nMARCUS GARVEY?", "IS MARCUS GARVEY? the man") == 0   # reaching back across a break
+    assert F.spill_length("WHO IS MARCUS\nGARVEY? He is here today", "He is here today again") == 4   # within last line
+    assert F.spill_length("WHAT IS\nTHE NEWS the news today", "the news today is") == 3   # case and punctuation aside
     assert F.trim_tail(HEAD, 8) == "Boxing Instructor at Jones' A. C."
 
 
