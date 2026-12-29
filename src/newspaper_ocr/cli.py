@@ -557,12 +557,23 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
                    "regions with a few stray characters are reported, not rewritten")
 @click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
 @click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
-def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report):
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based): shards can run at once, "
+                                            "each with its own --report and --summary-json")
+@click.option("--summary-json", type=click.Path(dir_okay=False), default=None,
+              help="Write the counts here as JSON, once every page is done (the summary line goes to stderr)")
+def scheme_fix(site, trim_spill, descriptions, messages, markup, foreign, dry_run, report, shard, summary_json):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
+    import json
     from newspaper_ocr.scheme.fixes import fix_tree
+    if summary_json:                                       # an earlier run's must not pass for this one's
+        Path(summary_json).unlink(missing_ok=True)
     counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
-                      foreign=foreign, markup=markup, messages=messages)
+                      foreign=foreign, markup=markup, messages=messages,
+                      shard=_parse_shard(shard) if shard else None)
+    if summary_json:
+        Path(summary_json).write_text(json.dumps(dict(counts, site=str(site), shard=shard, dry_run=dry_run)) + "\n",
+                                      encoding="utf-8")
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
 
 

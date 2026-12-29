@@ -968,6 +968,10 @@ such regions in written trees; stray characters there are only reported.
 model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
 and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
 
+On a big tree, `scheme-fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
+(a Slurm array). Give each its own `--report` too. The summary file has the counts as JSON and is written only when the
+shard finishes, so a script can check it; a second run should count 0 `pages_changed`.
+
 `scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.

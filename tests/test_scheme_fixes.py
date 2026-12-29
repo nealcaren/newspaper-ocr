@@ -420,3 +420,28 @@ def test_messages_removed_while_reading():
     # alto=False still finds them, and writes no ALTO
     no_alto = page_outputs(Image.new("RGB", (900, 560), "white"), arts, reads, det, messages=True, alto=False, **kw)
     assert no_alto["json"]["regions"][1]["status"] == "message" and "alto" not in no_alto
+
+
+def test_shards_fix_every_page_once(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import scheme_fix
+    d = _written_page(tmp_path)
+    for n in (2, 3):                                                    # three pages of the same text
+        for end in (".json", ".words.json", ".xml"):
+            (d / f"page_0{n}{end}").write_text((d / f"page_01{end}").read_text())
+    got = []
+    for i in range(2):
+        out = tmp_path / f"s{i}.json"
+        r = CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", f"{i}/2", "--summary-json", str(out)])
+        assert r.exit_code == 0, r.output
+        got.append(json.loads(out.read_text()))
+    assert [(s["pages"], s["pages_changed"], s["shard"], s["dry_run"]) for s in got] == [
+        (2, 2, "0/2", False), (1, 1, "1/2", False)]
+    assert F.fix_tree(tmp_path / "site")["pages_changed"] == 0          # nothing left for a whole run
+
+    def broken(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(F, "fix_page", broken)                          # a run that fails leaves no old summary
+    assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--summary-json", str(out)]).exit_code
+    assert not out.exists()
+    assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", "2/2"]).exit_code

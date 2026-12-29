@@ -528,16 +528,18 @@ def _write_all(files: list) -> None:
 
 
 def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None,
-             foreign: bool = False, markup: bool = False, messages: bool = False) -> dict:
+             foreign: bool = False, markup: bool = False, messages: bool = False,
+             shard: tuple[int, int] | None = None) -> dict:
     """Fix every page under *site* (``page_NN.json`` with ``page_NN.words.json`` and ``page_NN.xml`` or
     ``.alto.xml`` beside it), rewriting the three files atomically unless *dry_run*.  *report* (a file) gets one JSON
-    line per change.  Returns counts."""
+    line per change.  ``shard=(i, n)`` takes every n-th page starting at i: no rule looks at another page, so shards
+    can run at once.  Returns counts."""
+    from newspaper_ocr.batch import shard_inputs
     counts = dict(pages=0, pages_changed=0, spill=0, spill_words=0, spill_skipped=0, described=0)
     out = open(report, "a", encoding="utf-8") if report else None
     try:
-        for jp in sorted(Path(site).rglob("*.json")):
-            if jp.name.endswith(".words.json"):
-                continue
+        for jp in shard_inputs([p for p in sorted(Path(site).rglob("*.json")) if not p.name.endswith(".words.json")],
+                               shard):
             stem = jp.with_suffix("")
             wp = stem.with_name(stem.name + ".words.json")
             ap = next((x for x in (stem.with_name(stem.name + ".xml"), stem.with_name(stem.name + ".alto.xml"))
