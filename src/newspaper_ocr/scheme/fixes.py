@@ -98,10 +98,15 @@ def is_description(text: str, label: str, anchor_share: float | None = None) -> 
     """Whether a region's text describes a picture instead of transcribing it (see the module docstring).  Besides
     the opening, the sentence must go on as a description does (``with``, ``showing``, ``of a``, ``shows``...), have
     5+ words and end with a full stop, so an ad's heading ("A View of New York", "The Great Sale of Picture
-    Frames.") isn't taken for one."""
+    Frames.") isn't taken for one; text on several lines or largely in capitals is printed copy ("THE ABOVE
+    ILLUSTRATION REPRESENTS A NEW DESIGN OF THE / Seamless-Lined Ice-Pitcher", the one hit in 29,517 1865-1890
+    pages), not a description."""
     t = (text or "").strip()
-    if label not in PICTURES or not t:
-        return False
+    if label not in PICTURES or not t or "\n" in t:
+        return False                                 # GLM's descriptions are one line: several lines are print
+    letters = [c for c in t if c.isalpha()]
+    if sum(c.isupper() for c in letters) > 0.3 * len(letters):
+        return False                                 # sentence case only: capitals are an ad's own copy
     words = t.split()
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", t) if s]
     m = _OPENING.match(t)

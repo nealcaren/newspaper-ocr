@@ -27,6 +27,7 @@ class Profile:
     reach: float = 150
     pad: int = 12
     pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
+    mask_neighbours: bool = False               # other regions whited out in a crop's pad (not its own box)
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"

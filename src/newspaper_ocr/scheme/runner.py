@@ -283,7 +283,8 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach)
-        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
+        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
+                        mask_neighbours=profile.mask_neighbours)
         src = source if isinstance(source, PageRef) else Path(source)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
@@ -380,7 +381,8 @@ def _cut_crops(p, profile: Profile):
     from newspaper_ocr.scheme.articles import crops as cut
     t0 = time.monotonic()
     try:
-        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac)
+        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
+                mask_neighbours=profile.mask_neighbours)
         for x in c:
             x.region = None
         p.crops = c
@@ -391,7 +393,7 @@ def _cut_crops(p, profile: Profile):
 
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
-LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac")
+LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours")
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
@@ -489,7 +491,10 @@ def _shard_pages(paths, profile: Profile, input_root=None):
         needs_cut = (pf.schema_arrow.metadata or {}).get(b"crops") == b"no"
         how = json.loads((pf.schema_arrow.metadata or {}).get(b"measure", b"{}"))
         heights_ok = all(how.get(k) == getattr(profile, k) for k in MEASURE_SETTINGS)
-        diff = {k: (meta.get(k), getattr(profile, k)) for k in LAYOUT_SETTINGS if meta.get(k) != getattr(profile, k)}
+        from dataclasses import fields
+        default = {f.name: f.default for f in fields(Profile)}   # a setting newer than the shard: its default then
+        diff = {k: (meta.get(k, default[k]), getattr(profile, k)) for k in LAYOUT_SETTINGS
+                if meta.get(k, default[k]) != getattr(profile, k)}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
         for batch in pf.iter_batches(batch_size=16):

@@ -79,3 +79,18 @@ def test_proportional_vertical_pad():
     assert flat.size == (324, 40) and prop.size == (324, 32)         # 12 px above and below -> 8; sides stay 12
     big = _r("article", 100, 100, 400, 300)
     assert Image.open(io.BytesIO(A.crops(page, [[big]], pad_frac=0.5)[0].jpeg)).size == (324, 224)   # tall: 12 px
+
+
+def test_mask_neighbours_only_in_the_pad():
+    page = Image.new("RGB", (700, 400), "black")
+    head = _r("headline", 100, 100, 400, 116)                        # a thin heading
+    body = _r("article", 100, 120, 400, 300)                          # starts 4 px below it: inside the 12-px pad
+    plain = A.crops(page, [[head], [body]])
+    masked = A.crops(page, [[head], [body]], mask_neighbours=True)
+    a, b = (Image.open(io.BytesIO(c[0].jpeg)) for c in (plain, masked))
+    assert a.size == b.size == (324, 40)                             # the pad stays 12 px
+    assert a.getpixel((150, 35)) < 50 and b.getpixel((150, 35)) > 200   # the body below, whited out in the pad
+    assert b.getpixel((150, 20)) < 50                                 # the heading itself untouched
+    overlap = _r("article", 100, 110, 400, 300)                       # overlapping the heading's own box
+    c = Image.open(io.BytesIO(A.crops(page, [[head], [overlap]], mask_neighbours=True)[0].jpeg))
+    assert c.getpixel((150, 20)) < 50                                 # never masked inside the region's own box
