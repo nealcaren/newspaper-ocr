@@ -1215,7 +1215,8 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                            page_path=page_path, image_source=image_source + page_path if image_source else "",
                            pipeline=dict(profile.pipeline(), **({"crop_scale": p.scale} if auto else {})),
                            file_name=p.source.name,
-                           alto_settings=profile.alto_settings(p.scale), describe=profile.blank_descriptions)
+                           alto_settings=profile.alto_settings(p.scale), describe=profile.blank_descriptions,
+                           messages=profile.messages)
         _out(stem, ".json").unlink(missing_ok=True)     # the page isn't done until its new files all are
         _write(_out(stem, ".words.json"), json.dumps(out["words"], ensure_ascii=False, separators=(",", ":")))
         _write(_out(stem, alto_suffix), out["alto"])
