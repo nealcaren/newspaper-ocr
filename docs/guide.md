@@ -870,6 +870,17 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
 
+**Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
+else on the CPU), with the same crops, bands, reply caps and re-reads:
+
+```bash
+pip install "newspaper-ocr[run,glm-ocr]"
+newspaper-ocr run page.jp2 --outdir out/ --reader local
+```
+
+It reads one crop at a time, so it suits a few pages, not a collection. The files record that they were read this way.
+A server on your own machine works too, if it speaks the OpenAI chat API: point `--server` at it.
+
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
 contend rather than scale. `--doctr-workers 4` runs docTR in four processes, each with its own model and capped at
 `--doctr-gpu-fraction 0.07` of the GPU's memory (0.05, about 2.2 GB on an L40S, is too little for a big page's batch), the way as-reocr ran it. Each process finishes pages whole:

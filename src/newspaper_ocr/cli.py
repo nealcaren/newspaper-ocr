@@ -383,6 +383,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Where the page files go (not needed with --layout-only)")
 @click.option("--profile", "profile_name", default="newsprint-2026", help="Named settings (newsprint-2026)")
 @click.option("--server", default="http://localhost:8000/v1", help="The OCR server's OpenAI-compatible base URL")
+@click.option("--reader", type=click.Choice(["server", "local"]), default=None,
+              help="Where GLM-OCR runs: server (vLLM at --server, the default), or local (in this process, one crop at "
+                   "a time: for a few pages on a machine without a server; needs newspaper-ocr[run,glm-ocr])")
 @click.option("--scale", default=None,
               help='Enlarge crops this many times, or "auto" (2x when the page\'s words are under 17 px; overrides '
                    'the profile)')
@@ -446,7 +449,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
+def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
            pad_frac, input_root, files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -463,7 +466,7 @@ def run_profile(pages, outdir, profile_name, server, scale, duplicates, concurre
             scale = int(scale)
         except ValueError:
             raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
-    over = {k: v for k, v in dict(scale=scale, duplicates=duplicates, concurrency=concurrency,
+    over = {k: v for k, v in dict(reader=reader, scale=scale, duplicates=duplicates, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
                                   mask_nested=mask_nested).items() if v is not None}

@@ -731,16 +731,17 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
-    models; None: no word positions).  *reader* defaults to a :class:`~.recognizers.server.ServerReader` at *url* with the
-    profile's settings.  With ``workers=0`` layout runs in this process (with *detector*, if given).
+    models; None: no word positions).  *reader* defaults to the profile's: a
+    :class:`~.recognizers.server.ServerReader` at *url*, or a :class:`~.recognizers.local.LocalReader`.  With
+    ``workers=0`` layout runs in this process (with *detector*, if given).
     *image_source* is prefixed to each page's path for the site JSON's ``image_source`` (e.g. ``hf://user/repo/``).
 
     Pages stream: up to *pages_in_flight* pages are between layout and written files at once; a page's crops are
     sent the moment its layout (and, with ``scale="auto"``, its word detection) is done, and the page is finished
     when its own crops are back, so the server's queue stays full.  docTR work (word detection for the scale, word
     placement and the files) runs in *gpu_threads* threads, the scale's first.  The run stops (raising
-    :class:`~.recognizers.server.ServerFailing`) when over the reader's ``max_error_share`` of the last 500 regions' reads failed
-    (from 20 on); a page none of whose reads succeeded gets no files.
+    :class:`~.recognizers.server.ServerFailing`) when over the reader's ``max_error_share`` of the last 500 regions'
+    reads failed (from 20 on); a page none of whose reads succeeded gets no files.
     Log records come in the order pages finish, with each stage's seconds (``layout_s``, ``detect_wait_s``,
     ``detect_s``, ``read_wait_s``, ``read_s``, ``finish_wait_s``, ``finish_s``) and the requests in flight when its
     reads came back.  With *finish_workers*, word placement and the files run in that many processes (word detection
@@ -806,10 +807,13 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         summary.counts["skipped"] += len(sources) - len(todo)
         sources = todo
     if reader is None:
-        reader = ServerReader(url, model=profile.model, prompt=profile.prompt, scale=1 if auto else profile.scale,
-                              band=profile.band,
-                              overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap,
-                              concurrency=profile.concurrency)
+        if profile.reader == "local":
+            from newspaper_ocr.recognizers.local import LocalReader
+            reader = LocalReader.of(profile)
+        else:
+            reader = ServerReader.of(profile, url)
+    if sources and hasattr(reader, "_load"):
+        reader._load()
     if words == "auto":
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=profile.det_arch, reco_arch=profile.reco_arch, scope=profile.word_scope)

@@ -60,8 +60,11 @@ class Profile:
     span_headlines: bool = False                # a headline spans every column that starts right below it
     mask_nested: bool = False                   # another article's heading inside a box whited out of its crop
     messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
+    reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     def __post_init__(self):
+        if self.reader not in ("server", "local"):
+            raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
@@ -102,7 +105,10 @@ class Profile:
         """Every value, and which differ from the named profile's."""
         base = PROFILES.get(self.name)
         changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
-        return dict(asdict(self), changed=changed)
+        out = dict(asdict(self), changed=changed)
+        if self.reader == "server":                # as it was before there was another
+            del out["reader"]
+        return out
 
     def pipeline(self) -> dict:
         """The ``pipeline`` block of the site JSON."""
