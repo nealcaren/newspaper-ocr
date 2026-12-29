@@ -788,7 +788,7 @@ def test_pad_frac_none_on_cli_and_measure_regions(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "run", lambda pages, outdir, prof, server, **kw: seen.update(prof=prof) or runner.Summary())
     pages = _pages(tmp_path, 1)
     res = CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "none"])
-    assert res.exit_code == 0, res.output and seen["prof"].pad_frac is None
+    assert res.exit_code == 0, res.output
     assert seen["prof"].pad_frac is None
     assert CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "x"]).exit_code != 0
     for bad in (0, -1, 2.5, True):

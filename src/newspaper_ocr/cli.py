@@ -641,6 +641,10 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
         sys.exit(1)
 
 
+#: Their names before #140.
+scheme, scheme_fix = run_profile, fix_site
+
+
 def entry():
     """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``run`` reads pages with a profile on a GPU server,
     ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a finished tree; anything else OCRs pages."""

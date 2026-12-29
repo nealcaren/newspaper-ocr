@@ -36,7 +36,7 @@ from PIL import Image
 from newspaper_ocr import repetition as rep
 from newspaper_ocr.chunking import chunk_spans, merge_chunk_texts
 from newspaper_ocr.crops import PAD, crop_jpeg, jpeg_bytes  # noqa: F401 - the first two re-exported
-from newspaper_ocr.verdict import IMPLAUSIBLE_CHARS_PER_PX, implausible  # noqa: F401 - re-exported
+from newspaper_ocr.verdict import CROP_PAD, IMPLAUSIBLE_CHARS_PER_PX, implausible  # noqa: F401 - re-exported
 
 #: GLM-OCR wraps the read of an empty crop in a ```markdown fence.
 FENCE = re.compile(r"^```[a-z]*[ \t]*$\n?", re.M)

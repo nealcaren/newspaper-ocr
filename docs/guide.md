@@ -843,7 +843,8 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 `newspaper-ocr run` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
 (issue #110). It doesn't use `Pipeline`. The code is in `newspaper_ocr.runner`, `.profiles`, `.crops`,
 `.recognizers.server`, `.verdict`, `.duplicates` and `.outputs`. (This command was `newspaper-ocr scheme` and the
-modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now.) What it does:
+modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now, with a
+`DeprecationWarning` on the old imports, so Python run with `-W error` needs the new ones.) What it does:
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips

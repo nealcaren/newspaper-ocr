@@ -5,9 +5,9 @@ The OCR model runs in its own server (``vllm serve``, the command :meth:`Profile
 few hundred requests in flight across many pages so the GPU never waits on one page's CPU work:
 
 1. **Layout and crops** (CPU, *workers* processes): AS YOLO with boxes kept, American Stories articles, one grey crop
-   per region with the article's own headlines masked (:mod:`.articles`).
+   per region with the article's own headlines masked (:mod:`.crops`).
 2. **Reading** (the server): each page's crops are sent as soon as it is laid out, up to *pages_in_flight* pages at
-   once, so the server's queue stays full (:mod:`.reader`); docTR work runs in its own threads meanwhile.
+   once, so the server's queue stays full (:mod:`.recognizers.server`); docTR work runs in its own threads meanwhile.
 3. **Duplicates**: with ``duplicates="loc"``, text read twice through overlapping boxes is removed against the LoC
    ALTO beside the image (``<stem>.xml``), where there is one (:mod:`.duplicates`).
 4. **Files** (:mod:`.outputs`): ``<stem>.json`` (site page JSON, written last: a page is done when it exists),
@@ -731,7 +731,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     """Run *profile* over the page images *sources* (see the module docstring).
 
     *words* is the word detector (``"auto"``: :class:`~newspaper_ocr.word_geometry.DoctrWords` with the profile's
-    models; None: no word positions).  *reader* defaults to a :class:`~.reader.ServerReader` at *url* with the
+    models; None: no word positions).  *reader* defaults to a :class:`~.recognizers.server.ServerReader` at *url* with the
     profile's settings.  With ``workers=0`` layout runs in this process (with *detector*, if given).
     *image_source* is prefixed to each page's path for the site JSON's ``image_source`` (e.g. ``hf://user/repo/``).
 
@@ -739,7 +739,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     sent the moment its layout (and, with ``scale="auto"``, its word detection) is done, and the page is finished
     when its own crops are back, so the server's queue stays full.  docTR work (word detection for the scale, word
     placement and the files) runs in *gpu_threads* threads, the scale's first.  The run stops (raising
-    :class:`~.reader.ServerFailing`) when over the reader's ``max_error_share`` of the last 500 regions' reads failed
+    :class:`~.recognizers.server.ServerFailing`) when over the reader's ``max_error_share`` of the last 500 regions' reads failed
     (from 20 on); a page none of whose reads succeeded gets no files.
     Log records come in the order pages finish, with each stage's seconds (``layout_s``, ``detect_wait_s``,
     ``detect_s``, ``read_wait_s``, ``read_s``, ``finish_wait_s``, ``finish_s``) and the requests in flight when its

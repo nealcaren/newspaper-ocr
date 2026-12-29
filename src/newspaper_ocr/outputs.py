@@ -1,8 +1,8 @@
 """A read page's files: the site's page JSON, the viewer's word boxes, ALTO, and quality flags (as-reocr's
 ``gated/dp_outputs.py``).
 
-:func:`page_outputs` takes a page's articles (from :mod:`.articles`), their reads (from :mod:`.reader`) and a word
-detector (:class:`~newspaper_ocr.word_geometry.DoctrWords`, CUDA defaults: fast_base inside the regions, reco3,
+:func:`page_outputs` takes a page's articles (from :mod:`.crops`), their reads (from :mod:`.recognizers.server`) and a
+word detector (:class:`~newspaper_ocr.word_geometry.DoctrWords`, CUDA defaults: fast_base inside the regions, reco3,
 batched GPU prep, bf16 reader), places the words with :func:`~newspaper_ocr.word_geometry.add_word_geometry`, and
 returns:
 
@@ -46,8 +46,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), and ``sources`` (words by how their box
     was found).
 
-    *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.reader.Read` (or anything
-    with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
+    *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.recognizers.server.Read`
+    (or anything with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
     outside=False)``, or None for no word positions.  *article_ids* names the articles (default ``a0``, ``a1``...).
     """
     from newspaper_ocr.formatters.alto import AltoFormatter
