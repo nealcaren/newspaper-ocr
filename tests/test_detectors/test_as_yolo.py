@@ -374,3 +374,28 @@ class TestCudaFallback:
     def test_explicit_cuda_is_not_second_guessed(self, monkeypatch, tmp_path):
         with pytest.raises(self._NativeFail):
             self._build(monkeypatch, tmp_path, providers=["CUDAExecutionProvider"])
+
+
+@pytest.mark.parametrize("width,height", [(2000, 3000), (3000, 2000), (4000, 1500), (2000, 2000)])
+def test_layout_boxes_land_where_they_were_detected(width, height):
+    """A box found on the letterboxed square maps back to its place, on pages wider than tall too."""
+    from newspaper_ocr.detectors.as_yolo import _run_layout_detection
+
+    side, want = 1280, (0.10, 0.70, 0.40, 0.90)                     # as shares of the page's width and height
+    scale = side / max(width, height)
+    left, top = (side - width * scale) / 2, (side - height * scale) / 2
+    x0, x1 = (left + want[i] * width * scale for i in (0, 2))
+    y0, y1 = (top + want[i] * height * scale for i in (1, 3))
+    out = np.zeros((1, 14, 1), np.float32)
+    out[0, :4, 0] = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+    out[0, 4, 0] = 0.9
+
+    class Session:
+        def run(self, _, __):
+            return [out]
+
+    page = np.full((height, width, 3), 255, np.uint8)
+    [(label, box, _)] = _run_layout_detection(Session(), "images", page, side)
+    assert label == "article"
+    expected = want[0] * width, want[1] * height, want[2] * width, want[3] * height
+    assert all(abs(a - b) <= 2 / scale for a, b in zip(box, expected)), (box, expected)

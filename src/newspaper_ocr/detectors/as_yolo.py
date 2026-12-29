@@ -202,7 +202,7 @@ def _run_layout_detection(
     side = float(size)
     if im_width > im_height:
         w_ratio = side
-        h_ratio = (im_width / im_height) * side
+        h_ratio = side * (im_height / im_width)
         w_trans = 0.0
         h_trans = side * ((1 - (im_height / im_width)) / 2)
     else:
