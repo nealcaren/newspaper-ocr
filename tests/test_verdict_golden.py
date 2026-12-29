@@ -105,16 +105,21 @@ class Server(ServerReader):
         return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
 
 
-def _read(tmp_path, monkeypatch, **settings) -> Path:
-    """The page read by the runner with *settings* changed; the folder its files are in."""
-    from newspaper_ocr.scheme import articles
-    src = tmp_path / "src"
-    src.mkdir()
+def write_source(src: Path) -> None:
+    """The page image, with the LoC ALTO of its market headline beside it."""
     Image.new("RGB", SIZE, "white").save(src / "page_01.png")
     strings = "".join(f'<String CONTENT="{d.text}" HPOS="{d.x0}" VPOS="{d.y0}" WIDTH="{d.x1 - d.x0}" '
                       f'HEIGHT="{d.y1 - d.y0}"/>' for d in DETECTED if d.text in DOUBLED.split())
     (src / "page_01.xml").write_text(f'<alto><Layout><Page WIDTH="{SIZE[0]}" HEIGHT="{SIZE[1]}"><PrintSpace><TextBlock>'
                                      f"<TextLine>{strings}</TextLine></TextBlock></PrintSpace></Page></Layout></alto>")
+
+
+def _read(tmp_path, monkeypatch, **settings) -> Path:
+    """The page read by the runner with *settings* changed; the folder its files are in."""
+    from newspaper_ocr.scheme import articles
+    src = tmp_path / "src"
+    src.mkdir()
+    write_source(src)
     layout = articles.layout
     monkeypatch.setattr(articles, "layout", lambda image, detector=None, processor=None, **kw:
                         layout(image, detector, Processor(), **kw))
