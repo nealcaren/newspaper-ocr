@@ -96,6 +96,84 @@ def test_mask_neighbours_only_in_the_pad():
     assert c.getpixel((150, 20)) < 50                                 # never masked inside the region's own box
 
 
+def _print(page, x0, y0, x1, y1):
+    """Letter-like strokes, 3 px of every 10."""
+    for x in range(x0, x1, 10):
+        page.paste((0, 0, 0), (x, y0, x + 3, y1))
+
+
+def test_mask_nested_reads_a_heading_inside_another_box_once():
+    import io
+
+    page = Image.new("RGB", (1000, 900), "white")
+    _print(page, 110, 305, 390, 325)                                  # a heading's ink, in its box
+    page.paste((0, 0, 0), (110, 340, 390, 350))                                  # the line below it
+    body, head = _r("article", 100, 100, 400, 800), _r("headline", 105, 300, 395, 330)
+    arts = [[body], [head, _r("article", 500, 100, 800, 800)]]                   # the heading belongs to another article
+
+    def crop(arts, **kw):
+        return Image.open(io.BytesIO(A.crops(page, arts, **kw)[0].jpeg))
+    at = lambda im, x, y: im.getpixel((x - 100 + A.PAD, y - 100 + A.PAD))        # page px in the crop
+    assert at(crop(arts), 250, 315) < 50                                         # off by default: read twice
+    c = crop(arts, mask_nested=True)
+    assert at(c, 250, 315) > 200 and at(c, 250, 345) < 50                        # the heading goes, the line stays
+    ad = [[_r("cartoon_or_advertisement", 100, 100, 400, 800)], *arts[1:]]
+    assert at(crop(ad, mask_nested=True), 250, 315) > 200                        # in an ad too
+    # its own crop still shows it
+    own = [x for x in A.crops(page, arts, mask_nested=True) if x.region is head][0]
+    assert Image.open(io.BytesIO(own.jpeg)).getpixel((158, A.PAD + 15)) < 50
+
+
+def test_mask_nested_leaves_what_it_could_harm():
+    page = Image.new("RGB", (1000, 900), "white")
+    _print(page, 110, 305, 390, 325)
+    body = _r("article", 100, 100, 400, 800)
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 330)]) == [(105, 300, 395, 330)]
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 315)]) == []     # its edge cuts the line
+    assert A.nested_headings(page, body, [_r("headline", 105, 60, 395, 130)]) == []      # half outside
+    assert A.nested_headings(page, body, [_r("article", 105, 300, 395, 330)]) == []      # not a heading
+    assert A.nested_headings(page, _r("table", 100, 100, 400, 800), [_r("headline", 105, 300, 395, 330)]) == []
+    same = _r("article", 105, 298, 395, 332)                                             # a box no larger
+    assert A.nested_headings(page, same, [_r("headline", 105, 300, 395, 330)]) == []
+    dark = Image.new("RGB", (1000, 900), "black")                                        # white print on black
+    assert A.nested_headings(dark, body, [_r("headline", 105, 300, 395, 330)]) == []
+    # a short line under the edge, though it is little ink for the box's width
+    page = Image.new("RGB", (1000, 900), "white")
+    page.paste((0, 0, 0), (110, 305, 390, 320))
+    page.paste((0, 0, 0), (240, 325, 250, 340))
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 332)]) == []
+    # a side through a word, or between two of its letters
+    page = Image.new("RGB", (1000, 900), "white")
+    for x in range(110, 390, 10):
+        page.paste((0, 0, 0), (x, 305, x + 7, 325))
+    assert A.nested_headings(page, body, [_r("headline", 105, 300, 395, 330)]) == [(105, 300, 395, 330)]
+    for x1 in (304, 308):
+        assert A.nested_headings(page, body, [_r("headline", 105, 300, x1, 330)]) == []
+        assert A.nested_headings(page, body, [_r("headline", x1, 300, 395, 330)]) == []
+
+
+def test_mask_nested_leaves_boxes_that_cut_real_print():
+    from pathlib import Path
+    page = Image.open(Path(__file__).parent / "fixtures" / "sample_page_2800.jpg")
+    ad = _r("cartoon_or_advertisement", 744, 580, 1677, 1580)
+    assert A.nested_headings(page, ad, [_r("headline", 1081, 1135, 1328, 1168)]) == []   # through "$3.00 up."
+    assert A.nested_headings(page, ad, [_r("headline", 920, 809, 1565, 856)]) == []      # between the G and I of GIFTS
+    ad = _r("cartoon_or_advertisement", 59, 1911, 909, 2735)
+    assert A.nested_headings(page, ad, [_r("headline", 92, 1911, 840, 1951)]) == []      # through FAMOUS
+    # white print on faded black, or on grey
+    for ground in (95, 179):
+        page = Image.new("L", (1000, 900), 230)
+        page.paste(ground, (100, 100, 700, 400))
+        page.paste(255, (150, 160, 500, 190))
+        page.paste(255, (150, 215, 500, 240))
+        assert A.nested_headings(page, _r("article", 100, 100, 700, 400), [_r("headline", 140, 148, 540, 225)]) == []
+    # a faded scan, with the boxes the detector finds on it: the headline cuts through "CTS."
+    page = Image.open(Path(__file__).parent / "fixtures" / "sample_page_2800.jpg").convert("L").resize((972, 1400))
+    faded = page.point([round(220 - (220 - v) * 0.27) for v in range(256)])
+    ad, h = _r("cartoon_or_advertisement", 378, 293, 834, 789), _r("headline", 413, 404, 578, 430)
+    assert A.nested_headings(faded, ad, [h]) == []
+
+
 def test_span_headlines_joins_the_first_column():
     head = _r("headline", 256, 0, 744, 50)
     b1, b2, b3 = (_r("article", x, 60, x + 320, 900) for x in (0, 340, 680))

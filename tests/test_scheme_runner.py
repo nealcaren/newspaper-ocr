@@ -920,17 +920,18 @@ def test_older_shards_read_with_new_defaults(tmp_path):
         list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=True)))
 
 
-def test_span_headlines_is_off_and_a_layout_setting(tmp_path):
+@pytest.mark.parametrize("name", ["span_headlines", "mask_nested"])
+def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
-    assert P.get("newsprint-2026").span_headlines is False
+    assert getattr(P.get("newsprint-2026"), name) is False
     # added last: arguments given by position keep their meaning
     assert P.Profile("p", "1", 1, True, True, 150, 12, None, True, "my-model").model == "my-model"
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
     assert len(list(runner._shard_pages([shard], P.get("newsprint-2026")))) == 1
-    with pytest.raises(ValueError, match="span_headlines"):
-        list(runner._shard_pages([shard], P.get("newsprint-2026", span_headlines=True)))
+    with pytest.raises(ValueError, match=name):
+        list(runner._shard_pages([shard], P.get("newsprint-2026", **{name: True})))
 
 
 def test_foreign_script_step(tmp_path):

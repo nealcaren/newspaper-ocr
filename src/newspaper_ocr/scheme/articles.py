@@ -102,15 +102,79 @@ class Crop:
     jpeg: bytes
 
 
+#: :func:`nested_headings`: a heading is inside a box when this share of its area is...
+NESTED_INSIDE = 0.8
+#: ...the box is at least this many times its size...
+NESTED_LARGER = 1.3
+#: ...and its edges run through blank paper: at most this share of 3 rows of pixels along an edge is ink (or 3 px of the
+#: top and bottom and 1 px of a column at the sides, for specks).
+NESTED_EDGE_INK = 0.005
+
+
+def _clean_edges(page, box, region) -> bool:
+    """Whether a heading's box cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
+    must run together within 3 px of the top edge and of the bottom one.  Beside it a strip a third of its height (4 to
+    24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is
+    told from the paper by the heading's own contrast, so faded print counts; a heading too faint to tell, printed light
+    on dark, or on a ground darker than the page's paper is never clean."""
+    import numpy as np
+    x0, x1 = max(0, box.x0), min(page.width, box.x1)
+    y0, y1 = max(0, box.y0), min(page.height, box.y1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    side = min(24, max(4, round(0.35 * (y1 - y0))))
+    left, right = max(0, min(x0, max(region.x0, x0 - side))), min(page.width, max(x1, min(region.x1, x1 + side)))
+    top, bottom = max(0, y0 - 3), min(page.height, y1 + 3)
+    a = np.asarray(page.crop((left, top, right, bottom)).convert("L"))
+    small = page.resize((min(200, page.width), min(300, page.height)), 0).convert("L")       # nearest: a sample of it
+    if np.median(a) < max(64, 0.7 * np.percentile(np.asarray(small), 90)):
+        return False
+    dark, ground, light = np.percentile(a, (2, 50, 98))
+    if ground - dark < 30 or light - ground > ground - dark:
+        return False
+    ink = a < ground - 0.35 * (ground - dark)
+    rows = ink[:, x0 - left:x1 - left].sum(axis=1)
+    for y in (y0 - top, y1 - top):
+        near = rows[max(0, y - 3):y + 3]
+        if min((near[k:k + 3].sum() for k in range(max(1, len(near) - 2))), default=0) > max(
+                3, NESTED_EDGE_INK * (x1 - x0)):
+            return False
+    beside = ink[y0 - top:y1 - top]
+    return all(strip.sum(axis=0).max(initial=0) <= max(1, NESTED_EDGE_INK * (y1 - y0))
+               for strip in (beside[:, :x0 - left], beside[:, x1 - left:]))
+
+
+def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
+    """The boxes among *others* (regions of other articles) that are headlines or bylines inside *region*, an article
+    or ad box: each is read from its own crop, so *region*'s would read it a second time.  Only a heading whose edges
+    are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
+    if region.label not in ("article", AD):
+        return []
+    b, out = region.bbox, []
+    size = (b.x1 - b.x0) * (b.y1 - b.y0)
+    for h in others:
+        if h.label not in HEADS:
+            continue
+        c = h.bbox
+        area = max(1, (c.x1 - c.x0) * (c.y1 - c.y0))
+        inside = max(0, min(b.x1, c.x1) - max(b.x0, c.x0)) * max(0, min(b.y1, c.y1) - max(b.y0, c.y0))
+        if inside >= NESTED_INSIDE * area and size >= NESTED_LARGER * area and _clean_edges(page, c, b):
+            out.append((c.x0, c.y0, c.x1, c.y1))
+    return out
+
+
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None,
-          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150) -> list[Crop]:
+          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150,
+          mask_nested: bool = False) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     *pad_frac* limits the pad above and below to that share of each box's height (see :func:`.reader.crop_jpeg`).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
     inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
     With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
-    (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there."""
+    (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there.
+    With *mask_nested*, a headline or byline of another article that lies inside an article or ad box is whited out of
+    that box's crop too (:func:`nested_headings`), so it is read once, from its own crop."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
     if span_headlines and mask:
@@ -127,6 +191,8 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
             if g.label == "article":
                 heads += [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in moved.get(id(g), ())
                           if not any(h is x for x in art)]
+            if mask_nested:
+                heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
                                                                 pad_frac=pad_frac, neighbours=others)))
