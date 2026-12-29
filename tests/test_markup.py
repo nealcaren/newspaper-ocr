@@ -210,6 +210,9 @@ def test_padded_subscript_fraction_spans():
     ("<b>Sunday</b>Rev. X", "Sunday Rev. X"),
     ("**T**he council", "The council"),                       # a drop capital, a name, one word: as they were
     ("**Mc**Donald", "McDonald"), ("**RAIL**ROAD", "RAILROAD"), ("**Sun**day", "Sunday"), ("**Dr**. Hill", "Dr. Hill"),
+    ("**Th**E MAN", "ThE MAN"), ("**Ph**D", "PhD"), ("**Ch**URCH", "ChURCH"), ("**SUN**Day", "SUNDay"),
+    ("**Da**Silva", "DaSilva"), ("**Des**Verney", "DesVerney"),
+    ("**Dr**Hill", "Dr Hill"), ("**1**The council", "1 The council"), ("<b>Sunda</b><b>y</b>Rev. X", "Sunday Rev. X"),
 ])
 def test_taking_bold_out_does_not_glue_words(raw, plain):
     assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
@@ -217,3 +220,4 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
 
 def test_a_wrapper_outside_math_does_not_glue_words():
     assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
+    assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"

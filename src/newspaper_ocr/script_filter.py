@@ -49,6 +49,7 @@ cover every foreign script by default.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from newspaper_ocr.models import PageLayout
 
@@ -169,7 +170,7 @@ REGION_CJK_MAX = REGION_FOREIGN_MAX
 #: loses the foreign characters (Dangerous Press: 34 of 2,650 blanked regions had 5 or more real words).
 REGION_WORDS_KEPT = 5
 _WORD = re.compile("[A-Za-z\u00c0-\u024f]{3,}")
-_VOWEL = re.compile("[aeiouy\u00c0-\u024f]")
+_VOWEL = re.compile("[aeiouy\u00e6\u00f8\u0153\u0131]")                    # looked for without its accent
 
 
 def _counts(text: str, p: _Patterns) -> tuple[int, int]:
@@ -220,7 +221,7 @@ def is_mostly_foreign(text: str, region_max: float = REGION_FOREIGN_MAX,
     if not (c > 0 and c >= region_max * (c + l)):
         return False
     words = {w.lower() for w in _WORD.findall(text)}
-    return sum(1 for w in words if _VOWEL.search(w)) < REGION_WORDS_KEPT
+    return sum(1 for w in words if _VOWEL.search(unicodedata.normalize("NFD", w))) < REGION_WORDS_KEPT
 
 
 def strip_foreign(text: str, scripts=ALL) -> str:

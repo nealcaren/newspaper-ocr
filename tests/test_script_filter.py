@@ -258,6 +258,9 @@ def test_a_region_with_print_in_it_keeps_its_words():
     mixed = "Rev. Smith of Savannah will preach Sunday " + invented
     assert not is_mostly_foreign(mixed) and is_mostly_foreign(invented + " the of w1 x")
     assert is_mostly_foreign(invented + " word" * 9)                         # one word over and over isn't print
+    assert is_mostly_foreign(invented + " Smith Savannah will preach")       # four words, then five
+    assert not is_mostly_foreign(invented + " Smith Savannah will preach \u00c9t\u00e9")
+    assert is_mostly_foreign(invented + " Smith Savannah will preach \u0161\u010d\u017e")
     page = {"a": mixed, "b": invented, "c": "The council met last night and voted bonds for the new bridge " * 3}
     assert foreign_fixes(page) == {"a": ("Rev. Smith of Savannah will preach Sunday", "foreign_strip"),
                                    "b": ("", "foreign_script")}

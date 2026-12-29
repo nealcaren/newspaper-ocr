@@ -73,7 +73,7 @@ _LINE_END = {"tr", "br", "p", "div", "caption", "h1", "h2", "h3", "h4", "h5", "h
 
 _LAST_WORD = re.compile(r"[^\W_]+\Z")
 #: Beginnings of names written with a capital inside ("**Mc**Donald").
-_NAME_STARTS = {"mc", "mac", "de", "del", "della", "di", "du", "la", "le", "van", "von", "fitz"}
+_NAME_STARTS = {"mc", "mac", "da", "de", "del", "des", "dos", "della", "di", "du", "la", "le", "van", "von", "fitz"}
 
 
 def _glued(left: str, right: str) -> bool:
@@ -83,15 +83,20 @@ def _glued(left: str, right: str) -> bool:
     if not m or not right[:1].isupper():
         return False
     word = m[0]
+    follows = right[1:2].islower()
+    if word.isdigit() and len(word) < 2:                                    # "**1**The council"
+        return follows
     if len(word) < 2 or word.lower() in _NAME_STARTS:
         return False
-    return not word[-1].isupper() or right[1:2].islower()
+    if len(word) <= 3:                                                      # "**Th**E", "**Ph**D", "**SUN**Day"
+        return follows and not word.isupper()
+    return not word[-1].isupper() or follows
 
 
 def _unwrap(rx: re.Pattern | str, text: str) -> str:
     """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words."""
     def rep(m):
-        before, after = m.string[:m.start()].rstrip("*_"), m.string[m.end():]
+        before, after = m.string[:m.start()].rstrip("*_}"), m.string[m.end():]
         return (" " if _glued(before[-40:], m[1]) else "") + m[1] + (" " if _glued(m[1][-40:], after[:2]) else "")
     return re.sub(rx, rep, text)
 
@@ -114,7 +119,7 @@ class _TextExtractor(HTMLParser):
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if self.parts and _glued(self.parts[-1][-40:], data[:2]):       # "<b>Sunday</b>Rev."
+        if _glued("".join(self.parts[-4:])[-40:], data[:2]):       # "<b>Sunday</b>Rev."
             self.parts.append(" ")
         self.parts.append(data)
 
