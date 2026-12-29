@@ -114,6 +114,17 @@ def _letterbox(
     return im, (r, r), (dw, dh)
 
 
+def _letterboxed(width: int, height: int, size: int) -> tuple[float, float, float, float]:
+    """Where :func:`_letterbox` puts a *width* x *height* image in a square of *size*: (its width and height there,
+    its left and top).  An image smaller than the square is centred at its own size, not enlarged."""
+    side = float(size)
+    if width <= size and height <= size:
+        return width, height, (side - width) / 2, (side - height) / 2
+    if width > height:
+        return side, (height / width) * side, 0.0, side * ((1 - (height / width)) / 2)
+    return side * (width / height), side, side * ((1 - (width / height)) / 2), 0.0
+
+
 def _xywh2xyxy(x: torch.Tensor) -> torch.Tensor:
     """Convert boxes from [x_center, y_center, w, h] to [x0, y0, x1, y1]."""
     y = x.clone()
@@ -199,17 +210,7 @@ def _run_layout_detection(
     im_width, im_height = layout_img.size
 
     # Compute rescaling from the letterboxed square back to the original
-    side = float(size)
-    if im_width > im_height:
-        w_ratio = side
-        h_ratio = (im_width / im_height) * side
-        w_trans = 0.0
-        h_trans = side * ((1 - (im_height / im_width)) / 2)
-    else:
-        h_trans = 0.0
-        h_ratio = side
-        w_trans = side * ((1 - (im_width / im_height)) / 2)
-        w_ratio = side * (im_width / im_height)
+    w_ratio, h_ratio, w_trans, h_trans = _letterboxed(im_width, im_height, size)
 
     results: list[tuple[str, tuple[int, int, int, int], Image.Image]] = []
     for bbox, pred_class in zip(bboxes, labels):
@@ -326,13 +327,7 @@ def _run_line_detection(
             line_labels = preds[:, -1]
 
             chunk_w, chunk_h = chunk.size
-            side = float(size)
-            if chunk_w > chunk_h:
-                h_ratio = (chunk_h / chunk_w) * side
-                h_trans = side * ((1 - (chunk_h / chunk_w)) / 2)
-            else:
-                h_trans = 0.0
-                h_ratio = side
+            _, h_ratio, _, h_trans = _letterboxed(chunk_w, chunk_h, size)
 
             line_proj_crops: list[tuple[int, int, int, int]] = []
             for bbox in line_bboxes:
