@@ -84,9 +84,13 @@ SEAM_UNIQUE_CHARS = 20
 #: Starting points this close are one: a letter only one of the reads has ("RE-spectable") puts what follows it, and so
 #: the start, one off.
 SEAM_SLACK = 3
+#: A loose match (see _seam_cut) needs this many characters ("THE SENATE CAUCUS." is a heading, "The Senate caucus met"
+#: its story), and this many first characters of the next chunk in place, so that the cut falls at them.
+SEAM_LOOSE_CHARS = 30
+SEAM_LOOSE_START = 3
 
 
-def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
+def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False) -> int | None:
     """Where *nxt* starts inside *prev* (an index into *prev*), or None.
 
     VLMs return a paragraph as one line, so the text printed in the pixel
@@ -95,9 +99,7 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
     *window* chars. The longest stretches it shares with the start of *nxt* are
     tried as anchors: each puts the start of *nxt* at some point of *prev*,
     which passes if what follows agrees with the start of *nxt* (exactly, from
-    11 chars, or by :func:`_agree` from 12, capitals and kinds of dash aside).
-    Of starts within ``SEAM_SLACK`` of each other, the one whose first
-    characters match furthest is taken. Anything else ambiguous keeps both
+    11 chars, or by :func:`_agree` from 12). Anything ambiguous keeps both
     texts (a duplicate is cheap, lost text is silent):
 
     - an alignment that uses up all of the previous chunk's text, unless exact
@@ -106,12 +108,17 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
       "Entry for 12" / "Entry for 123");
     - an overlap whose opening recurs in the searched text, or more than one
       passing alignment (repeated copy).
+
+    With *loose*, capitals and kinds of dash don't count (from
+    ``SEAM_LOOSE_CHARS``), and of starts within ``SEAM_SLACK`` of each other
+    the one whose first characters match furthest is taken, at least
+    ``SEAM_LOOSE_START`` of them.
     """
     import difflib
     first = max(lo, len(prev) - window)
-    tail = prev[first:]
-    ftail, fnxt = _fold(tail), _fold(nxt)
-    sm = difflib.SequenceMatcher(None, ftail, fnxt[:window], autojunk=False)
+    tail, head = prev[first:], nxt[:window]
+    a, b = (_fold(tail), _fold(head)) if loose else (tail, head)
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
     anchors = sorted((m for m in sm.get_matching_blocks() if m.size >= 6), key=lambda m: -m.size)[:3]
     passed = {}                                 # cut: how many first characters match there
     for m in anchors:
@@ -126,23 +133,29 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0) -> int | None:
             continue                            # "Entry for 12" isn't the start of "Entry for 123"
         if cut > 0 and prev[cut - 1].isdigit() and (prev[cut].isdigit() or nxt[:1].isdigit()):
             continue                            # nor is "12 Main Street" the end of "112 Main Street"
-        exact = tail[start:] == nxt[:span]
-        if not exact and (cut <= lo or span < 12 or not _agree(ftail[start:], fnxt[:span])):
+        if tail[start:] != head[:span]:
+            if cut <= lo or span < 12:
+                continue
+            if not (_agree(tail[start:], head[:span])
+                    or loose and span >= SEAM_LOOSE_CHARS and _agree(a[start:], b[:span])):
+                continue
+        same = len(os.path.commonprefix([a[start:], b]))
+        if loose and same < SEAM_LOOSE_START:
             continue
-        opening = ftail[start:start + SEAM_UNIQUE_CHARS]
-        if ftail.count(opening) > 1 or _shifted_alignment(ftail, fnxt, start, span):
+        opening = a[start:start + SEAM_UNIQUE_CHARS]
+        if a.count(opening) > 1 or _shifted_alignment(a, b, start, span, SEAM_SLACK if loose and same < 6 else 0):
             return None
-        passed.setdefault(cut, len(os.path.commonprefix([ftail[start:], fnxt])))
-    if not passed or max(passed) - min(passed) > SEAM_SLACK:
+        passed[cut] = same
+    if not passed or max(passed) - min(passed) > (SEAM_SLACK if loose else 0):
         return None
     return max(passed, key=passed.get)
 
 
-def _shifted_alignment(tail: str, nxt: str, start: int, span: int) -> bool:
+def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 0) -> bool:
     """Whether *nxt* would also line up with *tail* starting later than
-    *start* (by more than ``SEAM_SLACK``): repeated copy, where it can't be told which occurrence the next
-    chunk begins at."""
-    for d in range(SEAM_SLACK + 1, span - 10):
+    *start*, by more than *slack*: repeated copy, where it can't be told which
+    occurrence the next chunk begins at."""
+    for d in range(slack + 1, span - 10):
         s2 = start + d
         if tail[s2:s2 + 6] != nxt[:6]:
             continue
@@ -155,7 +168,7 @@ def _shifted_alignment(tail: str, nxt: str, start: int, span: int) -> bool:
 def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
                       overlap_px: int | None = None,
                       heights: list[int] | None = None,
-                      spans: list[tuple[int, int]] | None = None, min_window: int = 0) -> str:
+                      spans: list[tuple[int, int]] | None = None, strict_window: int | None = None) -> str:
     """Concatenate chunk *texts*, removing the text duplicated across the seam.
 
     Only text printed in the pixel overlap can repeat across a seam. *spans*
@@ -167,8 +180,10 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
     start of the next (:func:`_seam_cut`) within a window sized to the overlap:
     about overlap / height of each chunk's text, x2.5 plus 40 chars (at most
     ``MAX_SEAM_CHARS``), or ``2 * overlap_chars`` when the caller gives no
-    geometry; never under *min_window*. Only the text the previous chunk contributed is searched: a seam
-    never reaches back into a chunk that doesn't touch this one. Where they
+    geometry. A strict comparison goes first, within *strict_window* chars when
+    given, then a loose one (capitals, dashes, a stray letter at the start)
+    within the larger of the two. Only the text the previous chunk contributed
+    is searched: a seam never reaches back into a chunk that doesn't touch this one. Where they
     agree the overlap is kept once; otherwise both are kept: a duplicated line
     is cheap, a deleted directory entry is silent loss.
     """
@@ -191,9 +206,12 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
         if ov is not None and heights is not None:
             exp = [ov / h * len(t) for t, h in ((texts[i - 1], heights[i - 1]), (text, heights[i])) if h]
             if exp:
-                window = max(min_window, min(MAX_SEAM_CHARS, int(2.5 * max(exp)) + 40))
+                window = min(MAX_SEAM_CHARS, int(2.5 * max(exp)) + 40)
         base = result.rstrip()
-        cut = _seam_cut(base, text, window, lo=min(own, len(base)))
+        lo, strict = min(own, len(base)), strict_window or window
+        cut = _seam_cut(base, text, strict, lo)
+        if cut is None:
+            cut = _seam_cut(base, text, max(strict, window), lo, loose=True)
         if cut is not None:
             result, own = base[:cut] + text, cut
         else:

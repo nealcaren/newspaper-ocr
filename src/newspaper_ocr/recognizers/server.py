@@ -42,7 +42,7 @@ from newspaper_ocr.verdict import CROP_PAD, IMPLAUSIBLE_CHARS_PER_PX, implausibl
 #: GLM-OCR wraps the read of an empty crop in a ```markdown fence.
 FENCE = re.compile(r"^```[a-z]*[ \t]*$\n?", re.M)
 MAX_TOKENS = 4096
-#: Characters searched for the overlap of two bands, at least (more where the bands' heights and texts say so).
+#: Characters searched first, by the strict rule, for the overlap of two bands (then more, where the text is dense).
 SEAM_WINDOW = 160
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
@@ -174,7 +174,7 @@ class CropReader:
             if t:
                 parts.append(t)
                 at.append((y0, y1))
-        text = merge_chunk_texts(parts, spans=at, min_window=SEAM_WINDOW)
+        text = merge_chunk_texts(parts, spans=at, strict_window=SEAM_WINDOW)
         return (text, status) if text.strip() else ("", "empty")
 
     # --- many regions --------------------------------------------------------------------------------------------
@@ -228,7 +228,7 @@ class CropReader:
             if n_err > share * max(1, len(keys)):
                 raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
             return [Read(texts[i, 0] if len(at) == 1 else
-                         merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=at, min_window=SEAM_WINDOW),
+                         merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=at, strict_window=SEAM_WINDOW),
                          flags[i]) for i, at in enumerate(bands)]
         finally:
             if own:
