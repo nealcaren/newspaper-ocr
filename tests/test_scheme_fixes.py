@@ -278,12 +278,19 @@ MARKED = "# BIG NEWS\n**Bold** heading and $\\frac{1}{2}$ cent\n| a | b |\n|---|
 
 def test_align_plain():
     from newspaper_ocr.markup import to_plain
-    toks, plain = MARKED.split(), to_plain(MARKED).split()
+    toks, plain = MARKED.split(), to_plain(MARKED, strict=True).split()
     m = F.align_plain(toks, plain)
-    assert [p for p in m if p is not None] == plain
-    assert m[0] is None and m[3] == "Bold" and m[6] == "½" and m[13] is None   # '#' and '|---|---|' go
-    assert F.align_plain(["a", "b"], ["a", "b", "c"]) is None                 # plain text not written: no
-
+    assert [x for _, p in m for x in p] == plain
+    grouped = {k for g, _ in m for k in g}
+    assert 0 not in grouped and 13 not in grouped                   # '#' and '|---|---|' go
+    assert ([3], ["Bold"]) in m and ([6], ["½"]) in m
+    assert F.align_plain(["a", "b"], ["a", "b", "c"]) is None       # plain text not written: no
+    assert F.align_plain(["10\\frac{1}{16}"], ["10", "1/16"]) == [([0], ["10", "1/16"])]   # one token, two words
+    # neighbours that make one word: "811 $ \frac{1}{2} $" -> "811½"
+    assert F.align_plain(["Apply", "811", "$", "\\frac{1}{2}", "$", "West"], ["Apply", "811½", "West"]) == \
+        [([0], ["Apply"]), ([1, 2, 3], ["811½"]), ([5], ["West"])]
+    assert F.align_plain(["her.**Frank", "came"], ["her.", "Frank", "came"]) == [([0], ["her.", "Frank"]), ([1], ["came"])]
+    assert F.align_plain(["ab"], ["a", "c"]) is None
 
 def test_fixer_converts_markup(tmp_path):
     arts = [[Region(bbox=BBox(100, 100, 800, 400), image=None, label="article")]]
@@ -316,12 +323,12 @@ def test_align_plain_italics_and_bold_runs():
     for text in ("an *italic phrase* here", "***Both*** and __under__ words", "# **HEAD** line"):
         plain = to_plain(text, strict=True).split()
         m = F.align_plain(text.split(), plain)
-        assert m is not None and [p for p in m if p is not None] == plain, text
-
+        assert m is not None and [x for _, p in m for x in p] == plain, text
 
 def test_plain_review_cases(tmp_path):
     # unlike tokens side by side aren't paired ("<br>" must not take the "10")
-    assert F.align_plain(["Wheat", "<br>", "10\\frac{1}{16}", "bu"], ["Wheat", "10", "1/16", "bu"]) is None
+    assert F.align_plain(["Wheat", "<br>", "10\\frac{1}{16}", "bu"], ["Wheat", "10", "1/16", "bu"]) == \
+        [([0], ["Wheat"]), ([2], ["10", "1/16"]), ([3], ["bu"])]          # "<br>" goes; the fraction's box is cut
     # a region that was only markup: blanked with its block number kept, so later rules still find their blocks
     arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
             [Region(bbox=BBox(100, 140, 800, 300), image=None, label="article")],
@@ -445,3 +452,24 @@ def test_shards_fix_every_page_once(tmp_path, monkeypatch):
     assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--summary-json", str(out)]).exit_code
     assert not out.exists()
     assert CliRunner().invoke(scheme_fix, [str(tmp_path / "site"), "--shard", "2/2"]).exit_code
+
+
+def test_fixer_splits_and_merges_boxes(tmp_path):
+    from newspaper_ocr.page_checks import _parse
+    texts = ["Apply to 811 $ \\frac{1}{2} $ West Broad", "is better.**Frank Jones came"]
+    d, out = _page_with(tmp_path, texts, _words(texts[0], 105, 105) + _words(texts[1], 105, 225))
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 2
+    regs = json.loads((d / "page_01.json").read_text())["regions"]
+    assert regs[0]["text"] == "Apply to 811½ West Broad" and regs[1]["text"] == "is better. Frank Jones came"
+    words = json.loads((d / "page_01.words.json").read_text())["regions"]
+    w0 = {w[4]: w for ln in words[0]["lines"] for w in ln}
+    before = {w[4]: w for ln in out["words"]["regions"][0]["lines"] for w in ln}
+    assert w0["811½"][0] == before["811"][0] and w0["811½"][2] == before["\\frac{1}{2}"][2]   # boxes joined
+    w1 = [w for ln in words[1]["lines"] for w in ln]
+    assert [w[4] for w in w1] == "is better. Frank Jones came".split() and w1[1][2] < w1[2][0]   # box cut across
+    alto = (d / "page_01.xml").read_text()
+    assert [t.words[0].text for b in _parse(alto) for t in b.tokens] == "Apply to 811½ West Broad is better. Frank Jones came".split()
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
+    assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 0
