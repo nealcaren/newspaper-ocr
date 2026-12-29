@@ -231,6 +231,32 @@ def test_real_numbered_list_beside_a_message_stays():
         assert _blocks(remove_messages(xml)[0]) == {"TB.1": text}
 
 
+PICTURE = "[Image of a man with a mustache and a suit]"
+
+
+@pytest.mark.parametrize("rows, left", [
+    ([PICTURE], {}),
+    (["[Image of a man with a", "mustache and a suit]."], {}),                    # over two printed lines
+    (["MRS. J. W. BROWN " + PICTURE, "President"], {"TB.1": "MRS. J. W. BROWN President"}),
+])
+def test_picture_description_goes(rows, left):
+    seen = {"MRS.", "J.", "W.", "BROWN", "President"}
+    xml = _alto(_region(rows, 100, 100, wc=lambda k, i: 1.0 if rows[k].split()[i] in seen else 0.2))
+    assert _blocks(remove_messages(xml)[0]) == left
+
+
+@pytest.mark.parametrize("text, wc", [
+    (PICTURE, 1.0),                                                               # printed: the detector read it
+    ("See the [Image of the late Bishop Turner] on page 4.", 0.2),
+    ("The [image of God] is in every man.", 0.2),
+    ("[Image: Hopkins House, Where Washington Stayed.]", 0.2),                    # a printed caption
+    ("[Illustration]", 0.2),
+])
+def test_other_brackets_stay(text, wc):
+    xml = _alto(_region([text], 100, 100, wc=wc))
+    assert remove_messages(xml) == (xml, [])
+
+
 def test_check_files_logs_messages_with_their_page(tmp_path):
     page = tmp_path / "site/paper/1920/1920-05-01/page_02.xml"
     page.parent.mkdir(parents=True)

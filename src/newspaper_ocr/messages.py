@@ -1,0 +1,241 @@
+"""What a model wrote about the image instead of reading it: the one place that says what such a message is.
+
+Given a tiny, blank or blurry crop, VLMs answer about the image rather than
+transcribing it: "The image provided is too blurry to accurately recognize any
+text.", "Therefore, no text can be extracted from this image.", "I'm sorry, but
+I can't read the text in this image."  On NewsBench (15 pages) gemini-3.5-flash-lite
+wrote 162 words of this, deepseek-v4.1-flash 355 and gpt-5.6-luna 26 (#36); on
+6.3M GLM-OCR boxes from Chronicling America (as-reocr), ~12,000 sentences.
+
+Matching is by list, not by pattern.  The words these sentences use are all
+over real newspaper prose ("any case of Catarrh that cannot be cured", "Boston
+Transcript", "the image of God", "We are sorry to learn that Mr.", "unable to
+recognize the prisoner"), and every pattern tried cut some of it.  The model
+sentences, on the other hand, recur word for word, so
+:data:`~newspaper_ocr.refusal_sentences.REFUSALS` lists the ones seen in real
+output, and a sentence is cut only if it is one of them (compared ignoring case,
+spacing and punctuation, except that a ":" ending matches only a ":").
+
+The one pattern: a line that is nothing but a bracketed picture description,
+``[Image of a man with a mustache and a suit]`` (an optional trailing ``.``
+allowed), is a VLM describing a portrait cut, not reading it (GLM-OCR on the
+Dangerous Press, gemma and gemini on NewsBench).  Only a whole line goes: a
+bracket inside a sentence, or a line with text after the bracket, stays.  A
+whole bracketed line that a paper did print ("[Image of the late Bishop
+appears on page 4]") would go too; none turned up in the NewsBench gold or the
+Dangerous Press reads checked.  ``[Image: ...]`` is left alone: gemini writes a
+picture's printed caption that way ("[Image: Hopkins House, Where Washington
+Stayed on First Visit to Providence.]"), so it holds text that is on the page.
+
+Two ways in, by what is known about the region:
+
+* :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
+  picture-description lines go.
+* :func:`find`, from its words as placed, with what the word detector saw (the scheme, ``scheme-fix --messages``,
+  ``check-alto``).  The same go, but only if the detector did not find them on the page.  Since it can tell, it also
+  takes what comes with a message: a sentence that goes on about the image, a list the model ran on with, rules and
+  list numbers left over.
+"""
+from __future__ import annotations
+
+import functools
+import re
+
+from newspaper_ocr.refusal_sentences import REFUSALS
+
+_BREAK = re.compile(r"(?<=[.!?:])(\s+)")
+# Not a sentence end: a title, an abbreviation or an initial ("Mr. Smith at No. 4").
+_ABBREV = re.compile(
+    r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
+    r"|\b[A-Z])\.$")
+# A line that is only a picture description: "[Image of a man in a suit]".
+_IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
+                         re.IGNORECASE)
+# A list marker that is all a region has left once its item was cut ("1.", "-").
+_MARKER = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*$")
+
+
+def normalize(sentence: str) -> str:
+    """Lower case, letters and digits only, single spaces."""
+    return " ".join(re.sub(r"[^\w\s]", " ", sentence.lower()).split())
+
+
+def _key(sentence: str) -> tuple[str, bool]:
+    # A listed sentence ending in ":" (a preamble: "The text in the image is:")
+    # matches only one ending in ":", and the rest only sentences that don't:
+    # "The image contains a single line of text: John Smith, grocer" isn't a
+    # listed "... text." sentence.
+    return normalize(sentence), sentence.rstrip().endswith(":")
+
+
+_KNOWN = frozenset(_key(s) for s in REFUSALS)
+
+
+@functools.cache
+def known_messages() -> dict:
+    """The listed sentences for a word-by-word search: ``keys`` as :func:`_key`
+    gives them, the first three words of each (``heads``) and the ``longest``."""
+    words = [k.split() for k, _ in _KNOWN]
+    return dict(keys=_KNOWN, heads={tuple(w[:3]) for w in words}, longest=max(map(len, words)))
+
+
+def _sentences(line: str) -> list[tuple[str, str]]:
+    """(sentence, the whitespace after it) for each sentence of *line*."""
+    parts = _BREAK.split(line)                    # sentence, gap, sentence, gap, ...
+    out: list[list[str]] = []
+    for k in range(0, len(parts), 2):
+        piece, gap = parts[k], parts[k + 1] if k + 1 < len(parts) else ""
+        if out and _ABBREV.search(out[-1][0]):
+            out[-1][0] += out[-1][1] + piece
+            out[-1][1] = gap
+        else:
+            out.append([piece, gap])
+    return [(p, g) for p, g in out]
+
+
+def is_refusal(sentence: str) -> bool:
+    return _key(sentence) in _KNOWN
+
+
+def strip_refusals(text: str) -> tuple[str, int]:
+    """Return ``text`` without the listed sentences (and picture-description
+    lines), and how many were cut.
+
+    Everything else stays as read, including the whitespace between the
+    sentences that remain (a table's tabs)."""
+    if not text:
+        return text, 0
+    out, cut = [], 0
+    for line in text.split("\n"):
+        if _IMAGE_LINE.match(line):
+            cut += 1
+            continue
+        parts = _sentences(line)
+        kept = [(p, g) for p, g in parts if not is_refusal(p)]
+        if len(kept) != len(parts):
+            cut += len(parts) - len(kept)
+            line = "".join(p + g for p, g in kept).rstrip(" ")
+            if not line.strip():
+                continue
+        out.append(line)
+    if not cut:
+        return text, 0
+    rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
+    return ("" if _MARKER.match(rest) else rest), cut
+
+
+# --- with the word detector's support ----------------------------------------------------------------------------
+
+# How the model goes on once it has written a message ("It appears to be a grayscale photograph of ...").
+_MORE = re.compile(r"(it appears (to be|this|that)|due to the |"
+                   r"(the|this) (image|text|document|content|background)( of the (image|text)| content| provided)? "
+                   r"(is|are|appears?|seems?|should|contains?|shows?|has|does|cannot) |"
+                   r"therefore |there (is|are) no |without clear |however the (text|image) |if there is )")
+_STOP = re.compile(r"[.!?:][\"'”’)\]*]*$")
+
+
+_NUMBER = re.compile(r"(\d{1,4})[.)]")
+
+
+def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
+    """Lists the model ran on with: ten or more numbers in a row ("1. 2. 3. ...") with nothing after them, or
+    the same few items over and over ("1. John Doe 2. Mary Smith 3. John Doe ..."), no word of them detected."""
+    nums = [int(m[1]) if (m := _NUMBER.fullmatch(s)) else None for s in text]
+    out, i = [], 0
+    while i < len(toks):
+        chain = [i] if nums[i] is not None else []
+        while chain:
+            k = chain[-1]
+            nxt = next((j for j in range(k + 1, min(k + 10, len(toks))) if nums[j] == nums[k] + 1), None)
+            if nxt is None:
+                break
+            chain.append(nxt)
+        end = i + 1
+        if len(chain) >= 10:
+            items = [" ".join(text[a + 1:z]) for a, z in zip(chain, chain[1:])]
+            stop = chain[-1] + 1
+            for item in sorted(set(items), key=len, reverse=True):       # the last number's own item
+                n = len(item.split())
+                if n and " ".join(text[stop:stop + n]) == item:
+                    stop += n
+                    break
+            if len(set(items)) <= 0.2 * len(items) and all(w.wc < 0.995 for t in toks[i:stop] for w in t.words):
+                out.append((i, stop))
+                end = stop
+        i = end
+    return out
+
+
+def find(toks: list) -> list[tuple[int, int]]:
+    """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
+    tokens (:func:`~newspaper_ocr.page_checks._parse`): their printed ``line`` and their ``words``, each with its
+    ``text`` and the word detector's support for it (``wc``)."""
+    known = known_messages()
+    text = [t.words[0].full or t.words[0].text for t in toks]
+    norm = [normalize(s).split() for s in text]
+    ends = [bool(_STOP.search(t.words[-1].text)) for t in toks]
+
+    def starts(i):
+        return i == 0 or toks[i].line != toks[i - 1].line or ends[i - 1] or not norm[i - 1]
+
+    def unsure(i, j):              # the detector did not find these words on the page
+        ws = [w for t in toks[i:j] for w in t.words if normalize(w.text)]
+        return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
+
+    def pictured(i):               # where a bracketed picture description starting at i ends, or 0
+        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper()):
+            return 0
+        j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
+        if j is None or not _IMAGE_LINE.match(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
+            return 0
+        # its own line in the text, which the printed lines don't keep: what follows must start afresh
+        return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
+
+    found, i = [], 0
+    while i < len(toks):
+        hit = pictured(i)
+        # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence
+        if norm[i] and (starts(i) or text[i].lstrip("*([\"'“")[:1].isupper()):
+            words: list[str] = []
+            for j in range(i, len(toks)):
+                words += norm[j]
+                if len(words) == 3 or (len(words) > 3 and len(words) - len(norm[j]) < 3):
+                    if tuple(words[:3]) not in known["heads"]:
+                        break
+                if len(words) > known["longest"]:
+                    break
+                # a line's end is one of a sentence unless the next line goes on ("... pattern / that could be ...")
+                last = j + 1 == len(toks) or toks[j + 1].line != toks[j].line and not text[j + 1][:1].islower()
+                if (ends[j] or last) and (" ".join(words), text[j].endswith(":")) in known["keys"] and unsure(i, j + 1):
+                    hit = j + 1
+        if hit:
+            found.append((i, hit))
+        i = hit or i + 1
+    if not found:
+        return []
+    # the sentences around a message that go on about the image
+    taken = {k for i, j in found for k in range(i, j)}
+    i = 0
+    while i < len(toks):
+        if i in taken or not norm[i] or not starts(i) or text[i].lstrip("*([\"'“")[:1].islower():
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(toks) and not ends[j] and j + 1 not in taken:
+            j += 1
+        if ends[j] and _MORE.match(" ".join(w for n in norm[i:j + 1] for w in n) + " ") and not any(
+                w.wc >= 0.995 for t in toks[i:j + 1] for w in t.words):
+            found.append((i, j + 1))
+            taken |= set(range(i, j + 1))
+            i = j
+        i += 1
+    # and the lists it ran on with
+    for i, j in _counting(toks, text):
+        if not taken & set(range(i, j)):
+            found.append((i, j))
+            taken |= set(range(i, j))
+    # nothing but rules, bullets and list numbers left: they came with the message
+    if all(i in taken or re.fullmatch(r"[-–—*•_.|/]+|\d{1,2}[.)]", text[i]) and toks[i].words[0].wc < 0.995
+           for i in range(len(toks))):
+        return [(0, len(toks))]
+    return sorted(found)

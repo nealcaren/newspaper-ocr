@@ -186,10 +186,11 @@ def message_spans(alto: str) -> dict:
     """{TextBlock ID: (number of String tokens, [(first, last + 1) token spans])} of the model's messages in an
     ALTO file, found exactly as ``check-alto`` finds them (:func:`~newspaper_ocr.page_checks.remove_messages`: a
     listed message the word detector didn't support, what goes on about the image, the lists it ran on with)."""
-    from newspaper_ocr.page_checks import _messages, _parse, known_messages
-    known, out = known_messages(), {}
+    from newspaper_ocr import messages
+    from newspaper_ocr.page_checks import _parse
+    out = {}
     for b in _parse(alto):
-        spans = _messages(b, known)
+        spans = messages.find(b.tokens)
         if spans:
             out[b.id] = (len(b.tokens), spans, any(len(t.words) > 1 for t in b.tokens))
     return out
