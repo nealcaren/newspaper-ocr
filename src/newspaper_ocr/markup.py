@@ -278,22 +278,36 @@ def _strip_md_tables(text: str) -> str:
 
 def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
-    text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
+    if strict:                                       # every heading marker at once ("# # Heading"); a line of
+        text = re.sub(r"(?m)^(?:#{1,6}[ \t]+)+(?=[^#\s]|#[^#\s])", "", text)   # ("# #1 TEAM": "#1" is text)   # nothing but "#"s is print and stays
+    else:
+        text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)  # headings
     if not strict:
         return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
-    # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
-    # bold pairing doesn't take two separators for the ends of a bold run)
+    # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay).  A run glued
+    # to the word before or after it gets a space there ("again**Hon.**John" -> "again Hon. John").  A long run
+    # that ends a sentence is GLM's separators, not bold ("York.**Mrs. Dixon ... fellow?**Mr."): left to the
+    # separator rule below
+    def unbold(m, separators=True):
+        body, s0, s1 = m[1], m.start(), m.end()
+        if separators and re.search(r"[.?!][\"”’)]*$", body) and len(body.split()) > 6:
+            return m[0]
+        before = " " if s0 > 0 and (m.string[s0 - 1].isalnum() or m.string[s0 - 1] in ".,;:!?)”’") else ""
+        after = " " if s1 < len(m.string) and (m.string[s1].isalnum() or m.string[s1] in "(“‘") else ""
+        return before + body + after
+    text = re.sub(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", lambda m: unbold(m, False), text)
+    text = re.sub(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", unbold, text)
+    # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space
     text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
-    # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
-    text = re.sub(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", r"\1", text)
-    text = re.sub(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", r"\1", text)
-    # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
-    # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
-    if not re.search(r"(?<!\*)\*(?!\*)", text):
-        text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
-    return re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
+    text = re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
+    # an unpaired "**" GLM writes between items (". **Mrs. Walker"); not where the text also has single "*" marks,
+    # a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
+    if not re.search(r"(?<!\*)\*(?!\*)", text):
+        text = re.sub(r"(?<=[a-z])\*\*(?=[A-Z])", " ", text)   # "again**Hon.": a boundary between two words
+        text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
+    return text
 
 
 def to_plain(text: str, strict: bool = False) -> str:
@@ -321,6 +335,11 @@ def to_plain(text: str, strict: bool = False) -> str:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
     text = _strip_markdown(text, strict)
+    for _ in range(3 if strict else 0):              # what one pass uncovers ("***A ... B.***C"): run again until
+        again = _strip_markdown(text, strict)         # nothing changes, so converting twice is converting once
+        if again == text:
+            break
+        text = again
     if strict:                                       # "811 ½": a fraction after its number is part of it
         text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)", r"\1\2", text)
     return text.strip(" \n\r")

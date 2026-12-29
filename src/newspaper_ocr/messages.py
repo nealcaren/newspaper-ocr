@@ -178,6 +178,20 @@ def _exercise(text: list[str], line=None) -> list[tuple[list[tuple[int, int]], b
     return out
 
 
+def replace_tokens(text: str, new: dict) -> str:
+    """*text* with its tokens at these indices replaced (``{index: text}``; None or "" drops the token, as
+    :func:`drop_tokens` does); the rest as it was."""
+    toks = list(_TOKEN.finditer(text))
+    gone = {k for k, v in new.items() if not v}
+    out, at = [], 0
+    for k, m in enumerate(toks):
+        if k in new and new[k]:
+            out.append(text[at:m.start()] + new[k])
+            at = m.end()
+    out.append(text[at:])
+    return drop_tokens("".join(out), gone) if gone else "".join(out)
+
+
 def drop_tokens(text: str, gone: set) -> str:
     """*text* without its tokens at these indices.  Only the gaps where tokens went change: each run of removed
     tokens and the whitespace around it becomes one separator (a newline if either side had one, else a tab if

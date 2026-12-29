@@ -96,9 +96,13 @@
     1040
    ],
    "label": "article",
-   "text": "The steamer船 Dallas left the wharf at noon with forty passengers",
+   "text": "The steamer Dallas left the wharf at noon with forty passengers",
    "status": "ok",
-   "article": "page_01/a4"
+   "article": "page_01/a4",
+   "raw_text": "The steamer船 Dallas left the wharf at noon with forty passengers",
+   "fixes": [
+    "foreign_strip"
+   ]
   },
   {
    "bbox": [
@@ -120,12 +124,13 @@
     300
    ],
    "label": "table",
-   "text": "MARKET REPORT TODAY\nWheat closed higher船 and corn was steady at the close",
+   "text": "MARKET REPORT TODAY\nWheat closed higher and corn was steady at the close",
    "status": "ok",
    "article": "page_01/a6",
    "raw_text": "MARKET REPORT TODAY\n**Wheat** closed higher船 and corn was steady at the close",
    "fixes": [
-    "plain"
+    "plain",
+    "foreign_strip"
    ]
   },
   {

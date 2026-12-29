@@ -492,3 +492,78 @@ def test_fixer_splits_and_merges_boxes(tmp_path):
     schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
     assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
     assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 0
+
+
+
+
+def test_dp_final_pass_regressions(tmp_path):
+    from newspaper_ocr.markup import to_plain
+    # 1. nested heading marks go at once (richmond-planet 1906-04-14 p2 lost one "#" a run)
+    for t in ("# # # NEWS OF THE WEEK", "## # Heading", "# # #"):
+        once = to_plain(t, strict=True)
+        assert to_plain(once, strict=True) == once, t
+    assert to_plain("# # # NEWS OF THE WEEK", strict=True) == "NEWS OF THE WEEK"
+    assert to_plain("# #1 TEAM", strict=True) == "#1 TEAM" and to_plain("# # #", strict=True) == "# # #"
+    # 4. bold glued to its neighbours keeps them apart (DP: "again" + "**Hon.**" -> "againhon")
+    assert to_plain("again**Hon.**John Smith", strict=True) == "again Hon. John Smith"
+    assert to_plain("said**Hon. J. Smith**today", strict=True) == "said Hon. J. Smith today"
+    assert to_plain("a**one**b**two**c", strict=True) == "a one b two c"
+    assert to_plain('"**Hello**" he said', strict=True) == '"Hello" he said'
+    t = "the organization. ***Warden Temple, No. 16, met with them. All were there from the city.***Mrs. Nora came"
+    assert to_plain(to_plain(t, strict=True), strict=True) == to_plain(t, strict=True)
+    assert to_plain("York.**Mrs. Dixon arrived.**Mr. B", strict=True) == "York. Mrs. Dixon arrived. Mr. B"
+    assert to_plain("***This is a very long bold sentence here.***", strict=True) == \
+        "This is a very long bold sentence here."
+    for t in ("*Note* again**Hon.**John", "York.**Mrs. Dixon is visiting her sister this week. Who is that fellow?**Mr. B"):
+        once = to_plain(t, strict=True)
+        assert to_plain(once, strict=True) == once and "**" not in once, t
+    assert F.foreign_fixes({"a": BODY * 3, "b": "什么是区块链 区块链是什么 什么是区块链 I am in a car"})["b"][1] == "foreign_strip"
+    # 3. a mostly-foreign region with real Latin text keeps the Latin words (savannah-tribune 1905-06-03 p6 r60)
+    mixed = "什么是区块链 区块链是什么 什么是区块链 区块链是什么 什么是 The council met last night on bridges"
+    fx = F.foreign_fixes({"a": BODY * 3, "b": mixed})
+    assert fx["b"][1] == "foreign_strip" and fx["b"][0] == "The council met last night on bridges"
+
+
+def test_fixer_strips_foreign_tokens(tmp_path):
+    texts = [BODY, "Steam船 are on the way 区块链 to port"]
+    d, _ = _page_with(tmp_path, texts, _words(BODY, 105, 105) + _words(texts[1], 105, 225))
+    counts = F.fix_tree(tmp_path / "site", trim=False, foreign=True)
+    assert counts["foreign_strip"] == 1
+    r = json.loads((d / "page_01.json").read_text())["regions"][1]
+    assert r["text"] == "Steam are on the way to port" and r["fixes"] == ["foreign_strip"]
+    words = json.loads((d / "page_01.words.json").read_text())["regions"][1]
+    assert [w[4] for ln in words["lines"] for w in ln] == r["text"].split()
+    assert "区块链" not in (d / "page_01.xml").read_text()
+    assert F.fix_tree(tmp_path / "site", trim=False, foreign=True)["foreign_strip"] == 0
+
+
+def test_messages_found_in_one_run(tmp_path):
+    # 2. a message that only starts a line once the one before it is cut (pittsburgh-courier 1923-11-03 p4 r27)
+    two = "THE NEWS " + MSG + " " + MSG
+    d, _ = _page_with(tmp_path, [BODY, two], _words(BODY, 105, 105) + _words("THE NEWS", 105, 225)
+                      + _words("y " * 22, 300, 225))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert "blurry" not in (d / "page_01.xml").read_text()
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == "THE NEWS"
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_set_contents_any_attribute_order():
+    alto = '<alto><String CONTENT="Steam船" WC="0.8" ID="s1"/><String ID=\'s2\' CONTENT=\'x\'/></alto>'
+    out = F._set_contents(alto, {"s1": "Steam", "s2": 'say "hi"'})
+    import xml.etree.ElementTree as ET
+    got = {e.get("ID"): e.get("CONTENT") for e in ET.fromstring(out).iter("String")}
+    assert got == {"s1": "Steam", "s2": 'say "hi"'}
+
+
+def test_messages_in_one_run_on_a_dp_page(tmp_path):
+    """pittsburgh-courier 1923-11-03 p4 r27 (DP final pass): part of a message cut, the rest only found on a second
+    run; now one run takes it all."""
+    import shutil
+    src = Path(__file__).parent / "fixtures" / "dp_messages"
+    site = tmp_path / "site"
+    shutil.copytree(src, site)
+    assert F.fix_tree(site, trim=False, messages=True)["message"] >= 1
+    r = json.loads((site / "page_04.json").read_text())["regions"][27]
+    assert r["text"] == "" and r["status"] == "message" and r["fixes"] == ["message"]
+    assert F.fix_tree(site, trim=False, messages=True)["message"] == 0

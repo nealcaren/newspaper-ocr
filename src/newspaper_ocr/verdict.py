@@ -85,7 +85,8 @@ def foreign_fixes(texts: dict, scripts="all") -> dict:
         if not t or not p.foreign.search(t):
             continue
         fixed = fix_homoglyphs(t, p.scripts)
-        if is_mostly_foreign(fixed, scripts=p.scripts):
+        # mostly foreign: blanked, unless real Latin text is there too (5+ words), which keeps its words
+        if is_mostly_foreign(fixed, scripts=p.scripts) and len(re.findall(r"\b[A-Za-z]+\b", fixed)) < 5:
             out[k] = ("", "foreign_script")
         else:
             new = strip_foreign(fixed, p.scripts)
