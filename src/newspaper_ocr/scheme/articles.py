@@ -94,29 +94,35 @@ class Crop:
 NESTED_INSIDE = 0.8
 #: ...the box is at least this many times its size...
 NESTED_LARGER = 1.3
-#: ...and its edges run through blank paper: at most this share of an edge is ink (or 3 px of the top and bottom and
-#: 1 px of the sides, for specks).
+#: ...and its edges run through blank paper: at most this share of 3 rows of pixels along an edge is ink (or 3 px of the
+#: top and bottom and 1 px of a column at the sides, for specks).
 NESTED_EDGE_INK = 0.005
 
 
 def _clean_edges(page, box, region) -> bool:
-    """Whether a heading's box cuts no print of the box around it (*region*).  The top and bottom edges have 3 rows of
-    pixels to be blank in.  Beside it a strip wider than the gap between two letters must be blank, as far as *region*
-    goes.  Ink is darker than 0.6 of the paper, so on a dark ground every edge is ink."""
+    """Whether a heading's box cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
+    must run together within 3 px of the top edge and of the bottom one.  Beside it a strip a third of its height (4 to
+    24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is darker than 0.7 of the
+    paper; a heading on a ground darker than the page's paper isn't judged, and never clean."""
     import numpy as np
     x0, x1 = max(0, box.x0), min(page.width, box.x1)
     y0, y1 = max(0, box.y0), min(page.height, box.y1)
     if x1 <= x0 or y1 <= y0:
         return False
-    side = min(12, max(4, round(0.15 * (y1 - y0))))
+    side = min(24, max(4, round(0.35 * (y1 - y0))))
     left, right = max(0, min(x0, max(region.x0, x0 - side))), min(page.width, max(x1, min(region.x1, x1 + side)))
-    top, bottom = max(0, y0 - 2), min(page.height, y1 + 2)
+    top, bottom = max(0, y0 - 3), min(page.height, y1 + 3)
     a = np.asarray(page.crop((left, top, right, bottom)).convert("L"))
-    ink = a < 0.6 * max(np.percentile(a, 90), 128)
-    rows = ink[:, x0 - left:x1 - left].sum(axis=1)
-    if any(rows[max(0, y - top - 1):y - top + 2].min(initial=x1 - x0) > max(3, NESTED_EDGE_INK * (x1 - x0))
-           for y in (y0, y1)):
+    small = page.resize((min(200, page.width), min(300, page.height)), 0).convert("L")       # nearest: a sample of it
+    if np.median(a) < max(64, 0.7 * np.percentile(np.asarray(small), 90)):
         return False
+    ink = a < 0.7 * np.percentile(a, 90)
+    rows = ink[:, x0 - left:x1 - left].sum(axis=1)
+    for y in (y0 - top, y1 - top):
+        near = rows[max(0, y - 3):y + 3]
+        if min((near[k:k + 3].sum() for k in range(max(1, len(near) - 2))), default=0) > max(
+                3, NESTED_EDGE_INK * (x1 - x0)):
+            return False
     beside = ink[y0 - top:y1 - top]
     return all(strip.sum(axis=0).max(initial=0) <= max(1, NESTED_EDGE_INK * (y1 - y0))
                for strip in (beside[:, :x0 - left], beside[:, x1 - left:]))

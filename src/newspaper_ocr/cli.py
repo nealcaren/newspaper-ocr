@@ -541,13 +541,17 @@ def scheme(pages, outdir, profile_name, server, scale, duplicates, concurrency, 
 @click.option("--trim-spill/--no-trim-spill", default=True,
               help="Cut a heading's tail that is the first line of the region below (default on)")
 @click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
+@click.option("--foreign-scripts", "foreign", is_flag=True,
+              help="Blank regions mostly in a non-Latin script on a Latin-script page (status 'foreign_script'); "
+                   "regions with a few stray characters are reported, not rewritten")
 @click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
 @click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
-def scheme_fix(site, trim_spill, descriptions, dry_run, report):
+def scheme_fix(site, trim_spill, descriptions, foreign, dry_run, report):
     """Fix pages already written (site JSON, words.json and pixel ALTO, kept consistent): heading spill and picture
     descriptions, as the profile's trim_spill and blank_descriptions do while reading."""
     from newspaper_ocr.scheme.fixes import fix_tree
-    counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report)
+    counts = fix_tree(Path(site), trim=trim_spill, describe=descriptions, dry_run=dry_run, report=report,
+                      foreign=foreign)
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
 
 

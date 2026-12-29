@@ -76,6 +76,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
             status = "error" if failed else "ok"
             flags = _flags(r)
             raw, fixes = getattr(r, "raw_text", None), list(getattr(r, "fixes", None) or [])
+            if not failed and "foreign_script" in fixes:
+                status = "foreign_script"                # blanked: mostly a foreign script on a Latin page
             if implausible(t, box):                      # blanked, but the raw read survives (as for every fix)
                 raw = raw or t
                 fixes.append("implausible")

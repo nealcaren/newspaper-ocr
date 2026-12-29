@@ -924,12 +924,12 @@ before this read as unmasked, so `--no-mask-neighbours` to use them.
 headlines are whited out of its box's crop, but a headline or byline that joined another article, or that lies in an ad,
 was read from its own crop and again with the box around it. With this on, it is whited out of the larger box's crop.
 It applies to a heading with at least 80% of its box inside an article or ad box 1.3 times its size or more, and only
-when its edges run through blank paper: blanking a box that cuts through a line or a word would lose it, so those (and
-headings on a dark ground that reaches the box's edge) are left, for `check-alto` to find the repeat in the finished
-text. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
+when its edges appear to run through blank paper: blanking a box that cuts through a line or a word would lose it, so
+those, and headings on a dark ground, are left, for `check-alto` to find the repeat in the finished text. The check can
+still be fooled, for one by an edge in a very wide gap between two letters. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
 back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
-crops, so crop shards with images must be made with the same value.
+crops, so crop shards must be made with the same value.
 
 **Fixes after reading** (profile settings, off until tested; and `newspaper-ocr scheme-fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
@@ -937,6 +937,11 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
+
+Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
+Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
+are stripped. Spanish, French and German are Latin script and never touched. `scheme-fix --foreign-scripts` blanks
+such regions in written trees; stray characters there are only reported.
 
 `scheme-fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
