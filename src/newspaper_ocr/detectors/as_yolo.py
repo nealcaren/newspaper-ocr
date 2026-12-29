@@ -254,8 +254,9 @@ def _lengthen(found: list, again: list, tall: float) -> list:
             if same:
                 best = max(same, key=lambda c: min(x1, c[2]) - max(x0, c[0]))
                 over = [b for j, (_, b) in enumerate(found) if j != i and _share(x0, x1, b[0], b[2]) > 0.2]
-                top = max((b[3] for b in over if (b[1] + b[3]) / 2 < y0), default=0)
-                bottom = min((b[1] for b in over if (b[1] + b[3]) / 2 > y1), default=best[3])
+                # a region across the box's old end is a neighbour too: the box doesn't grow over it
+                top = max((b[3] for b in over if b[1] < y0 and b[3] < y1), default=0)
+                bottom = min((b[1] for b in over if b[3] > y1 and b[1] > y0), default=best[3])
                 y0, y1 = min(y0, max(best[1], top)), max(y1, min(best[3], bottom))
         out.append((label, (x0, y0, x1, y1)))
     return out

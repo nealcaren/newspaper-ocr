@@ -296,7 +296,8 @@ def test_a_column_taller_than_the_model_can_draw_is_read_to_its_end():
     model = _Capped()
     full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
     got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full, short), 1280)]
-    assert model.runs == 2 and all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
+    assert model.runs == 2 and len(got) == 2
+    assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
     model = _Capped()                                                       # nothing tall: one look, as before
     _run_layout_detection(model, "images", _columns(short), 1280)
     assert model.runs == 1
@@ -306,6 +307,9 @@ def test_a_lengthened_box_stops_at_the_region_below():
     tall, below, beside = ("article", (100, 100, 400, 2020)), ("headline", (90, 2200, 410, 2260)), ("article", (600, 2100, 900, 2500))
     again = [("article", (102, 90, 399, 2500))]
     assert _lengthen([tall, below, beside], again, 1792) == [("article", (100, 90, 400, 2200)), below, beside]
+    header, across = ("newspaper_header", (0, 60, 900, 130)), ("article", (100, 1990, 400, 2300))
+    assert _lengthen([tall, header], again, 1792) == [("article", (100, 100, 400, 2500)), header]
+    assert _lengthen([tall, across], again, 1792) == [("article", (100, 90, 400, 2020)), across]
     assert _lengthen([tall], [("article", (300, 90, 700, 2500))], 1792) == [tall]        # another column
     assert _lengthen([tall], [("table", (100, 90, 400, 2500))], 1792) == [tall]          # another kind
     assert _lengthen([tall], [("article", (100, 100, 400, 1500))], 1792) == [tall]       # never shorter
