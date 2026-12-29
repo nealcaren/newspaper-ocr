@@ -50,6 +50,9 @@ _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "newspaper-ocr" / "models"
 #: Public Hugging Face model repo hosting the American Stories ONNX models,
 #: downloaded on demand (and cached by huggingface_hub) when not found locally.
 HF_MODEL_REPO = "NealCaren/american-stories-onnx"
+#: The Hub commit the models are fetched at (unchanged since 2026-09-12; the Dangerous Press runs used it), so a
+#: later upload can't change layouts under a pinned profile.
+HF_MODEL_REVISION = "2558a02376901ad18afd296f88e5e4554fa1b36b"
 _DROPBOX_FALLBACK = Path(
     "/Users/nealcaren/Dropbox/american-stories/american_stories_models"
 )
@@ -404,7 +407,7 @@ def _resolve_model_path(
     try:
         from huggingface_hub import hf_hub_download
 
-        return Path(hf_hub_download(repo_id=HF_MODEL_REPO, filename=filename))
+        return Path(hf_hub_download(repo_id=HF_MODEL_REPO, filename=filename, revision=HF_MODEL_REVISION))
     except Exception:
         pass
 

@@ -47,6 +47,7 @@ class Profile:
     max_num_seqs: int = 512
     gpu_memory_utilization: float = 0.85
     # after reading
+    markup: str = "plain"                       # "plain": GLM's markdown/LaTeX to plain text (raw read kept); "keep"
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = False                    # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
@@ -71,6 +72,8 @@ class Profile:
         if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
                                               and self.pad_frac >= 0):
             raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
+        if self.markup not in ("plain", "keep"):
+            raise ValueError(f'markup must be "plain" or "keep"; got {self.markup!r}')
         if self.foreign_scripts not in ("all", "cjk", "none"):
             raise ValueError(f'foreign_scripts must be "all", "cjk" or "none"; got {self.foreign_scripts!r}')
 
@@ -136,7 +139,9 @@ PROFILES = {
     # 2026-12-30: foreign scripts handled as the page command does ("all": on a Latin-script page a region mostly in
     # a non-Latin script is blanked, stray characters are stripped), never ported from as-reocr before; on DP a
     # near-blank page read "1. 什么是区块链?" twenty times.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30"),
+    # 2026-12-30b: markup "plain": GLM's markdown and LaTeX (**bold**, # headings, \frac, tables) converted as the
+    # page command does; the scheme never had it (DP sample: **bold** on 1.9% of pages, LaTeX 0.9%).
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30b"),
 }
 
 

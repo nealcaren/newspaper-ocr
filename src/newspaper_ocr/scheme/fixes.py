@@ -168,6 +168,56 @@ def foreign_fixes(texts: dict, scripts="all") -> dict:
     return out
 
 
+_KINDS = {"bold": re.compile(r"\*\*\S|\S\*\*|__\S"), "italic": re.compile(r"(?<![*\w])\*[^*\s][^*\n]*\*(?!\*)"),
+          "heading": re.compile(r"(?m)^\s*#{1,6}\s"), "latex": re.compile(r"\$|\\[a-zA-Z]+"),
+          "table": re.compile(r"(?m)^\s*\|.*\|\s*$"), "fence": re.compile(r"```"),
+          "html": re.compile(r"</?(?:table|tr|td|th|br|sup|sub|b|i|u)\b", re.I)}
+
+
+def markup_kinds(text: str) -> list:
+    """Which kinds of markup *text* has (for counts): bold, italic, heading, latex, table, fence, html."""
+    return [k for k, rx in _KINDS.items() if rx.search(text or "")] or ["other"]
+
+
+_MARKUP_KEY = re.compile(r"[*#|$`_~\\{}\[\]<>-]")
+
+
+def _key(t: str) -> str:
+    from newspaper_ocr.markup import to_plain
+    return _MARKUP_KEY.sub("", to_plain(t, strict=True)).lower()
+
+
+def align_plain(tokens: list, plain: list):
+    """For a region's tokens as written (words.json or ALTO, in order) and its text's plain tokens: the plain token
+    each written token becomes (None: dropped, pure markup like ``#``, ``|`` or ``|---|``), or None when they can't
+    be aligned one to one (then the region is left as it is)."""
+    from difflib import SequenceMatcher
+    a, b = [_key(t) for t in tokens], [_key(t) for t in plain]
+    out, used = [None] * len(tokens), [False] * len(plain)
+    for tag, i0, i1, j0, j1 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "replace" and i1 - i0 == j1 - j0 and not all(
+                a[i] and " " not in a[i] and (a[i] in b[j] or b[j] in a[i]) for i, j in zip(range(i0, i1), range(j0, j1))):
+            return None                              # unlike tokens side by side: pairing them could misplace words
+        if tag == "equal" or (tag == "replace" and i1 - i0 == j1 - j0):
+            for i, j in zip(range(i0, i1), range(j0, j1)):
+                out[i], used[j] = plain[j], True
+        elif tag == "insert":
+            return None                              # plain text the written tokens don't have
+        elif tag in ("delete", "replace"):
+            if tag == "replace" or any(a[i] for i in range(i0, i1)):
+                return None                          # only pure markup may go
+    return out if all(used) else None
+
+
+def _set_contents(alto: str, new: dict) -> str:
+    """The ALTO with these Strings' CONTENT replaced ({String ID: text})."""
+    from xml.sax.saxutils import quoteattr
+    for sid, text in new.items():
+        alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*?\bCONTENT=)(["\'])(?:(?!\3).)*\3' % re.escape(sid),
+                      lambda m: m.group(1) + quoteattr(text), alto, count=1)
+    return alto
+
+
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
@@ -179,7 +229,8 @@ def _trimmed_before(r: dict) -> bool:
 
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
-             describe: bool = False, foreign: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             describe: bool = False, foreign: bool = False,
+             markup: bool = False) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
@@ -188,7 +239,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
         return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
-                                      if (trim or describe or foreign) else [])
+                                      if (trim or describe or foreign or markup) else [])
     # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
     # which includes regions this fixer blanked since; regions blanked while reading never had a block)
     block_of, n = {}, 0
@@ -200,6 +251,51 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         blocks = _alto_blocks(alto)
     except Exception as e:  # noqa: BLE001 - an ALTO that doesn't parse: the page is left alone
         return doc, words_doc, alto, [dict(kind="page", skipped=f"ALTO doesn't parse: {e}")]
+    if markup:                                       # first, as while reading: the other rules see plain text
+        from newspaper_ocr.markup import to_plain
+        for i, r in enumerate(regions):
+            text = r.get("text") or ""
+            new = to_plain(text, strict=True).strip()
+            if not text.strip() or new == text.strip():
+                continue
+            wreg = _words_of(words_doc, i)
+            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+            strings = blocks.get(block_of.get(i))
+            if strings is None:                      # a region with text has a block: without one, don't guess
+                changes.append(dict(region=i, kind="plain", kinds=markup_kinds(text), skipped="no ALTO block",
+                                    text=text))
+                continue
+            plain = new.split()
+            wmap = align_plain([w[4] for w in ws], plain) if ws else []
+            smap = align_plain([c for _, c, _ in strings], plain) if strings else []
+            kinds = markup_kinds(text)
+            if wmap is None or smap is None or any(st for _, _, st in strings) or any(len(w) > 6 for w in ws):
+                changes.append(dict(region=i, kind="plain", kinds=kinds, skipped="tokens don't align", text=text))
+                continue
+            changes.append(dict(region=i, kind="plain", kinds=kinds, text=new, was=text))
+            _record_fix(r, "plain")
+            r["text"] = new
+            if not new:                              # nothing but markup: the region goes, its block number kept
+                r["blanked_after"] = True
+                words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
+                alto = _drop_block(alto, block_of[i])
+                continue
+            if ws:
+                it = iter(wmap)
+                wreg["lines"] = [[w[:4] + [p] + w[5:] for w in ln for p in [next(it)] if p is not None]
+                                 for ln in wreg["lines"]]
+                wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+            if strings:
+                alto = _drop_strings(alto, [sid for (sid, _, _), p in zip(strings, smap) if p is None])
+                alto = _set_contents(alto, {sid: p for (sid, c, _), p in zip(strings, smap) if p is not None and p != c})
+        blocks = _alto_blocks(alto)                  # the later rules compare with the new contents
+        for c in changes:                            # and what was written is what was meant
+            if c["kind"] == "plain" and "skipped" not in c and c["text"]:
+                got = [x for _, x, _ in blocks.get(block_of[c["region"]], [])]
+                if got != c["text"].split():         # never seen: the page is left as it was, and reported
+                    return doc, words_doc, alto, [dict(kind="page", skipped=f"plain: region {c['region']}'s ALTO "
+                                                                            f"strings aren't its text")]
+
     def blank(i, r, kind, status):
         """Blank region *i* in all three files if its words and ALTO strings are its text; else report it."""
         wreg = _words_of(words_doc, i)
@@ -294,6 +390,9 @@ def _drop_strings(alto: str, ids: list) -> str:
     for sid in ids:
         alto = re.sub(r'(?:<SP\b[^>]*/>\s*)?<String\b[^>]*\bID=(["\'])%s\1[^>]*/>(?:\s*<HYP\b[^>]*/>)?'
                       % re.escape(sid), "", alto, count=1)
+    alto = re.sub(r'(<TextLine\b[^>]*>\s*)(?:<SP\b[^>]*/>\s*)+', r"\1", alto)        # a line left opening with a space
+    alto = re.sub(r'(?:\s*<SP\b[^>]*/>)+(\s*</TextLine>)', r"\1", alto)            # or ending with one
+    alto = re.sub(r'(<SP\b[^>]*/>)(?:\s*<SP\b[^>]*/>)+', r"\1", alto)               # two spaces in a row
     return re.sub(r'<TextLine\b[^>]*>\s*</TextLine>\s*', "", alto)
 
 
@@ -309,7 +408,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: bool = False, report=None,
-             foreign: bool = False) -> dict:
+             foreign: bool = False, markup: bool = False) -> dict:
     """Fix every page under *site* (``page_NN.json`` with ``page_NN.words.json`` and ``page_NN.xml`` or
     ``.alto.xml`` beside it), rewriting the three files atomically unless *dry_run*.  *report* (a file) gets one JSON
     line per change.  Returns counts."""
@@ -330,7 +429,8 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             words = json.loads(wp.read_text(encoding="utf-8")) if wp.exists() else None
             alto = ap.read_text(encoding="utf-8") if ap else None
             counts["pages"] += 1
-            doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe, foreign=foreign)
+            doc, words, alto, changes = fix_page(doc, words, alto, trim=trim, describe=describe, foreign=foreign,
+                                                 markup=markup)
             done = [c for c in changes if "skipped" not in c]
             counts["spill"] += sum(c["kind"] == "spill" for c in done)
             counts["spill_words"] += sum(c.get("k", 0) for c in done if c["kind"] == "spill")
@@ -339,11 +439,15 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             counts["described"] += sum(c["kind"] == "described" for c in done)
             counts["described_skipped"] = counts.get("described_skipped", 0) + sum(
                 c["kind"] == "described" and "skipped" in c for c in changes)
-            if foreign:
-                for kk in ("foreign_script", "foreign_strip"):
-                    counts[kk] = counts.get(kk, 0) + sum(c["kind"] == kk and "skipped" not in c for c in changes)
-                    counts[kk + "_skipped"] = counts.get(kk + "_skipped", 0) + sum(
-                        c["kind"] == kk and "skipped" in c for c in changes)
+            for c in changes:                         # markup converted (or not), by kind
+                if c["kind"] == "plain":
+                    for k in c["kinds"]:
+                        key = f"plain_{k}" + ("_skipped" if "skipped" in c else "")
+                        counts[key] = counts.get(key, 0) + 1
+            for kk in (("foreign_script", "foreign_strip") if foreign else ()) + (("plain",) if markup else ()):
+                counts[kk] = counts.get(kk, 0) + sum(c["kind"] == kk and "skipped" not in c for c in changes)
+                counts[kk + "_skipped"] = counts.get(kk + "_skipped", 0) + sum(
+                    c["kind"] == kk and "skipped" in c for c in changes)
             if out:
                 for c in changes:
                     out.write(json.dumps(dict(page=str(jp), **c), ensure_ascii=False) + "\n")
