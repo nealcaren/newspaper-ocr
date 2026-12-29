@@ -27,7 +27,7 @@ class Profile:
     reach: float = 150
     pad: int = 12
     pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
-    mask_neighbours: bool = False               # other regions whited out in a crop's pad (not its own box)
+    mask_neighbours: bool = True                # other regions whited out in a crop's pad (not its own box)
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
     model_id: str = "zai-org/GLM-OCR"
@@ -124,7 +124,10 @@ PROFILES = {
     # 2026-12-29b: pad_frac off again: on chicago-defender-003 (447 pages) tight pads cut datelines mid-line and GLM
     # finished them with invented years ("March 21, 2014"): 31 dates later than the issue against 10.  Heights for
     # "auto" from docTR detection on the 3 largest articles, once per issue.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-29b"),
+    # 2026-12-29c: mask_neighbours on: other regions whited out in a crop's 12-px pad.  DP 47 silver pages (2x):
+    # type F1 0.8290 -> 0.8297, heading spills 42 -> 1; chicago-defender-003: spills 4,106 -> 44, dates later than
+    # the issue 18 -> 14; E15 (1x): neutral (LoC dictionary words 0.8421 -> 0.8422, spills 5 -> 1).
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-29c"),
 }
 
 

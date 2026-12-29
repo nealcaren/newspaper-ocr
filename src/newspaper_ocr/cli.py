@@ -392,7 +392,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
 @click.option("--mask-neighbours/--no-mask-neighbours", default=None,
               help="White out other regions inside a crop's pad (not its own box), so a heading can't take in the "
-                   "line below (overrides the profile)")
+                   "line below (newsprint-2026: on; overrides the profile)")
 @click.option("--pad-frac", default=None,
               help="Pad above and below a box at most this share of its height (keeps a one-line heading's crop off the "
                    "body line under it, but cut datelines get invented years: off in newsprint-2026); 'none' for "

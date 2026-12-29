@@ -394,6 +394,8 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours")
+#: What a layout setting added later meant for shards written before it existed.
+LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
@@ -491,10 +493,9 @@ def _shard_pages(paths, profile: Profile, input_root=None):
         needs_cut = (pf.schema_arrow.metadata or {}).get(b"crops") == b"no"
         how = json.loads((pf.schema_arrow.metadata or {}).get(b"measure", b"{}"))
         heights_ok = all(how.get(k) == getattr(profile, k) for k in MEASURE_SETTINGS)
-        from dataclasses import fields
-        default = {f.name: f.default for f in fields(Profile)}   # a setting newer than the shard: its default then
-        diff = {k: (meta.get(k, default[k]), getattr(profile, k)) for k in LAYOUT_SETTINGS
-                if meta.get(k, default[k]) != getattr(profile, k)}
+        # a setting newer than the shard: what crops were cut with before it existed (not today's default)
+        diff = {k: (meta.get(k, LAYOUT_BEFORE.get(k)), getattr(profile, k)) for k in LAYOUT_SETTINGS
+                if meta.get(k, LAYOUT_BEFORE.get(k)) != getattr(profile, k)}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
         for batch in pf.iter_batches(batch_size=16):
