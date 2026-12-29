@@ -71,6 +71,36 @@ _CELL_END = {"td", "th"}
 _LINE_END = {"tr", "br", "p", "div", "caption", "h1", "h2", "h3", "h4", "h5", "h6"}
 
 
+_LAST_WORD = re.compile(r"[^\W_]+\Z")
+#: Beginnings of names written with a capital inside ("**Mc**Donald").
+_NAME_STARTS = {"mc", "mac", "da", "de", "del", "des", "dos", "della", "di", "du", "la", "le", "van", "von", "fitz"}
+
+
+def _glued(left: str, right: str) -> bool:
+    """Whether two words run together once the markup between them goes: "**Sunday**Rev." is "Sunday Rev.", but
+    "**T**he" and "**Mc**Donald" are one word."""
+    m = _LAST_WORD.search(left)
+    if not m or not right[:1].isupper():
+        return False
+    word = m[0]
+    follows = right[1:2].islower()
+    if word.isdigit() and len(word) < 2:                                    # "**1**The council"
+        return follows
+    if len(word) < 2 or word.lower() in _NAME_STARTS:
+        return False
+    if len(word) <= 3:                                                      # "**Th**E", "**Ph**D", "**SUN**Day"
+        return follows and not word.isupper()
+    return not word[-1].isupper() or follows
+
+
+def _unwrap(rx: re.Pattern | str, text: str) -> str:
+    """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words."""
+    def rep(m):
+        before, after = m.string[:m.start()].rstrip("*_}"), m.string[m.end():]
+        return (" " if _glued(before[-40:], m[1]) else "") + m[1] + (" " if _glued(m[1][-40:], after[:2]) else "")
+    return re.sub(rx, rep, text)
+
+
 class _TextExtractor(HTMLParser):
     """Collect text, emitting a tab after each cell and a newline after each row."""
 
@@ -89,6 +119,8 @@ class _TextExtractor(HTMLParser):
             self.parts.append("\n")
 
     def handle_data(self, data):
+        if _glued("".join(self.parts[-4:])[-40:], data[:2]):       # "<b>Sunday</b>Rev."
+            self.parts.append(" ")
         self.parts.append(data)
 
 
@@ -280,13 +312,13 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
     if not strict:
-        return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
+        return _unwrap(r"\*\*(\S(?:.*?\S)?)\*\*", text)  # bold
     # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
     # bold pairing doesn't take two separators for the ends of a bold run)
     text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
-    text = re.sub(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", r"\1", text)
-    text = re.sub(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", r"\1", text)
+    text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text)
+    text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
     # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
     # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
     if not re.search(r"(?<!\*)\*(?!\*)", text):
@@ -316,7 +348,7 @@ def to_plain(text: str, strict: bool = False) -> str:
     if "\\" in text or "^{" in text or "_{" in text:
         text = _strip_dollar_latex(text)
         if strict:
-            text = _WRAPPER.sub(r"\1", text)             # \textbf{BOLD} outside math
+            text = _unwrap(_WRAPPER, text)               # \textbf{BOLD} outside math
     if "|" in text:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.

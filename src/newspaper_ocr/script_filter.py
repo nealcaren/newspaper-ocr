@@ -49,6 +49,7 @@ cover every foreign script by default.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from newspaper_ocr.models import PageLayout
 
@@ -165,6 +166,11 @@ FOREIGN_RUN = patterns(ALL).run
 #: A region at or above this foreign share of its letters is blanked.
 REGION_FOREIGN_MAX = 0.3
 REGION_CJK_MAX = REGION_FOREIGN_MAX
+#: ...unless it also holds this many different words of 3 or more Latin letters: then there is print in it, which only
+#: loses the foreign characters (Dangerous Press: 34 of 2,650 blanked regions had 5 or more real words).
+REGION_WORDS_KEPT = 5
+_WORD = re.compile("[A-Za-z\u00c0-\u024f]{3,}")
+_VOWEL = re.compile("[aeiouy\u00e6\u00f8\u0153\u0131]")                    # looked for without its accent
 
 
 def _counts(text: str, p: _Patterns) -> tuple[int, int]:
@@ -208,10 +214,14 @@ def fix_homoglyphs(text: str, scripts=ALL) -> str:
 def is_mostly_foreign(text: str, region_max: float = REGION_FOREIGN_MAX,
                       scripts=ALL) -> bool:
     """True if foreign script makes up at least *region_max* of the letters in
-    *text* (Latin, Greek and non-foreign scripts count as the region's own)."""
+    *text* (Latin, Greek and non-foreign scripts count as the region's own) and
+    there aren't :data:`REGION_WORDS_KEPT` different Latin-script words in it."""
     c, l = _counts(text or "", patterns(scripts))
     l += len(_GREEK.findall(text or ""))
-    return c > 0 and c >= region_max * (c + l)
+    if not (c > 0 and c >= region_max * (c + l)):
+        return False
+    words = {w.lower() for w in _WORD.findall(text)}
+    return sum(1 for w in words if _VOWEL.search(unicodedata.normalize("NFD", w))) < REGION_WORDS_KEPT
 
 
 def strip_foreign(text: str, scripts=ALL) -> str:

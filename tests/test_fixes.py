@@ -492,3 +492,15 @@ def test_fixer_splits_and_merges_boxes(tmp_path):
     schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
     assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
     assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 0
+
+
+def test_plain_keeps_two_words_apart_in_all_three_files():
+    raw = "Services on **Sunday**Rev. Smith will preach at three"
+    arts = [[Region(bbox=BBox(100, 100, 800, 200), image=None, label="article")]]
+    det = Det(_words("Services on Sunday Rev. Smith will preach at three", 105, 105))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read(raw)}, det, page_path="p/page_01.jpg")
+    doc, words, alto, changes = F.fix_page(out["json"], out["words"], out["alto"], markup=True)
+    want = "Services on Sunday Rev. Smith will preach at three"
+    assert doc["regions"][0]["text"] == want and not any(c.get("skipped") for c in changes)
+    assert " ".join(w[4] for ln in words["regions"][0]["lines"] for w in ln) == want
+    assert " ".join(re.findall(r'CONTENT="([^"]*)"', alto)) == want
