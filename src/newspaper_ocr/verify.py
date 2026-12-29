@@ -67,6 +67,8 @@ def _holds(region: dict, text: list[str], norm) -> bool:
         w = words[k]
         full = w[6] if len(w) > 6 else None
         pair = full is not None and k + 1 < len(words) and len(words[k + 1]) > 6 and words[k + 1][6] == full
+        if pair and norm(w[4]) + norm(words[k + 1][4]) != norm(full):
+            return False
         if pair and text[at:at + 1] == [norm(full)]:
             at, k = at + 1, k + 2
         elif pair and text[at:at + 2] == [norm(w[4]), norm(words[k + 1][4])]:
@@ -95,7 +97,12 @@ def _same_words(doc: dict, words: dict | None, alto_text: str | None) -> list[st
         if off:
             bad.append(f"words.json has other words than the page for {len(off)} regions" + first(off))
     if alto_text is not None:
-        blocks = [norm(t.words[0].full or t.words[0].text for t in b.tokens) for b in _parse(alto_text) if b.tokens]
+        parsed = [b.tokens for b in _parse(alto_text) if b.tokens]
+        blocks = [norm(t.words[0].full or t.words[0].text for t in toks) for toks in parsed]
+        n = sum(len(t.words) == 2 and "".join(norm(w.text for w in t.words)) != one(t.words[0].full)
+                for toks in parsed for t in toks if t.words[0].full)
+        if n:
+            bad.append(f"{n} hyphenated words in the ALTO aren't their two halves")
         if len(blocks) != len(texts):
             bad.append(f"the ALTO has {len(blocks)} blocks with words, the page {len(texts)} regions with text")
         else:

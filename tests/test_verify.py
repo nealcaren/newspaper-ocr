@@ -81,6 +81,12 @@ def test_a_word_hyphenated_across_lines_is_one_word(tmp_path):
                       (".xml", out["alto"])):
         (tmp_path / f"p{ext}").write_text(data, encoding="utf-8")
     assert check_page(tmp_path, "p")["problems"] == []
+    for ext, old, new, problem in ((".words.json", '"cil"', '"sel"', "words.json has other words"),
+                                   (".xml", 'CONTENT="cil"', 'CONTENT="sel"', "1 hyphenated words in the ALTO")):
+        _edit(tmp_path / "p", ext, old, new)                            # a half that isn't the word's
+        got = check_page(tmp_path, "p")["problems"]
+        assert len(got) == 1 and problem in got[0], got
+        _edit(tmp_path / "p", ext, new, old)
     # the page may have it as printed, in halves
     _edit(tmp_path / "p", ".json", "The council met", "The coun- cil met")
     got = check_page(tmp_path, "p")["problems"]
