@@ -255,6 +255,7 @@ def test_a_cut_falls_at_the_next_bands_first_letters():
     a = "A. Smith, grocer, sells the best teas, coffees and sugars at the lowest prices in town"
     b = "B" + a[1:]                                                          # not "AB. Smith": two entries
     assert chunking.merge_chunk_texts([a, b], spans=[(0, 1000), (940, 1940)], strict_window=160) == a + "\n" + b
+    assert _join(a, b.upper()) == a + "\n" + b.upper()
 
 
 def test_a_short_overlap_is_found_beside_longer_copy_further_back():

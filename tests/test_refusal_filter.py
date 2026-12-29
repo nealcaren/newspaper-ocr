@@ -65,6 +65,7 @@ def test_every_listed_sentence_is_cut_on_its_own():
     "The text is cut off and cannot be accurately transcribed.",
     "The text in the image is too blurry to be accurately transcribed. It appears to be a blank or partially obscured page.",
     "Please provide a clearer image.\n1.",
+    "If you have a clearer image, please provide it so I can assist you further.",
     "It appears to be a grayscale background with no discernible features.",
 ])
 def test_glm_refusals_are_cut_whole(text):

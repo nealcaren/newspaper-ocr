@@ -156,6 +156,8 @@ _SYMBOLS = {
 _MATH_SPAN = re.compile(r"\\\((.*?)\\\)|\\\[(.*?)\\\]", re.DOTALL)
 _FRAC = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
 _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{([^{}]*)\}")
+# In prices, with its own dollars or the next price's: "$6.10$\textcircled{a}$6.50", "$4.80$\textcircled{7.10}$".
+_CIRCLED = re.compile(r"\$?[ \t]*\\textcircled\s*\{([^{}\n]*)\}(?:\$(?!\d))?[ \t]*")
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
 # "N^{1/2}", "_{1/4}", "\frac12": fraction forms GLM-OCR writes inline.
 _SUPER_SLASH = re.compile(r"[\^_]\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
@@ -337,6 +339,8 @@ def to_plain(text: str, strict: bool = False) -> str:
     text = strip_code_fences(text)
     text = _SUP_FRAC.sub(lambda m: _fraction(m[1], m[2]), text)   # "nw<sup>1/2</sup>" -> "nw½"
     text = strip_html(text)
+    if "\\textcircled" in text:                      # a circled "a" is an @; anything else is apart from its neighbours
+        text = _CIRCLED.sub(lambda m: "@" if m[1].strip() == "a" else f" {m[1].strip()} ", text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
     if strict and "$" in text:                       # "$ \\frac{1}{2} $": math with spaces inside its dollars

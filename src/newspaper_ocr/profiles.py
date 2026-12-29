@@ -171,10 +171,11 @@ PROFILES = {
     # 2026-12-30i: fewer lines read twice where a tall region's bands join (3 of 19 joins on Herald columns).
     # 2026-12-30j: a mostly foreign region with 5 or more different Latin-script words keeps them (on DP, 34 of 2,650
     # blanked regions had real words), and taking bold out no longer glues two words ("**Sunday**Rev.", 58 of 10,487).
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30j"),
+    # 2026-12-30k: prices either side of a \textcircled stay apart ("$4.807.10"); one more message of the model's.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30k"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30j", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30k", furniture=True),
 }
 
 

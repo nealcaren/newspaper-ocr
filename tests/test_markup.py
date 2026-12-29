@@ -218,6 +218,12 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
     assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
 
 
+def test_a_circled_mark_keeps_prices_apart():
+    for raw, plain in ((r"$4.80$\textcircled{7.10}$", "$4.80 7.10"), (r"hogs $4.80$\textcircled{7.10}$; lambs", "hogs $4.80 7.10 ; lambs"),
+                       (r"$6.10$\textcircled{a}$6.50", "$6.10@$6.50"), (r"6.10 \textcircled{a} 6.50", "6.10@6.50")):
+        assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+
+
 def test_a_wrapper_outside_math_does_not_glue_words():
     assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
     assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"
