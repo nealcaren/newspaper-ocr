@@ -60,7 +60,8 @@ class Ids(list):
 
 @pytest.mark.parametrize("new, eos, cut", [([5, 6, 2], 2, False), ([5, 6, 7], [2, 3], True), ([5, 6, 3], [2, 3], False),
                                            ([5, 2], 2, False)])
-def test_generate_says_when_the_reply_was_cut(new, eos, cut):
+def test_generate_says_when_the_reply_was_cut(new, eos, cut, monkeypatch):
+    image = {"pixel_values": Ids([[0]])}
     r, asked = local.LocalReader(prompt="Read this:"), {}
     model = types.SimpleNamespace(device="cpu", generation_config=types.SimpleNamespace(eos_token_id=eos),
                                   generate=lambda **kw: asked.update(kw) or [[1, 1] + new])
@@ -68,13 +69,20 @@ def test_generate_says_when_the_reply_was_cut(new, eos, cut):
     class Processor:
         def apply_chat_template(self, messages, **kw):
             asked["text"] = messages[0]["content"][1]["text"]
-            return {"input_ids": Ids([[1, 1]]), "token_type_ids": 0}
+            return {"input_ids": Ids([[1, 1]]), "token_type_ids": 0, **image}
 
         def decode(self, ids, skip_special_tokens):
             return " ".join(map(str, ids))
     r.glm._model, r.glm._processor = model, Processor()
     text, was_cut = r._generate(None, 3)
     assert (text, was_cut) == (" ".join(map(str, new)), cut)
+    image.clear()                                                       # a processor without images: an error, not ""
+    monkeypatch.setattr(r.glm, "_load_model", lambda: None)
+    assert r._request(_crop(10, 10), 3)[1].startswith("error")
+    with pytest.raises(RuntimeError, match="takes no images"):
+        r._load()
+    r.glm._processor.image_processor = object()
+    r._load()
     assert asked["text"] == "Read this:" and asked["max_new_tokens"] == 3 and asked["do_sample"] is False
 
 

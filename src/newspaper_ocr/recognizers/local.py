@@ -36,6 +36,8 @@ class LocalReader(CropReader):
         """Load the model now, so that a model that can't be loaded stops the run instead of failing every read."""
         with self._one:
             self.glm._load_model()
+        if getattr(self.glm._processor, "image_processor", None) is None:      # it would read every crop as empty
+            raise RuntimeError(f"{self.glm.model_id}'s processor takes no images: are its processor config files there?")
 
     def _generate(self, image: Image.Image, max_tokens: int) -> tuple[str, bool]:
         """(text, whether it stopped at *max_tokens*)."""
@@ -45,6 +47,8 @@ class LocalReader(CropReader):
         inputs = proc.apply_chat_template(
             [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": self.prompt}]}],
             add_generation_prompt=True, return_dict=True, return_tensors="pt", tokenize=True)
+        if "pixel_values" not in inputs:
+            raise RuntimeError("the processor left the image out")
         inputs.pop("token_type_ids", None)
         inputs = {k: v.to(model.device) for k, v in inputs.items()}
         with torch.no_grad():
