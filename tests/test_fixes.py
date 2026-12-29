@@ -429,6 +429,18 @@ def test_messages_removed_while_reading():
     assert no_alto["json"]["regions"][1]["status"] == "message" and "alto" not in no_alto
 
 
+def test_messages_go_last_as_while_reading():
+    head = "COUNCIL MEETS TODAY The image provided is"                  # a spill of the message below it
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline"),
+             Region(bbox=BBox(100, 135, 800, 240), image=None, label="article")]]
+    det = Det(_words("COUNCIL MEETS TODAY " + "x " * 4, 105, 105) + _words("y " * 11, 105, 140))
+    out = page_outputs(Image.new("RGB", (900, 560), "white"), arts, {(0, 0): Read(head), (0, 1): Read(MSG)}, det,
+                       page_path="p/page_01.jpg")
+    doc, words, alto, _ = F.fix_page(out["json"], out["words"], out["alto"], messages=True)
+    assert [(r["text"], r["status"]) for r in doc["regions"]] == [("COUNCIL MEETS TODAY", "ok"), ("", "message")]
+    assert [r["i"] for r in words["regions"]] == [0] and "image" not in alto.split("<Layout")[1]
+
+
 def test_shards_fix_every_page_once(tmp_path, monkeypatch):
     from click.testing import CliRunner
     from newspaper_ocr.cli import fix_site
