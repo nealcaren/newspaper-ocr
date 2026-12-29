@@ -976,6 +976,22 @@ shard finishes, so a script can check it; a second run should count 0 `pages_cha
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
 
+**Checking a finished tree.** `newspaper-ocr verify` says whether every page is there and sound, and changes nothing:
+
+```bash
+newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.jsonl
+```
+
+`pages.txt` has one image path per line, relative to `--input-root`. Each page needs its site JSON, `words.json` and
+ALTO, all parsing, with the right `page_path`, one page size and every word box inside the page. The totals are printed
+as JSON, and the exit status is 1 if any page has a problem, so a batch can be marked done by it. A page without files
+whose image can't be decoded counts as `unreadable`, not as a problem. `--shard I/N` splits the work.
+
+It also counts **late dates**, years well past the issue's, which GLM sometimes invents in datelines. Most are real
+(bond maturities, appropriations), so they are never a problem by themselves. They are worth comparing when the same
+pages are read two ways: `newspaper-ocr verify new/ --against old/` gives both trees' regions, words, flags and late
+dates, and `--report` lists the pages whose late dates differ.
+
 ### Batch runs
 
 Whenever `--outdir` is given, the CLI runs in batch mode:

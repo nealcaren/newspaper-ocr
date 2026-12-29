@@ -27,6 +27,7 @@ from newspaper_ocr.models import BBox, PageLayout, Region
 from newspaper_ocr.scheme import fixes, runner
 from newspaper_ocr.scheme import profile as P
 from newspaper_ocr.scheme.reader import ServerReader
+from newspaper_ocr.verify import check_page
 from newspaper_ocr.word_geometry import DetWord, has_wordfreq
 
 GOLDEN = Path(__file__).parent / "fixtures" / "verdict_golden"
@@ -170,6 +171,7 @@ def _tokens(out: Path):
 def _consistent(out: Path) -> None:
     texts, words, alto, same_regions = _tokens(out)
     assert same_regions and texts == words == alto
+    assert check_page(out, "page_01", "page_01.png")["problems"] == []
 
 
 def _by_raw(out: Path) -> dict:
