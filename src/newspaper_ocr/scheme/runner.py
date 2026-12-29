@@ -1161,6 +1161,14 @@ def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_su
                 # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
                 return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                              and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
+        if profile.markup == "plain":                  # GLM's markdown and LaTeX to plain text, as the page command
+            from newspaper_ocr.markup import to_plain
+            for r in by_key.values():
+                new = to_plain(r.text or "", strict=True).strip()
+                if new != (r.text or "").strip():
+                    r.raw_text = getattr(r, "raw_text", None) or r.text
+                    r.fixes = list(getattr(r, "fixes", None) or []) + ["plain"]
+                    r.text = new
         if profile.foreign_scripts != "none":          # the page command's foreign-script policy
             from newspaper_ocr.scheme.fixes import foreign_fixes
             for kk, (new, fix) in foreign_fixes({kk: r.text for kk, r in by_key.items()},

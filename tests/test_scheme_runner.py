@@ -953,3 +953,22 @@ def test_foreign_script_step(tmp_path):
             assert r["status"] == "foreign_script" and r["fixes"] == ["foreign_script"]
     with pytest.raises(ValueError):
         P.get("newsprint-2026", foreign_scripts="latin")
+
+
+def test_markup_step(tmp_path):
+    pages = _pages(tmp_path, 1)
+
+    class Md(Server):
+        def _post(self, body):
+            return {"choices": [{"message": {"content": "**Bold** news of the $\\frac{1}{2}$ day"},
+                                 "finish_reason": "stop"}]}
+    for markup, want in (("keep", "**Bold** news of the $\\frac{1}{2}$ day"), ("plain", "Bold news of the ½ day")):
+        out = tmp_path / markup
+        runner.run(pages, out, P.get("newsprint-2026", markup=markup), workers=0, detector=Det(),
+                   reader=Md(concurrency=2), words=Words())
+        r = json.loads((out / "0000.json").read_text())["regions"][1]
+        assert r["text"] == want
+        if markup == "plain":
+            assert r["raw_text"] == "**Bold** news of the $\\frac{1}{2}$ day" and r["fixes"] == ["plain"]
+    with pytest.raises(ValueError):
+        P.get("newsprint-2026", markup="html")

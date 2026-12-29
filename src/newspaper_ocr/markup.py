@@ -276,14 +276,22 @@ def _strip_md_tables(text: str) -> str:
     return "\n".join(out)
 
 
-def _strip_markdown(text: str) -> str:
+def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
-    return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
+    if not strict:
+        return re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
+    text = re.sub(r"\*\*\*([^\s*](?:.*?[^\s*])?)\*\*\*", r"\1", text)   # bold italic
+    text = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # bold
+    text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
+    # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
+    return re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
 
 
-def to_plain(text: str) -> str:
-    """Return *text* with HTML, LaTeX and Markdown markup removed."""
+def to_plain(text: str, strict: bool = False) -> str:
+    """Return *text* with HTML, LaTeX and Markdown markup removed.  *strict* (the newsprint profile and
+    ``fix --plain``) also removes italics (``*word*``), ``***bold italic***``, ``__bold__``, ``$$...$$`` display
+    math and LaTeX text commands outside math (``\\textbf{X}``); the page command leaves those as they were."""
     if not text:
         return text
     text = strip_code_fences(text)
@@ -291,9 +299,14 @@ def to_plain(text: str) -> str:
     text = strip_html(text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
+    if strict and "$$" in text:                                  # display math: $$...$$ as one span
+        text = re.sub(r"\$\$(.+?)\$\$", lambda m: _flatten_math(m[1]) if _LATEXY.search(m[1]) else m[0], text,
+                      flags=re.DOTALL)
     if "\\" in text or "^{" in text or "_{" in text:
         text = _strip_dollar_latex(text)
+        if strict:
+            text = _WRAPPER.sub(r"\1", text)             # \textbf{BOLD} outside math
     if "|" in text:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
-    return _strip_markdown(text).strip(" \n\r")
+    return _strip_markdown(text, strict).strip(" \n\r")

@@ -1,5 +1,6 @@
 """Fixes after reading (newspaper_ocr.scheme.fixes): heading spill and picture descriptions."""
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -269,3 +270,74 @@ def test_printed_captions_are_not_descriptions():
     assert F.is_description(cap, ad, 0.0)                                # over a picture: invented
     assert not F.is_description(cap, ad, 0.6)                            # on docTR's word boxes: printed
     assert not F.is_description(cap, "image_caption", 0.0)               # captions are never blanked
+
+
+MARKED = "# BIG NEWS\n**Bold** heading and $\\frac{1}{2}$ cent\n| a | b |\n|---|---|\n| 1 | 2 |"
+
+
+def test_align_plain():
+    from newspaper_ocr.markup import to_plain
+    toks, plain = MARKED.split(), to_plain(MARKED).split()
+    m = F.align_plain(toks, plain)
+    assert [p for p in m if p is not None] == plain
+    assert m[0] is None and m[3] == "Bold" and m[6] == "½" and m[13] is None   # '#' and '|---|---|' go
+    assert F.align_plain(["a", "b"], ["a", "b", "c"]) is None                 # plain text not written: no
+
+
+def test_fixer_converts_markup(tmp_path):
+    arts = [[Region(bbox=BBox(100, 100, 800, 400), image=None, label="article")]]
+    det = Det(_words(MARKED.replace("\n", " "), 105, 105, wpx=20, gap=4))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts, {(0, 0): Read(MARKED)}, det)
+    d = tmp_path / "site" / "p"
+    d.mkdir(parents=True)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    assert F.fix_tree(tmp_path / "site", trim=False)["pages_changed"] == 0      # off unless asked
+    counts = F.fix_tree(tmp_path / "site", trim=False, markup=True)
+    assert counts["plain"] == 1 and counts["plain_skipped"] == 0
+    assert counts["plain_bold"] == counts["plain_heading"] == counts["plain_latex"] == counts["plain_table"] == 1
+    r = json.loads((d / "page_01.json").read_text())["regions"][0]
+    assert r["text"] == "BIG NEWS\nBold heading and ½ cent\na\tb\n1\t2" and r["raw_text"] == MARKED
+    assert r["fixes"] == ["plain"]
+    words = [w[4] for ln in json.loads((d / "page_01.words.json").read_text())["regions"][0]["lines"] for w in ln]
+    assert words == r["text"].split()
+    alto = (d / "page_01.xml").read_text()
+    assert re.findall(r'CONTENT="([^"]*)"', alto) == r["text"].split()
+    etree = pytest.importorskip("lxml.etree")
+    schema = etree.XMLSchema(etree.parse(str(Path(__file__).parent / "fixtures" / "alto-v2.0.xsd")))
+    assert schema.validate(etree.fromstring(alto.encode())), schema.error_log
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 0      # plain already
+
+
+def test_align_plain_italics_and_bold_runs():
+    from newspaper_ocr.markup import to_plain
+    for text in ("an *italic phrase* here", "***Both*** and __under__ words", "# **HEAD** line"):
+        plain = to_plain(text, strict=True).split()
+        m = F.align_plain(text.split(), plain)
+        assert m is not None and [p for p in m if p is not None] == plain, text
+
+
+def test_plain_review_cases(tmp_path):
+    # unlike tokens side by side aren't paired ("<br>" must not take the "10")
+    assert F.align_plain(["Wheat", "<br>", "10\\frac{1}{16}", "bu"], ["Wheat", "10", "1/16", "bu"]) is None
+    # a region that was only markup: blanked with its block number kept, so later rules still find their blocks
+    arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline")],
+            [Region(bbox=BBox(100, 140, 800, 300), image=None, label="article")],
+            [Region(bbox=BBox(100, 310, 800, 400), image=None, label="article")]]
+    cjk = "什么是区块链 区块链是什么"
+    det = Det(_words("##", 105, 105) + _words(BODY, 105, 150) + _words(cjk, 105, 320))
+    out = page_outputs(Image.new("RGB", (900, 500), "white"), arts,
+                       {(0, 0): Read("##"), (1, 0): Read(BODY), (2, 0): Read(cjk)}, det)
+    out["json"]["regions"][0]["text"] = "<br>"                        # GLM wrote bare markup
+    out["words"]["regions"][0]["lines"][0][0][4] = "<br>"
+    out["alto"] = out["alto"].replace('CONTENT="##"', 'CONTENT="&lt;br&gt;"')
+    d = tmp_path / "site" / "p"
+    d.mkdir(parents=True)
+    (d / "page_01.json").write_text(json.dumps(out["json"]))
+    (d / "page_01.words.json").write_text(json.dumps(out["words"]))
+    (d / "page_01.xml").write_text(out["alto"])
+    assert F.fix_tree(tmp_path / "site", trim=False, markup=True)["plain"] == 1
+    r0 = json.loads((d / "page_01.json").read_text())["regions"][0]
+    assert r0["text"] == "" and r0["blanked_after"] and r0["raw_text"] == "<br>"
+    assert F.fix_tree(tmp_path / "site", trim=False, foreign=True)["foreign_script"] == 1     # TB.3 still found

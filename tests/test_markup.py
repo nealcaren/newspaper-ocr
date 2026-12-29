@@ -50,6 +50,15 @@ def test_markdown():
     assert to_plain(text) == "Dennis Rash\nReceive UP\nEndorsement\nBold 5 * 3 *star*"
 
 
+def test_strict_plain():
+    assert to_plain("an *italic* word, __under__ and ***both***", strict=True) == "an italic word, under and both"
+    assert to_plain("$$\\frac{1}{2}$$ inch and \\textbf{BOLD}", strict=True) == "½ inch and BOLD"
+    for kept in ("* See page 2", "5 * 3 * 2", "a*b*c", "Price $1.50 each, $2 each", "$$100 $$ prize", "***",
+                 "** Bold **", "Name ________ Address ________", "________"):
+        assert to_plain(kept, strict=True) == kept
+    assert to_plain("**Bold** 5 * 3 *star*") == "Bold 5 * 3 *star*"        # the page command as before
+
+
 def test_plain_text_unchanged():
     text = "Entries accompanied by a $2 fee. Goal $3,000.\n\nNext paragraph."
     assert to_plain(text) == text
