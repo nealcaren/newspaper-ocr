@@ -448,7 +448,8 @@ def _alto_blocks(alto: str) -> dict:
 
 def is_our_pixel_alto(alto: str) -> bool:
     """Whether an ALTO file is newspaper-ocr's pixel ALTO (the kind these fixes rewrite; never LoC's)."""
-    head = alto[:4096]
+    k = alto.find("</Description>")
+    head = alto[:k] if k >= 0 else alto[:16384]      # the header, however long its settings
     return "<softwareName>newspaper-ocr</softwareName>" in head and "<MeasurementUnit>pixel</MeasurementUnit>" in head
 
 
@@ -540,7 +541,7 @@ def fix_tree(site: Path, trim: bool = True, describe: bool = False, dry_run: boo
             stem = jp.with_suffix("")
             wp = stem.with_name(stem.name + ".words.json")
             ap = next((x for x in (stem.with_name(stem.name + ".xml"), stem.with_name(stem.name + ".alto.xml"))
-                       if x.exists() and is_our_pixel_alto(x.read_text(encoding="utf-8", errors="replace")[:4096])),
+                       if x.exists() and is_our_pixel_alto(x.read_text(encoding="utf-8", errors="replace")[:65536])),
                       None)                          # newspaper-ocr's pixel ALTO, never LoC's
             doc = json.loads(jp.read_text(encoding="utf-8"))
             if "regions" not in doc:
