@@ -218,10 +218,27 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
     assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
 
 
-def test_a_circled_mark_keeps_prices_apart():
-    for raw, plain in ((r"$4.80$\textcircled{7.10}$", "$4.80 7.10"), (r"hogs $4.80$\textcircled{7.10}$; lambs", "hogs $4.80 7.10 ; lambs"),
-                       (r"$6.10$\textcircled{a}$6.50", "$6.10@$6.50"), (r"6.10 \textcircled{a} 6.50", "6.10@6.50")):
-        assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+@pytest.mark.parametrize("raw, plain", [                               # GLM-OCR on market reports; the "@" is on the scans
+    (r"$4.80$\textcircled{7.10}$; prime, $2.60$\textcircled{6.75}$;", "$4.80@7.10; prime, $2.60@6.75;"),
+    (r"$4.75$\textcircled{5}$; city", "$4.75@5; city"),
+    (r"15$\textcircled{6}$ 16c.", "15@16c."), (r"25 $\textcircled{6}$ 26a.", "25@26a."), (r"12$\textcircled{7}$13c", "12@13c"),
+    (r"$4.00$\textcircled{5}$ 5.50", "$4.00@5.50"), (r"$4.75$\textcircled{5}$ 200 hogs", "$4.75@5 200 hogs"),
+    (r"15$\textcircled{6}$c.", "15 6c."), (r"in 1914$\textcircled{1}$ The", "in 1914 1 The"),
+])
+def test_the_at_between_two_prices(raw, plain):
+    assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+
+
+@pytest.mark.parametrize("raw, plain", [                                # no price before it: as any other math
+    (r"$ \textcircled{c} $ A.N.P.", "c A.N.P."), (r"$\textcircled{1}$ for the best", "1 for the best"),
+    (r"$x + \textcircled{1}$", "x + 1"), (r"$$\textcircled{1}$$", "1"), ("Ham\t" + r"$\textcircled{7}$" + "\tEggs", "Ham\t7\tEggs"),
+])
+def test_other_circled_marks_are_left_to_the_math(raw, plain):
+    assert to_plain(raw, strict=True) == plain
+
+
+def test_an_at_inside_bold():
+    assert to_plain(r"**$4.80$\textcircled{7.10}$**", strict=True) == "$4.80@7.10"
 
 
 def test_a_wrapper_outside_math_does_not_glue_words():
