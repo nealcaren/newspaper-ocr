@@ -15,6 +15,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 from newspaper_ocr import verdict
 from newspaper_ocr.verdict import (HEADINGS, PICTURES, norm_word, drop_tokens, find_spills, foreign_fixes,  # noqa: F401
@@ -57,12 +58,40 @@ def _string_tokens(strings: list) -> list[tuple[list[int], str]]:
     return _tokens([(c, {"HypPart1": 1, "HypPart2": 2}.get(st), whole) for _, c, st, _, whole in strings])
 
 
-def _two_words(tokens: list, plain: list) -> dict:
-    """Pairs of halves that are no hyphenated word but two words with markup between them, cut across a line's end
-    ("night" / ".***The", read as "night.***The"): {index of the first half: the plain word each half's box gets}.
-    *tokens* are :func:`_word_tokens` or :func:`_string_tokens`."""
-    groups = align_plain([t for _, t in tokens], plain) or []
-    return {tokens[g[0]][0][0]: p for g, p in groups if len(g) == 1 and len(tokens[g[0]][0]) == 2 and len(p) == 2}
+def _two_words(tokens: list, printed: list, plain: list) -> dict:
+    """Pairs of halves that aren't one hyphenated word but two words with bold marks between them, cut at a line's end
+    ("night" / ".***The", read as "night.***The"): {index of the first half: (what its box holds, what the second's
+    does)}, each a list of (word, which half of a hyphenated word or None, that whole word).  The cut stays where it
+    was: "Cha" / "pel.**The" is "Cha" / "pel." "The", with "Chapel." still hyphenated.  *tokens* are
+    :func:`_word_tokens` or :func:`_string_tokens`, *printed* the words as printed (a stored whole word can lack its
+    last punctuation mark)."""
+    from newspaper_ocr.formatters.alto import _pair_cut
+    count = lambda t: sum(c.isalnum() for c in t)
+    joined = ["".join(printed[k] for k in ks) for ks, _ in tokens]
+    out = {}
+    for g, p in align_plain(joined, plain) or []:
+        ks = tokens[g[0]][0]
+        if len(g) != 1 or len(ks) != 2 or len(p) != 2 or not re.search(r"\*\*|__", joined[g[0]]):
+            continue
+        a, b, one, two = count(printed[ks[0]]), count(printed[ks[1]]), count(p[0]), count(p[1])
+        if not a or not b or a + b != one + two:
+            continue
+        if a == one:
+            out[ks[0]] = [(p[0], None, None)], [(p[1], None, None)]
+        elif a < one:                                # the first word is the one cut
+            x, y, _ = _pair_cut(p[0], SimpleNamespace(text="x" * a))
+            out[ks[0]] = [(x, 1, p[0])], [(y, 2, p[0]), (p[1], None, None)]
+        else:                                        # the second is
+            x, y, _ = _pair_cut(p[1], SimpleNamespace(text="x" * (a - one)))
+            out[ks[0]] = [(p[0], None, None), (x, 1, p[1])], [(y, 2, p[1])]
+    return out
+
+
+def _word_cut(w: list, parts: list) -> list:
+    """A words.json word made one word per part (:func:`_two_words`), its box cut across."""
+    boxes = _split_box(w[:4], [t for t, *_ in parts]) if len(parts) > 1 else [w[:4]]
+    return [list(bx) + [t] + w[5:6] + ([re.sub(r"^\W+|\W+$", "", whole)] if half else [])
+            for bx, (t, half, whole) in zip(boxes, parts)]
 
 
 def _tail_words(wreg, k: int):
@@ -194,13 +223,23 @@ def _set_contents(alto: str, new: dict) -> str:
     return alto
 
 
-def _unpair(alto: str, first: str, second: str, words: list) -> str:
-    """The ALTO with the two Strings of a hyphenated word (their IDs) made two plain Strings with these *words*: no
-    SUBS_TYPE, SUBS_CONTENT or HYP."""
-    for sid in (first, second):
-        alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*/>)(?:\s*<HYP\b[^>]*/>)?' % re.escape(sid),
-                      lambda m: re.sub(r'\s+SUBS_(?:TYPE|CONTENT)=(?:"[^"]*"|\'[^\']*\')', "", m[1]), alto, count=1)
-    return _set_contents(alto, {first: words[0], second: words[1]})
+def _string_cut(alto: str, sid: str, parts: list) -> str:
+    """The ALTO with String *sid*, half of a hyphenated word, made one String per part (:func:`_two_words`).  The HYP
+    after it stays only if its last part is still a first half."""
+    from xml.sax.saxutils import quoteattr
+    hyp = "" if parts[-1][1] == 1 else r"(?:\s*<HYP\b[^>]*/>)?"
+    alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*/>)%s' % (re.escape(sid), hyp),
+                  lambda m: re.sub(r'\s+SUBS_(?:TYPE|CONTENT)=(?:"[^"]*"|\'[^\']*\')', "", m[1]), alto, count=1)
+    ids = [sid]
+    if len(parts) > 1:
+        alto, ids = _split_string(alto, sid, [t for t, *_ in parts]), [f"{sid}.{n + 1}" for n in range(len(parts))]
+    else:
+        alto = _set_contents(alto, {sid: parts[0][0]})
+    for x, (_, half, whole) in zip(ids, parts):
+        if half:
+            alto = re.sub(r'<String\b(?=[^>]*\bID=(["\'])%s\1)' % re.escape(x), lambda m: m[0]
+                          + f' SUBS_TYPE="HypPart{half}" SUBS_CONTENT={quoteattr(whole)}', alto, count=1)
+    return alto
 
 
 def _record_fix(r: dict, fix: str) -> None:
@@ -251,14 +290,20 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                     text=text))
                 continue
             plain = new.split()
-            flat = [(li, wi) for li, ln in enumerate((wreg or {}).get("lines", [])) for wi in range(len(ln))]
-            wtwo, stwo = _two_words(_word_tokens(ws), plain), _two_words(_string_tokens(strings), plain)
-            ws, pairs = list(ws), [(strings[k][0], strings[k + 1][0], p) for k, p in stwo.items()]
-            strings = list(strings)
-            for k, p in wtwo.items():
-                ws[k:k + 2] = [w[:4] + [t] + w[5:6] for w, t in zip(ws[k:k + 2], p)]
-            for k, p in stwo.items():
-                strings[k:k + 2] = [(x[0], t, None, x[3], None) for x, t in zip(strings[k:k + 2], p)]
+            # two words cut at a line's end as if they were one hyphenated word: made two first, on copies
+            lines = [list(ln) for ln in (wreg or {}).get("lines", [])]
+            two = _two_words(_word_tokens(ws), [w[4] for w in ws], plain)
+            at = [(ln, wi) for ln in lines for wi in range(len(ln))]
+            for k in sorted((k + n for k in two for n in (0, 1)), reverse=True):
+                ln, wi = at[k]
+                ln[wi:wi + 1] = _word_cut(ln[wi], two[k][0] if k in two else two[k - 1][1])
+            ws, cut = [w for ln in lines for w in ln], alto
+            for k, parts in _two_words(_string_tokens(strings), [c for _, c, *_ in strings], plain).items():
+                for x, part in zip(strings[k:k + 2], parts):
+                    cut = _string_cut(cut, x[0], part)
+            if cut is not alto:
+                strings = _alto_blocks(cut)[block_of[i]]
+            flat = [(li, wi) for li, ln in enumerate(lines) for wi in range(len(ln))]
             wmap = align_plain([w[4] for w in ws], plain) if ws else []
             smap = align_plain([c for _, c, *_ in strings], plain) if strings else []
             kinds = markup_kinds(text)
@@ -290,7 +335,9 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 continue
             changes.append(dict(region=i, kind="plain", kinds=kinds, text=new, was=text))
             _record_fix(r, "plain")
-            r["text"] = new
+            r["text"], alto = new, cut
+            if wreg is not None:
+                wreg["lines"] = lines
             if not new:                              # nothing but markup: the region goes, its block number kept
                 r["blanked_after"] = True
                 words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
@@ -318,8 +365,6 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                  for li, ln in enumerate(wreg["lines"])]
                 wreg["lines"] = [ln for ln in wreg["lines"] if ln]
             if strings:
-                for a, b, p in pairs:
-                    alto = _unpair(alto, a, b, p)
                 kept = {k for g, p in smap for k in (g if shyph(g, p) else g[:1])}
                 for g, p in smap:
                     if len(g) > 1 and not shyph(g, p):
