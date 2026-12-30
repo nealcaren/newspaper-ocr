@@ -93,32 +93,43 @@ def _glued(left: str, right: str) -> bool:
     return not word[-1].isupper() or follows
 
 
-#: What follows an initial in a degree or a name written closed up ("B.Sc.", "D.D.", "J.B. Hill").
-_AFTER_INITIAL = re.compile(r"(?:Sc|Litt|[A-Z])\.")
+#: Written closed up: degrees and initials ("B.Sc.", "Ph.D.", "J.B. Hill"), and "p.m."; left and right of the mark.
+_CLOSED_UP = ((re.compile(r"(?<!\w)(?:[A-Z]|Ph|Litt)\.\Z"), re.compile(r"(?:Sc|Litt|Ph|[A-Z])\b")),
+              (re.compile(r"(?<!\w)[ap]\.\Z"), re.compile(r"m\b")))
+#: A timetable's line for its marks ("***Daily except Sunday."): the marks beside its times are print.
+_LEGEND = re.compile(r"(?mi)^[ \t]*\*+[ \t]*(?:daily|except|sundays?|saturdays?|weekdays?|week days?|runs?|stops?|meals?"
+                     r"|flag|connects?)\b")
 
 
 def _next_item(left: str, right: str) -> bool:
-    """Whether "***" between *left* and *right* stood between two items, as papers print it: after a sentence's end
-    ("us.***Miss", "N. J.***Mrs.", "Alexander.***I", "church.***11 a. m."), or between two whole words
-    ("These***lands").  Not in a degree ("B.***Sc.") or a number ("3.***50")."""
-    if re.search(r"[^\W\d_]{3}\Z", left) and re.match(r"[^\W\d_]{3}", right):
-        return True
+    """Whether stars between *left* and *right* stood between two items, as papers print them: after a sentence's end
+    ("us.***Miss", "N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").  Not in a degree ("B.***Sc.") or a number
+    ("3.***50")."""
     end = re.search(r"(\w?)[.,;:!?][\"”’)]*\Z", left)
     new = re.match(r"(?:[\"“‘(]?([^\W_])|'[A-Z])", right)
     if not end or not new or (new[1] or "").isdigit() and not end[1].isalpha():
         return False
-    return not (re.search(r"(?<!\w)[A-Z]\.\Z", left) and _AFTER_INITIAL.match(right))
+    return not any(a.search(left) and b.match(right) for a, b in _CLOSED_UP)
+
+
+def _whole_words(left: str, right: str) -> bool:
+    return bool(re.search(r"[^\W\d_]{3}\Z", left) and re.match(r"[^\W\d_]{3}", right))
 
 
 def _unwrap(rx: re.Pattern | str, text: str, items: bool = False) -> str:
     """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words (*items*:
     or two items, :func:`_next_item`)."""
-    def joins(left, right):
-        return " " if _glued(left[-40:], right) or items and _next_item(left[-40:], right) else ""
+    def joins(left, right, rest, words):
+        left = left[-40:]
+        return " " if _glued(left, right) or items and (_next_item(left, (right[:12] + rest)[:12]) or
+                                                        words and _whole_words(left, right)) else ""
 
     def rep(m):
-        before, after = m.string[:m.start()].rstrip("*_}"), m.string[m.end():]
-        return joins(before, m[1]) + m[1] + joins(m[1], after[:8])
+        before = m.string[max(0, m.start() - 200):m.start()].rstrip("*_}")
+        after = m.string[m.end():m.end() + 12]
+        # "These***lands***the": the marks stand between words; in "***Sun***day" they open before one
+        words = before[-1:].isalpha()
+        return joins(before, m[1], after, words) + m[1] + joins(m[1], after, "", words)
     return re.sub(rx, rep, text)
 
 
@@ -359,7 +370,7 @@ def _strip_md_tables(text: str) -> str:
 
 def _between(m: re.Match) -> str:
     """A space for an unpaired "**" that keeps two words, or a price and a word, apart; else the mark as it is."""
-    word = re.search(r"\S*\Z", m.string[:m.start()])[0]
+    word = re.search(r"\S*\Z", m.string[max(0, m.start() - 80):m.start()])[0]
     if word[-1:].isdigit() and not re.fullmatch(r"\$[\d.,]+", word):
         return m[0]
     return " " if _glued(word[-40:], m.string[m.end():m.end() + 2]) else m[0]
@@ -384,8 +395,9 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
     text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text, items=True)
     # an unpaired one between items, before the bold rule takes two of its stars ("N. J.***Mrs. Brown")
-    text = re.sub(r"(?<=[.,;:!?\"”’)'])\*\*\*(?=[\"“‘(A-Z])",
-                  lambda m: " " if _next_item(m.string[:m.start()][-40:], m.string[m.end():][:8]) else m[0], text)
+    if not _LEGEND.search(text):
+        text = re.sub(r"(?<=[.,;:!?\"”’)'])\*\*\*(?=[\"“‘(A-Z])", lambda m: " " if _next_item(
+            m.string[max(0, m.start() - 40):m.start()], m.string[m.end():m.end() + 12]) else m[0], text)
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
     # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
     # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
