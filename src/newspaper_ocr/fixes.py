@@ -180,11 +180,12 @@ def _split_string(alto: str, sid: str, words: list) -> str:
 def _set_contents(alto: str, new: dict) -> str:
     """The ALTO with these Strings' CONTENT replaced ({String ID: text}), whatever the attributes' order."""
     from xml.sax.saxutils import quoteattr
+    rest = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""         # a ">" inside a quoted value doesn't end the tag
     for sid, text in new.items():
-        m = re.search(r'<String\b[^>]*\bID=(["\'])%s\1[^>]*>' % re.escape(sid), alto)
+        m = re.search(r"<String\b(?=%s?\sID=([\"'])%s\1)%s>" % (rest, re.escape(sid), rest), alto)
         if not m:
             continue
-        tag = re.sub(r'\bCONTENT=(["\'])(?:(?!\1).)*\1', lambda _: "CONTENT=" + quoteattr(text), m.group(), count=1)
+        tag = re.sub(r"""(\sCONTENT=)(?:"[^"]*"|'[^']*')""", lambda c: c[1] + quoteattr(text), m.group(), count=1)
         alto = alto[:m.start()] + tag + alto[m.end():]
     return alto
 
@@ -349,46 +350,44 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
 
     if foreign:                                      # a region mostly in a foreign script goes
         fx = verdict.foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})
-        from newspaper_ocr.messages import replace_tokens
-        from newspaper_ocr.script_filter import fix_homoglyphs, resolve_scripts, strip_foreign
-        scripts = resolve_scripts("all")
         for i, (new, kind) in sorted(fx.items()):
             if kind == "foreign_script":
                 blank(i, regions[i], "foreign_script", "foreign_script")
                 continue
             # stray foreign characters: each token loses them (one gone altogether goes), in all three files
-            r = regions[i]
-            toks = r["text"].split()
-            to = {k: strip_foreign(fix_homoglyphs(t, scripts), scripts).strip() for k, t in enumerate(toks)}
-            to = {k: v for k, v in to.items() if v != toks[k]}
+            r, was = regions[i], regions[i]["text"].split()
+            to = [verdict.strip_token(t) for t in was]
             wreg = _words_of(words_doc, i)
             ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
             strings = blocks.get(block_of.get(i)) or []
-            if (not to or [norm_word(w[4]) for w in ws] != [norm_word(t) for t in toks]
-                    or [norm_word(c) for _, c, *_ in strings] != [norm_word(t) for t in toks]
-                    or any(len(ws[k]) > 6 or strings[k][2] for k in to)
-                    or any(" " in v for v in to.values())):
-                changes.append(dict(region=i, kind="foreign_strip", skipped="words or ALTO don't match",
-                                    text=r["text"]))
+            left = [t for t in to if t]
+            # the same tokens in each file, to the character; words.json and the ALTO may have lost them already (a
+            # run interrupted before the page JSON was written)
+            have = [w[4] for w in ws], [c for _, c, *_ in strings]
+            why = None
+            if None in to:
+                why = "taking the characters out would join what they stand between"
+            elif left != new.split() or any(h not in (was, left) for h in have) \
+                    or have[0] == was and any(len(w) > 6 for w, t, n in zip(ws, was, to) if t != n) \
+                    or have[1] == was and any(x[2] for x, t, n in zip(strings, was, to) if t != n):
+                why = "words or ALTO don't match"
+            if why:
+                changes.append(dict(region=i, kind="foreign_strip", skipped=why, text=r["text"]))
                 continue
             changes.append(dict(region=i, kind="foreign_strip", text=r["text"]))
             _record_fix(r, "foreign_strip")
-            r["text"] = replace_tokens(r["text"], to)
-            flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
-            for k, v in to.items():
-                li, wi = flat[k]
-                if v:
-                    wreg["lines"][li][wi][4] = v
-                else:
-                    wreg["lines"][li][wi] = None
-            wreg["lines"] = [[w for w in ln if w is not None] for ln in wreg["lines"]]
-            wreg["lines"] = [ln for ln in wreg["lines"] if ln]
-            alto = _set_contents(alto, {strings[k][0]: v for k, v in to.items() if v})
-            alto = _refit(_drop_strings(alto, [strings[k][0] for k, v in to.items() if not v]), block_of[i])
-            got = [c for _, c, *_ in _alto_blocks(alto).get(block_of[i], [])]
-            if got != r["text"].split():             # never seen: the page is left as it was, and reported
-                return doc, words_doc, alto, [dict(kind="page", skipped=f"foreign_strip: region {i}'s ALTO "
-                                                                        f"strings aren't its text")]
+            r["text"] = new
+            if have[0] == was:
+                it = iter(to)
+                wreg["lines"] = [[w[:4] + [n] + w[5:] for w in ln if (n := next(it))] for ln in wreg["lines"]]
+                wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+            if have[1] == was:
+                alto = _set_contents(alto, {x[0]: n for x, t, n in zip(strings, was, to) if n and n != t})
+                alto = _refit(_drop_strings(alto, [x[0] for x, n in zip(strings, to) if not n]), block_of[i])
+            got = [w[4] for ln in wreg["lines"] for w in ln], [c for _, c, *_ in _alto_blocks(alto)[block_of[i]]]
+            if got != (left, left):                  # never seen: the page is left as it was, and reported
+                return doc, words_doc, alto, [dict(kind="page", skipped=f"foreign_strip: region {i}'s words or "
+                                                                        f"ALTO strings aren't its text")]
         blocks = _alto_blocks(alto)
     if trim:
         for i, k in sorted(verdict.find_spills(regions).items()):
@@ -430,24 +429,18 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 80) / len(ws)) if ws else None   # on a box
             if verdict.is_description(r.get("text", ""), r.get("label", ""), share):
                 blank(i, r, "described", "described")
-
-    def _message_pass(found) -> int:
-        """Take out the messages *found* (``message_spans``); how many regions changed."""
-        nonlocal alto
-        cut = 0
+    if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
+        blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
+        region_of = {b: i for i, b in block_of.items()}
+        found = verdict.message_spans(alto)
         for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
-            if i is None or i in skipped_regions:
+            if i is None:
                 continue
             r = regions[i]
             said = [" ".join(r["text"].split()[a:z]) for a, z in spans] if r.get("text") else []
             if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
-                before = r.get("status")
                 blank(i, r, "message", "message")
-                if r.get("status") == "message" and before != "message":
-                    cut += 1
-                else:
-                    skipped_regions.add(i)
                 continue
             # part of it: the tokens go from all three files, if they are the same tokens in each (a word hyphenated
             # across lines is one of them, both its halves)
@@ -458,7 +451,6 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             wtoks, stoks = _word_tokens(ws), _string_tokens(strings)
             if [norm_word(t) for _, t in wtoks] != toks or [norm_word(t) for _, t in stoks] != toks:
                 changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
-                skipped_regions.add(i)
                 continue
             gone = {k for a, z in spans for k in range(a, z)}
             changes.append(dict(region=i, kind="message", text=said, whole=False))
@@ -470,18 +462,6 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                              for li, ln in enumerate(wreg["lines"])]
             wreg["lines"] = [ln for ln in wreg["lines"] if ln]
             alto = _refit(_drop_strings(alto, [strings[x][0] for k in sorted(gone) for x in stoks[k][0]]), bid)
-            cut += 1
-        return cut
-
-    if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
-        blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
-        region_of = {b: i for i, b in block_of.items()}
-        # again over what's left until nothing more is found: cutting one message can bring the next into view
-        skipped_regions = set()
-        for _pass in range(3):
-            blocks = _alto_blocks(alto)
-            if not _message_pass(verdict.message_spans(alto)):
-                break
     return doc, words_doc, alto, changes
 
 

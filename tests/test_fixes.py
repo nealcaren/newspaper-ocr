@@ -641,3 +641,55 @@ def test_messages_beside_hyphenated_words_go_in_one_run():
     assert doc["regions"][0]["text"] == "\n".join(lines[:2] + lines[3:]) and doc["regions"][0]["fixes"] == ["message"]
     assert "man's" not in alto and "man's" not in json.dumps(words) and alto.count("HypPart1") == 2
     assert F.fix_page(doc, words, alto, trim=False, messages=True)[3] == []
+
+
+def _stray_page(text, tmp_path):
+    d, _ = _page_with(tmp_path, [BODY, text], _words(BODY, 105, 105) + _words(text, 105, 225))
+    return (json.loads((d / "page_01.json").read_text()), json.loads((d / "page_01.words.json").read_text()),
+            (d / "page_01.xml").read_text())
+
+
+def _strip(files):
+    import copy
+    doc, words, alto = copy.deepcopy(files)
+    doc, words, alto, changes = F.fix_page(doc, words, alto, trim=False, foreign=True)
+    return (doc, words, alto), [c for c in changes if c["kind"] == "foreign_strip"]
+
+
+def test_stray_characters_leave_print_alone(tmp_path):
+    files = _stray_page("The dues are $1\u300250 for members of the club", tmp_path)      # not "$150"
+    out, changes = _strip(files)
+    assert out == files and "join" in changes[0]["skipped"]
+
+
+def test_stray_characters_need_the_same_words_in_every_file(tmp_path):
+    files = _stray_page("The steam\u8239 fare is $5 to the port", tmp_path)
+    assert "skipped" not in _strip(files)[1][0]
+    w = next(w for ln in files[1]["regions"][1]["lines"] for w in ln if w[4] == "$5")
+    w[4] = "5"
+    out, changes = _strip(files)
+    assert out == files and changes[0]["skipped"]
+
+
+def test_stray_characters_keep_table_columns(tmp_path):
+    out, changes = _strip(_stray_page("The Price of the goods\t\u8349\t$5", tmp_path))
+    assert "skipped" not in changes[0] and out[0]["regions"][1]["text"] == "The Price of the goods\t\t$5"
+
+
+def test_an_interrupted_strip_is_finished(tmp_path):
+    before = _stray_page("The steam\u8239 left \u8349 the wharf at noon", tmp_path)
+    done, _ = _strip(before)
+    for mixed in ((before[0], done[1], before[2]), (before[0], done[1], done[2])):
+        assert _strip(mixed)[0] == done
+
+
+def test_set_contents_with_a_bare_angle_bracket():
+    alto = '<alto><String ID="s0" CONTENT="x>y"/><String ID="s1" CONTENT="**A>B**" SUBS_CONTENT="z"/></alto>'
+    assert F._set_contents(alto, {"s1": "A>B"}) == alto.replace("**A>B**", "A&gt;B")
+
+
+def test_prose_between_picture_notes_stays(tmp_path):
+    note = "[Image of a man]"
+    d, _ = _page_with(tmp_path, [BODY, f"{note} There are no jobs. {note} {note} {note}"], _words(BODY, 105, 105))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == "There are no jobs."

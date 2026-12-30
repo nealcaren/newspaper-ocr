@@ -178,20 +178,6 @@ def _exercise(text: list[str], line=None) -> list[tuple[list[tuple[int, int]], b
     return out
 
 
-def replace_tokens(text: str, new: dict) -> str:
-    """*text* with its tokens at these indices replaced (``{index: text}``; None or "" drops the token, as
-    :func:`drop_tokens` does); the rest as it was."""
-    toks = list(_TOKEN.finditer(text))
-    gone = {k for k, v in new.items() if not v}
-    out, at = [], 0
-    for k, m in enumerate(toks):
-        if k in new and new[k]:
-            out.append(text[at:m.start()] + new[k])
-            at = m.end()
-    out.append(text[at:])
-    return drop_tokens("".join(out), gone) if gone else "".join(out)
-
-
 def drop_tokens(text: str, gone: set) -> str:
     """*text* without its tokens at these indices.  Only the gaps where tokens went change: each run of removed
     tokens and the whitespace around it becomes one separator (a newline if either side had one, else a tab if
@@ -298,6 +284,8 @@ def find(toks: list) -> list[tuple[int, int]]:
     norm = [normalize(s).split() for s in text]
     ends = [bool(_STOP.search(t.words[-1].text)) for t in toks]
 
+    found: list[tuple[int, int]] = []
+
     def starts(i):
         return i == 0 or toks[i].line != toks[i - 1].line or ends[i - 1] or not norm[i - 1]
 
@@ -307,7 +295,8 @@ def find(toks: list) -> list[tuple[int, int]]:
 
     def pictured(i):               # where a bracketed picture description starting at i ends, or 0
         # after a heading or a name is fine, inside a sentence ("See the [Image of ...") is not
-        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper() and not text[i - 1][:1].islower()):
+        after = found and found[-1][1] == i           # right after another ("[Image of a man] [Image of a man]")
+        if not text[i].startswith("[") or not (starts(i) or after or text[i][1:2].isupper() and not text[i - 1][:1].islower()):
             return 0
         j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
         if j is None or not _PICTURE_NOTE.fullmatch(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
@@ -315,7 +304,7 @@ def find(toks: list) -> list[tuple[int, int]]:
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
 
-    found, i = [], 0
+    i = 0
     while i < len(toks):
         hit = pictured(i)
         # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence

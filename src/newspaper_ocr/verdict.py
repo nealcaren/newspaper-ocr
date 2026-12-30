@@ -94,6 +94,19 @@ def foreign_fixes(texts: dict, scripts="all") -> dict:
     return out
 
 
+def strip_token(token: str, scripts="all") -> str | None:
+    """One token as :func:`foreign_fixes` leaves it ("" if nothing is left), or None where taking the characters out
+    would join a letter or digit on each side of them: "$1。50" isn't "$150"."""
+    from newspaper_ocr.script_filter import fix_homoglyphs, patterns, resolve_scripts, strip_foreign
+    p = patterns(resolve_scripts(scripts))
+    if p.run is None:
+        return token
+    fixed = fix_homoglyphs(token, p.scripts)
+    if any(fixed[:m.start()][-1:].isalnum() and fixed[m.end():][:1].isalnum() for m in p.run.finditer(fixed)):
+        return None
+    return strip_foreign(fixed, p.scripts)
+
+
 def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
     """How many tokens at the end of *head* are exactly the first tokens of *below* (the longest k in
     [min_k, max_k], leaving at least one token of *head*), or 0.  The tail stays within *head*'s last line (GLM
