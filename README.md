@@ -125,7 +125,7 @@ Higher is better. All rows are local ($0 API spend).
 | PaddleX | Tesseract | 0.947 | 0.926 | 0.925 |
 
 _Run on 2026-12-29 with `main` at `5beb59a` (0.14.0) and each detector's and
-recognizer's defaults, scored against NewsBench's current reference texts.
+recognizer's defaults, scored against NewsBench at `86b1733`.
 [Per-page scores and how each row was run](benchmarks/newsbench/scores-2026-12-29.md)._
 
 **Nineteen pages don't settle the middle of the table.** Against the
@@ -137,8 +137,9 @@ Tesseract is worse by 0.027 (0.011 to 0.044).
 articles, and its detector ranking hasn't held on Chronicling America pages, where
 AS-YOLO missed the fewest words (#64). Check a detector on pages like yours.
 
-**Don't compare these with scores published before.** NewsBench now scores 19 pages,
-not 15, and some of its reference texts have been corrected. The AS-YOLO rows were
+**Don't compare these with scores published before.** They use the 19-page version of
+NewsBench ([newsbench#2](https://github.com/nealcaren/newsbench/pull/2)), not the 15
+pages scored earlier, and some reference texts have been corrected. The AS-YOLO rows were
 also held down by a bug that cut boxes short on wide pages (fixed in #157; most
 NewsBench pages are wider than tall).
 
