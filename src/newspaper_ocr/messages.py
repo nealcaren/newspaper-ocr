@@ -40,9 +40,10 @@ like print; ~950 other regions had a question naming a picture, photograph or te
 a number it is left alone.
 
 **Described photographs.**  "The image shows a large, open space with a high ceiling ...": the wording changes from read
-to read, so these can't be listed. :func:`describes_image` knows them by where they stand (a picture region) and how
-they start; papers print "the illustration shows" and "the picture shows", so only "image" counts here.
-:func:`newspaper_ocr.verdict.is_description` takes the other openings too, with the word detector's support.
+to read, so these can't be listed.  They are known by how they start, and by standing in a picture region, so
+``check-alto``, which has no labels, leaves them.  Papers print "the illustration shows" and "the picture shows", so
+only "image" counts.  All 101 looked at on Dangerous Press scans were made up, but
+14 stood under a heading or lettering that is printed, so only the description goes.
 
 Two ways in, by what is known about the region:
 
@@ -210,30 +211,32 @@ _IMAGE_SHOWS = re.compile(r"(?:the|this) image (?:shows|depicts|features)\b")
 
 
 def describes_image(text: str) -> bool:
-    """Whether *text*, a picture region's, is one paragraph that starts "The image shows" and ends as a sentence, in
+    """Whether *text*, a line in a picture region, is a paragraph that starts "The image shows" and ends as a sentence, in
     sentence case and without digits or "$" (an ad's copy has them)."""
     t = (text or "").strip()
     letters = [c for c in t if c.isalpha()]
-    return bool("\n" not in t and _IMAGE_SHOWS.match(t.lower()) and len(t.split()) >= 5 and t.endswith(".")
+    return bool(_IMAGE_SHOWS.match(t.lower()) and len(t.split()) >= 5 and t.endswith(".")
                 and not re.search(r"[\d$]", t) and sum(c.isupper() for c in letters) <= 0.3 * len(letters))
 
 
 def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
     """Return ``text`` without the listed sentences (and picture-description
-    lines and invented exercises), and how many were cut.  A picture region
-    (by its *label*) that only describes its image loses all of it.
+    lines and invented exercises), and how many were cut.  In a picture region
+    (by its *label*) a last line that describes the image goes too.
 
     Everything else stays as read, including the whitespace between the
     sentences that remain (a table's tabs)."""
     if not text:
         return text, 0
-    if label in PICTURE_LABELS and describes_image(text):
-        return "", 1
     whole, out, cut = text, [], 0
+    if label in PICTURE_LABELS:
+        above, _, last = text.rstrip().rpartition("\n")
+        if describes_image(last):
+            text, cut = above, 1
     lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
     if exercises := [span for items, _ in _exercise(text.split(), lines) for span in items]:
         text = drop_tokens(text, {k for i, j in exercises for k in range(i, j)})
-        cut = len(exercises)
+        cut += len(exercises)
     for line in text.split("\n"):
         if _IMAGE_LINE.match(line):
             cut += 1
@@ -306,13 +309,14 @@ def possible(words: list[str]) -> bool:
     if any(three in heads for three in zip(norm, norm[1:], norm[2:])):
         return True
     text = " ".join(norm)
-    return any(q in text for q in QUESTIONS)               # an exercise
+    return any(q in text for q in QUESTIONS) or bool(_IMAGE_SHOWS.search(text))   # an exercise, a description
 
 
-def find(toks: list) -> list[tuple[int, int]]:
+def find(toks: list, picture: bool = False) -> list[tuple[int, int]]:
     """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
     tokens (:func:`~newspaper_ocr.page_checks.parse_alto`): their printed ``line`` and their ``words``, each with its
-    ``text`` and the word detector's support for it (``wc``)."""
+    ``text`` and the word detector's support for it (``wc``).  *picture*: it is known to be a picture region, where
+    "The image shows ..." is a message too."""
     known = known_messages()
     text = [t.words[0].full or t.words[0].text for t in toks]
     norm = [normalize(s).split() for s in text]
@@ -342,6 +346,17 @@ def find(toks: list) -> list[tuple[int, int]]:
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
 
+    def described(i):              # where a description starting at i ("The image shows ...") ends, or 0
+        if not _IMAGE_SHOWS.match(" ".join(w for n in norm[i:i + 3] for w in n)):
+            return 0
+        end = i
+        while end < len(toks):     # sentence by sentence, as far as nothing says it is print
+            j = next((j for j in range(end, len(toks)) if ends[j]), len(toks) - 1) + 1
+            if not unsure(end, j) or re.search(r"[\d$]", " ".join(text[end:j])):
+                break
+            end = j
+        return end if end >= i + 5 else 0
+
     i = 0
     while i < len(toks):
         hit = pictured(i)
@@ -359,6 +374,7 @@ def find(toks: list) -> list[tuple[int, int]]:
                 last = j + 1 == len(toks) or toks[j + 1].line != toks[j].line and not text[j + 1][:1].islower()
                 if (ends[j] or last) and (" ".join(words), text[j].endswith(":")) in known["keys"] and unsure(i, j + 1):
                     hit = j + 1
+            hit = hit or picture and described(i)
         if hit:
             found.append((i, hit))
         i = hit or i + 1

@@ -28,7 +28,7 @@ def drop_refusals(layout: PageLayout) -> PageLayout:
         regions += 1
         r.text_primary = r.text_primary or r.text
         if not any(c.isalnum() for c in text):    # nothing real left ("$25" is real)
-            described = r.label in PICTURE_LABELS and describes_image(r.text)
+            described = r.label in PICTURE_LABELS and describes_image(r.text.rstrip().rpartition("\n")[2])
             r.text, r.status = "", "described" if described else "hallucination"
             blanked += 1
         else:

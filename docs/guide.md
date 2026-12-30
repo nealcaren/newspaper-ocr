@@ -269,9 +269,11 @@ with a mustache and a suit]` (with an optional trailing period), is cut, and a r
 blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
 wrap a picture's printed caption.
 
-A picture region whose whole text is a paragraph starting "The image shows", "depicts" or "features" (or "This image
-...") is a photograph the model described: it is blanked, with status `described`, and not read again. Papers print
-"the illustration shows" and "the picture shows", so those stay, and so does a text with digits or a "$".
+In a picture region, a last paragraph starting "The image shows", "depicts" or "features" (or "This image ...") is the
+model describing a photograph, and is cut. Text above it stays, since a heading there may be printed. A region left with
+nothing else is blanked, with status `described`, and not read again. Papers print "the illustration shows" and "the
+picture shows", so those stay, and so does a description with digits or a "$". `run` cuts these descriptions too, wherever
+the word detector did not read them on the page.
 
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
@@ -1039,8 +1041,7 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
-  barn...") is blanked, with status `described`. A paragraph starting "The image shows" goes with the one invented
-  heading line the model may put above it.
+  barn...") is blanked, with status `described`.
 
 Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
 Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters

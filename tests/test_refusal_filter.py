@@ -276,7 +276,10 @@ def test_a_described_photograph_is_blanked():
     ("The illustration shows the application of this method to leaks.", "figure"),
     ("The image shows our new range, now $45, with a warming oven.", "figure"),  # an ad
     ("THE IMAGE SHOWS A MAN WITH A HAT.", "figure"),
-    ("SMITH'S STORE\n" + _CHURCH, "figure"),                                   # a heading: maybe print
 ])
 def test_other_text_about_pictures_is_kept(text, label):
     assert strip_refusals(text, label) == (text, 0)
+
+
+def test_print_above_a_description_stays():
+    assert strip_refusals("SMITH'S STORE\n" + _CHURCH, "figure") == ("SMITH'S STORE", 1)
