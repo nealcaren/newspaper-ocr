@@ -9,6 +9,7 @@ pages. See the module docstring for what each score means.
 | `doclayout-tess` | DocLayout-YOLO + Tesseract | local, a few minutes |
 | `doclayout-glm-vllm` | DocLayout-YOLO + GLM-OCR behind `vllm serve` | Longleaf (`longleaf.sbatch`) |
 | `doclayout-glm-mlx` | DocLayout-YOLO + GLM-OCR on an MLX server | Mac, server on :8080 |
+| `doclayout-chandra-vllm` | DocLayout-YOLO + Chandra OCR 2 behind `vllm serve` (see `../newsbench/README.md`) | Longleaf (`longleaf.sbatch`) |
 | `mineru-dl` | MinerU2.5 (vLLM) + DocLayout-YOLO hole fill | Longleaf (`longleaf.sbatch`) |
 
 ## Local

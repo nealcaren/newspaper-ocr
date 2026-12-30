@@ -70,6 +70,12 @@ case "$MODEL" in
     serve chandra datalab-to/chandra-ocr-2 --dtype bfloat16 \
       --max-model-len 40960 --gpu-memory-utilization 0.85 --enable-prefix-caching \
       --mm-processor-kwargs '{"min_pixels":3136,"max_pixels":6291456}' ;;
+  glm-ocr|glm-ocr-8k)
+    ENV=glm
+    # whole-page GLM-OCR, no MTP; images up to its processor's 9.6 MP
+    # (~12k tokens) plus 32768 output tokens
+    serve glm zai-org/GLM-OCR --gpu-memory-utilization 0.85 \
+      --max-model-len 49152 --limit-mm-per-prompt '{"image":1}' ;;
   minicpm-ocr)
     ENV=minicpm
     # tutorial command minus DSpark speculative decoding (speed only)

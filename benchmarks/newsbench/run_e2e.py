@@ -11,6 +11,8 @@ Models (``--model``):
   ovisocr3          ATH-MaaS/OvisOCR3 (0.8B)           bare page VLM, vLLM server
   dots-mocr         rednote-hilab/dots.mocr (3B)       page VLM -> layout JSON in reading order, vLLM server
   chandra2          datalab-to/chandra-ocr-2 (5B)      page VLM -> layout HTML, vLLM server + chandra-ocr
+  glm-ocr           zai-org/GLM-OCR (0.9B)             bare page VLM, "Text Recognition:", vLLM server
+  glm-ocr-8k        the same, capped at 8192 tokens    as run by "Reading the Archive by Machine" (2026)
   paddleocr-vl-1.8  PaddleOCR-VL-1.8 pipeline (0.9B)   PP-DocLayoutV4 + region VLM, paddleocr
   minicpm-ocr       openbmb/MiniCPM-OCR-1.0 (1.3B)     PP-DocLayoutV4 + region VLM, minicpm-ocr SDK + vLLM server
 
@@ -70,12 +72,20 @@ MODELS = {
     # tokens. A dense broadsheet runs ~15-25k tokens of plain text, so we raise
     # the caps to 32768 to keep truncation from being what gets measured.
     "ovisocr2": dict(kind="chat", hf="ATH-MaaS/OvisOCR2",
-                     prompt="\n" + OVIS_PROMPT, max_tokens=32768),
+                     prompt="\n" + OVIS_PROMPT, max_tokens=32768, post="ovis"),
     "ovisocr3": dict(kind="chat", hf="ATH-MaaS/OvisOCR3",
-                     prompt=OVIS_PROMPT, max_tokens=32768),
+                     prompt=OVIS_PROMPT, max_tokens=32768, post="ovis"),
     "dots-mocr": dict(kind="chat", hf="rednote-hilab/dots.mocr",
-                      prompt=DOTS_LAYOUT_PROMPT, max_tokens=32768),
+                      prompt=DOTS_LAYOUT_PROMPT, max_tokens=32768, post="dots"),
     "chandra2": dict(kind="chandra", hf="datalab-to/chandra-ocr-2", max_tokens=28000),
+    # GLM-OCR is a region reader in the harness; these run it on the whole page.
+    # glm-ocr-8k copies the full-page run in "Reading the Archive by Machine"
+    # (paper-004-ocr-benchmark, benchmark/run_glmocr.py: one request per page,
+    # "Text Recognition:", max_tokens 8192), where it covered 52% of the text.
+    "glm-ocr": dict(kind="chat", hf="zai-org/GLM-OCR", prompt="Text Recognition:",
+                    max_tokens=32768, post="plain"),
+    "glm-ocr-8k": dict(kind="chat", hf="zai-org/GLM-OCR", prompt="Text Recognition:",
+                       max_tokens=8192, post="plain"),
     "paddleocr-vl-1.8": dict(kind="paddle", hf="PaddlePaddle/PaddleOCR-VL-1.8"),
     "minicpm-ocr": dict(kind="minicpm", hf="openbmb/MiniCPM-OCR-1.0"),
 }
@@ -147,6 +157,9 @@ def dots_post(raw: str) -> str:
     return to_plain("\n\n".join(t for t in texts if t))
 
 
+CHAT_POST = {"ovis": ovis_post, "dots": dots_post, "plain": to_plain}
+
+
 # --- backends ----------------------------------------------------------------
 
 
@@ -208,7 +221,7 @@ def main():
         try:
             if kind == "chat":
                 raw = chat_page(img, cfg, args.server, args.served_name)
-                txt = ovis_post(raw) if args.model.startswith("ovis") else dots_post(raw)
+                txt = CHAT_POST[cfg["post"]](raw)
             elif kind == "chandra":
                 res = chandra.generate(
                     [BatchInputItem(image=Image.open(img).convert("RGB"),

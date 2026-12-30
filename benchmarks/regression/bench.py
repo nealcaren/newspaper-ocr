@@ -69,8 +69,9 @@ def build_pipeline(config: str, args):
     from newspaper_ocr import Pipeline
     # --pipeline-kw: extra Pipeline options to measure (e.g. an opt-in check).
     Pipeline = functools.partial(Pipeline, **json.loads(args.pipeline_kw or "{}"))
-    if getattr(args, "recognizer_kw", None) and config != "doclayout-glm-vllm":
-        raise SystemExit("--recognizer-kw / RECOGNIZER_KW only applies to doclayout-glm-vllm")
+    if getattr(args, "recognizer_kw", None) and config not in VLLM_CONFIGS:
+        raise SystemExit("--recognizer-kw / RECOGNIZER_KW only applies to "
+                         + " and ".join(VLLM_CONFIGS))
 
     if config == "doclayout-tess":
         return Pipeline(detector="doclayout_yolo", recognizer="tesseract", output="text")
@@ -81,24 +82,16 @@ def build_pipeline(config: str, args):
         return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
     if config == "doclayout-glm-vllm":
         # GLM-OCR behind `vllm serve`; --server is the API root (…/v1).
-        from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
-        kw = dict(base_url=args.server or "http://127.0.0.1:8000/v1",
-                  model=args.served_name or "zai-org/GLM-OCR", api_key="none",
-                  prompt="Text Recognition:", max_tokens=4096,
-                  extra_body={"temperature": 0}, concurrency=args.concurrency)
-        user = json.loads(args.recognizer_kw or "{}")
-        # The harness talks to a local `vllm serve` (--server); options that carry
-        # credentials or endpoints would end up in _run.json, the cache key and
-        # the job's command line, so they aren't accepted here.
-        barred = sorted(set(user) & {"api_key", "api_key_env", "extra_headers",
-                                     "base_url", "model"})
-        if barred:
-            raise SystemExit(f"--recognizer-kw can't set {', '.join(barred)}; "
-                             "use --server / --served-name")
-        # extra_body adds request fields (e.g. vLLM's repetition_detection)
-        kw["extra_body"].update(user.pop("extra_body", {}))
-        kw.update(user)
-        rec = OpenAiCompatRecognizer(**kw)
+        rec = _vllm_recognizer(args, model="zai-org/GLM-OCR", prompt="Text Recognition:",
+                               max_tokens=4096, sampling={"temperature": 0})
+        return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
+    if config == "doclayout-chandra-vllm":
+        # Chandra OCR 2 reading DocLayout's regions, behind `vllm serve`, with the
+        # request chandra-ocr's own client makes: its plain "ocr" prompt, greedy
+        # with top_p 0.1. Its HTML goes through the pipeline's markup="plain".
+        rec = _vllm_recognizer(args, model="chandra", prompt=CHANDRA_OCR_PROMPT,
+                               max_tokens=8192, sampling={"temperature": 0, "top_p": 0.1},
+                               cls=_chandra_recognizer_cls())
         return Pipeline(detector="doclayout_yolo", recognizer=rec, output="text")
     if config == "mineru-dl":
         return Pipeline(detector="mineru-vllm", hole_fill_detector="doclayout_yolo",
@@ -106,7 +99,124 @@ def build_pipeline(config: str, args):
     raise SystemExit(f"unknown config {config!r}; one of {', '.join(CONFIGS)}")
 
 
-CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "mineru-dl")
+CONFIGS = ("doclayout-tess", "doclayout-glm-mlx", "doclayout-glm-vllm", "doclayout-chandra-vllm",
+           "mineru-dl")
+#: Configs reading through OpenAiCompatRecognizer against a local `vllm serve`.
+VLLM_CONFIGS = ("doclayout-glm-vllm", "doclayout-chandra-vllm")
+
+
+def _vllm_recognizer(args, *, model: str, prompt: str, max_tokens: int, sampling: dict,
+                     cls=None):
+    """OpenAiCompatRecognizer (or *cls*) for a local `vllm serve` (--server,
+    --served-name), with --recognizer-kw / RECOGNIZER_KW applied."""
+    from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+    cls = cls or OpenAiCompatRecognizer
+    kw = dict(base_url=args.server or "http://127.0.0.1:8000/v1",
+              model=args.served_name or model, api_key="none",
+              prompt=prompt, max_tokens=max_tokens,
+              extra_body=dict(sampling), concurrency=args.concurrency)
+    user = json.loads(args.recognizer_kw or "{}")
+    # The harness talks to a local `vllm serve` (--server); options that carry
+    # credentials or endpoints would end up in _run.json, the cache key and
+    # the job's command line, so they aren't accepted here.
+    barred = sorted(set(user) & {"api_key", "api_key_env", "extra_headers",
+                                 "base_url", "model"})
+    if barred:
+        raise SystemExit(f"--recognizer-kw can't set {', '.join(barred)}; "
+                         "use --server / --served-name")
+    # extra_body adds request fields (e.g. vLLM's repetition_detection)
+    kw["extra_body"].update(user.pop("extra_body", {}))
+    kw.update(user)
+    return cls(**kw)
+
+
+def chandra_scale(size: tuple[int, int], max_pixels: int = 3072 * 2048,
+                  min_pixels: int = 1792 * 28, grid: int = 28) -> tuple[int, int]:
+    """The size chandra-ocr's client resizes an image to before sending it.
+
+    A port of ``scale_to_fit`` in chandra-ocr 0.3.0 (chandra/model/util.py,
+    Apache-2.0): scale into [min_pixels, max_pixels], snap the width to the
+    28 px grid, derive the height from it, then shave blocks until under the cap.
+    """
+    width, height = size
+    if width <= 0 or height <= 0:
+        return size
+    ar = width / height
+    pixels = width * height
+    scale = 1.0
+    if pixels > max_pixels:
+        scale = (max_pixels / pixels) ** 0.5
+    elif pixels < min_pixels:
+        scale = (min_pixels / pixels) ** 0.5
+    w = max(1, round(width * scale / grid))
+    h = max(1, round(w * (height / width)))
+    while w * h * grid * grid > max_pixels:
+        if w == 1 and h == 1:
+            break
+        if w == 1:
+            h -= 1
+            continue
+        if h == 1:
+            w -= 1
+            continue
+        if abs((w - 1) / h - ar) < abs(w / (h - 1) - ar):
+            w -= 1
+        else:
+            h -= 1
+    return w * grid, h * grid
+
+
+def _chandra_recognizer_cls():
+    """OpenAiCompatRecognizer that resizes each crop as chandra-ocr's client does.
+
+    The limits are plain attributes, so they're part of the read-cache key."""
+    from PIL import Image
+    from newspaper_ocr.recognizers.openai_compat import OpenAiCompatRecognizer
+
+    class ChandraRegionRecognizer(OpenAiCompatRecognizer):
+        scale_max_pixels = 3072 * 2048
+        scale_min_pixels = 1792 * 28
+        scale_grid = 28
+
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            # instance copies, so _settings() (vars(obj)) records them
+            self.scale_max_pixels = type(self).scale_max_pixels
+            self.scale_min_pixels = type(self).scale_min_pixels
+            self.scale_grid = type(self).scale_grid
+
+        def _recognize_api(self, image):
+            size = chandra_scale(image.size, self.scale_max_pixels,
+                                 self.scale_min_pixels, self.scale_grid)
+            if size != image.size:
+                image = image.resize(size, Image.Resampling.LANCZOS)
+            return super()._recognize_api(image)
+
+    return ChandraRegionRecognizer
+
+
+# Chandra OCR 2's plain OCR prompt, verbatim from chandra-ocr 0.3.0
+# (chandra/prompts.py: OCR_PROMPT = "OCR this image to HTML." + PROMPT_ENDING).
+_CHANDRA_TAGS = ["math", "br", "i", "b", "u", "del", "sup", "sub", "table", "tr", "td", "p", "th",
+                 "div", "pre", "h1", "h2", "h3", "h4", "h5", "ul", "ol", "li", "input", "a", "span",
+                 "img", "hr", "tbody", "small", "caption", "strong", "thead", "big", "code", "chem"]
+_CHANDRA_ATTRS = ["class", "colspan", "rowspan", "display", "checked", "type", "border", "value",
+                  "style", "href", "alt", "align", "data-bbox", "data-label"]
+CHANDRA_OCR_PROMPT = f"""OCR this image to HTML.
+
+Only use these tags {_CHANDRA_TAGS}, and these attributes {_CHANDRA_ATTRS}.
+
+Guidelines:
+* Inline math: Surround math with <math>...</math> tags. Math expressions should be rendered in KaTeX-compatible LaTeX. Use display for block math.
+* Tables: Use colspan and rowspan attributes to match table structure.
+* Formatting: Maintain consistent formatting with the image, including spacing, indentation, subscripts/superscripts, and special characters.
+* Images: Include a description of any images in the alt attribute of an <img> tag. Do not fill out the src property. Describe in detail inside the div tag. Also convert charts to high fidelity data, and convert diagrams to mermaid.
+* Forms: Mark checkboxes and radio buttons properly.
+* Text: join lines together properly into paragraphs using <p>...</p> tags.  Use <br> tags for line breaks within paragraphs, but only when absolutely necessary to maintain meaning.
+* Chemistry: Use <chem>...</chem> tags for chemical formulas with reactive SMILES.
+* Lists: Preserve indents and proper list markers.
+* Use the simplest possible HTML structure that accurately represents the content of the block.
+* Make sure the text is accurate and easy for a human to read and interpret.  Reading order should be correct and natural."""
 
 
 # --- read cache --------------------------------------------------------------
@@ -565,7 +675,7 @@ def main():
     r.add_argument("--server", help="recognizer endpoint (glm configs)")
     r.add_argument("--served-name", help="model name the server exposes")
     r.add_argument("--concurrency", type=int, default=8)
-    r.add_argument("--recognizer-kw", default=os.environ.get("RECOGNIZER_KW"), help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm as '
+    r.add_argument("--recognizer-kw", default=os.environ.get("RECOGNIZER_KW"), help='extra OpenAiCompatRecognizer options for doclayout-glm-vllm and doclayout-chandra-vllm as '
                    'JSON, e.g. \'{"max_retries": 0}\'; "extra_body" merges into the request fields')
     r.add_argument("--pipeline-kw", help='extra Pipeline options as JSON, e.g. \'{"short_read_check": true}\'')
     s = sub.add_parser("score", help="compare runs (first = baseline)")
