@@ -90,6 +90,37 @@ def test_the_detector_with_a_model_from_a_path(model):
     assert _found(strict) == [("article", (10, 10, 210, 610), ""), ("headline", (250, 10, 450, 40), "weak")]
 
 
+@pytest.mark.parametrize("has_small", [True, False])
+def test_a_tall_column_is_looked_at_again_and_picked_the_same_way(model, monkeypatch, has_small):
+    det = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=True)
+    first = _Session([("article", (0, 0, 200, 900), 0.9), ("article", (300, 0, 500, 900), 0.2),
+                      ("article", (600, 0, 800, 900), 0.9), ("article", (900, 0, 1100, 500), 0.9)])
+    # the page drawn at 896 px: a box to 1200 px of the page ends at 840
+    k, edge = 896 / 1280, 0 if has_small else 192
+    def at(x0, x1, y1):
+        return tuple(v * k + edge for v in (x0, 0, x1, y1))
+    second = _Session([("article", at(0, 200, 1200), 0.9), ("article", at(300, 500, 1200), 0.2),
+                       ("article", at(600, 800, 1200), 0.02),               # too weak to look at
+                       ("article", at(900, 1100, 1200), 0.9)])              # its first box isn't tall
+    asked, looks = [], iter([first, second])
+    monkeypatch.setattr(det, "_small_layout_session", lambda size: asked.append(size) or (second if has_small else None))
+    if has_small:
+        monkeypatch.setattr(det, "_layout_session", first)
+    else:
+        monkeypatch.setattr(det, "_layout_session", type("S", (), dict(run=lambda _, *a: next(looks).run(*a)))())
+    got = _found(det)
+    assert asked == [896] and [s for *_, s in got] == ["", "", "", "weak"]
+    ends = {b[0]: b[3] for _, b, _ in got}
+    assert abs(ends[0] - 1200) <= 2 and abs(ends[300] - 1200) <= 2 and (ends[600], ends[900]) == (900, 500)
+
+
+def test_a_page_without_a_tall_column_is_looked_at_once(model, monkeypatch):
+    det = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=True)
+    monkeypatch.setattr(det, "_layout_session", _Session([("article", (0, 0, 200, 800), 0.9)]))
+    monkeypatch.setattr(det, "_small_layout_session", lambda size: pytest.fail("looked again"))
+    assert _found(det) == [("article", (0, 0, 200, 800), "")]
+
+
 def test_a_model_with_other_labels_or_no_file_is_refused(model, tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         Y.AsYoloDetector(layout_model=tmp_path / "none.onnx", skip_lines=True)

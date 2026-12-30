@@ -374,6 +374,15 @@ def _lengthen(found: list, again: list, tall: float) -> list:
     return out
 
 
+def _look_again(found: list, page: tuple[int, int], size: int, look) -> list:
+    """*found*, (label, box) on a page of *page* (height, width) px, with its tall columns read to their end: if there
+    is one, the page is looked at once more by *look*, which takes the side to draw it at and gives (label, box)."""
+    tall = TALL * max(size, *page)                         # in page px: a smaller page isn't enlarged
+    if not any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
+        return found
+    return _lengthen(found, look(int(size * TALL_INNER) // 32 * 32), tall)
+
+
 def _run_layout_detection(
     session: ort.InferenceSession,
     input_name: str,
@@ -388,14 +397,12 @@ def _run_layout_detection(
 
     Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
     """
-    found = _layout_boxes(session, input_name, ca_img, size)
-    tall = TALL * max(size, *ca_img.shape[:2])             # in page px: a smaller page isn't enlarged
-    if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
-        inner = int(size * TALL_INNER) // 32 * 32
+    def look(inner: int) -> list:
         shrunk = small(inner) if small else None
-        again = (_layout_boxes(shrunk, input_name, ca_img, inner) if shrunk is not None
-                 else _layout_boxes(session, input_name, ca_img, size, inner))
-        found = _lengthen(found, again, tall)
+        return (_layout_boxes(shrunk, input_name, ca_img, inner) if shrunk is not None
+                else _layout_boxes(session, input_name, ca_img, size, inner))
+
+    found = _look_again(_layout_boxes(session, input_name, ca_img, size), ca_img.shape[:2], size, look)
 
     layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
     return [(label, box, layout_img.crop(box)) for label, box in found]
@@ -654,8 +661,8 @@ class AsYoloDetector(Detector):
         For a layout model that gives many unsure boxes (the YOLOv8m tuned on corrected boxes, given as
         *layout_model*): keep the sure ones, and unsure ones only where little is covered
         (:class:`WeakBoxes`; True for its values).  Default off: every box from confidence 0.01, as the
-        American Stories model needs.  With it a tall column isn't looked at a second time, as in the trial that
-        measured it.  Unsure regions carry ``source="weak"``.
+        American Stories model needs.  The second look at a tall column is picked the same way.  Unsure
+        regions carry ``source="weak"``.
     """
 
     # AS's boxes are already the units (articles, headlines, bylines, ads).
@@ -787,9 +794,19 @@ class AsYoloDetector(Detector):
                 self._small_layout_session,
             )
         else:
+            size, name = self._layout_input_size, self._layout_input_name
+
+            def look(inner: int) -> list:
+                small = self._small_layout_session(inner)
+                session, square = (self._layout_session, size) if small is None else (small, inner)
+                again = _scored_boxes(session, name, img_array, square, inner, self._weak_boxes.overlap)
+                return [(label, box) for label, box, _ in self._weak_boxes.pick(again)]
+
             picked = self._weak_boxes.pick(_scored_boxes(
-                self._layout_session, self._layout_input_name, img_array, self._layout_input_size,
-                overlap=self._weak_boxes.overlap))
+                self._layout_session, name, img_array, size, overlap=self._weak_boxes.overlap))
+            # as many boxes, in the same order: each stays weak or not
+            boxes = _look_again([(label, box) for label, box, _ in picked], img_array.shape[:2], size, look)
+            picked = [(label, box, w) for (label, box), (_, _, w) in zip(boxes, picked)]
             page = Image.fromarray(cv2.cvtColor(img_array, cv2.COLOR_BGR2RGB))
             layout_crops = [(label, box, page.crop(box)) for label, box, _ in picked]
             weak = {i for i, (_, _, w) in enumerate(picked) if w}
