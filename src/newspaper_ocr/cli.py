@@ -473,9 +473,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--scale", default=None,
               help='Enlarge crops this many times, or "auto" (2x when the page\'s words are under 17 px; overrides '
                    'the profile)')
-@click.option("--duplicates", type=click.Choice(["loc", "detected", "off"]), default=None,
-              help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image), "
-                   "off, or detected (docTR words; experimental, removes some real text)")
+@click.option("--duplicates", type=click.Choice(["loc", "off"]), default=None,
+              help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image) "
+                   "or off")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
 @click.option("--mask-neighbours/--no-mask-neighbours", default=None,
               help="White out other regions inside a crop's pad (not its own box), so a heading can't take in the "
@@ -502,10 +502,6 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
               help="Keep a layout model's unsure boxes only where little is covered: for the tuned YOLOv8m given as "
                    "--layout-model (off in the named profiles)")
-@click.option("--pad-frac", default=None,
-              help="Pad above and below a box at most this share of its height (keeps a one-line heading's crop off the "
-                   "body line under it, but cut datelines get invented years: off in newsprint-2026); 'none' for "
-                   "the flat 12-px pad")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -550,7 +546,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
-           join_boxes, gaps_first, mask_owned, read_mastheads, layout_model, weak_boxes, page_order, pad_frac, input_root,
+           join_boxes, gaps_first, mask_owned, read_mastheads, layout_model, weak_boxes, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -574,14 +570,6 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
                                   mask_owned=mask_owned, read_mastheads=read_mastheads,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
                                   page_order=page_order).items() if v is not None}
-    if pad_frac is not None:
-        if pad_frac.lower() in ("none", "flat"):
-            over["pad_frac"] = None
-        else:
-            try:
-                over["pad_frac"] = float(pad_frac)
-            except ValueError:
-                raise click.BadParameter('a number or "none"', param_hint="--pad-frac") from None
     prof = P.get(profile_name, **over)
     if prof.reader == "local":                             # options that would be left unused without a word
         no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}

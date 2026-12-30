@@ -59,10 +59,7 @@ def test_drop_spans_keeps_breaks():
     assert D.drop_spans("a b", [(5, 9), (1, 1)]) == ("a b", 0)
 
 
-def test_censuses():
-    words = _line(LINE1, 100) + _line(LINE1, 101, x0=22, score=0.5)      # the same print, detected twice
-    kept = D.detected_census(words)
-    assert len(kept) == len(LINE1) and all(k.score == 0.9 for k in kept)
+def test_the_census_of_loc_words():
     alto = b"""<alto xmlns="http://www.loc.gov/standards/alto/ns-v2#"><Layout><Page WIDTH="2400" HEIGHT="1200">
 <PrintSpace><TextBlock><TextLine><String CONTENT="Hello" HPOS="120" VPOS="240" WIDTH="600" HEIGHT="120"/>
 <String CONTENT="bad" HPOS="x"/></TextLine></TextBlock></PrintSpace></Page></Layout></alto>"""
