@@ -218,7 +218,7 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if markup == "plain":                          # GLM's markdown and LaTeX to plain text, as the page command
         from newspaper_ocr.markup import to_plain
         for r in reads.values():
-            new = to_plain(r.text or "", strict=True).strip()
+            new = to_plain(r.text or "").strip()
             if new != (r.text or "").strip():
                 _change(r, new, "plain")
     if foreign_scripts != "none":                  # the page command's foreign-script policy

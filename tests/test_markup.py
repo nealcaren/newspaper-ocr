@@ -49,23 +49,22 @@ def test_latex(raw, plain):
 
 def test_markdown():
     text = "Dennis Rash  \nReceive UP\n## Endorsement\n**Bold** 5 * 3 *star*"
-    assert to_plain(text) == "Dennis Rash\nReceive UP\nEndorsement\nBold 5 * 3 *star*"
+    assert to_plain(text) == "Dennis Rash\nReceive UP\nEndorsement\nBold 5 * 3 star"
 
 
-def test_strict_plain():
-    assert to_plain("an *italic* word, __under__ and ***both***", strict=True) == "an italic word, under and both"
-    assert to_plain("$$\\frac{1}{2}$$ inch and \\textbf{BOLD}", strict=True) == "½ inch and BOLD"
+def test_italics_bold_italics_and_printed_stars():
+    assert to_plain("an *italic* word, __under__ and ***both***") == "an italic word, under and both"
+    assert to_plain("$$\\frac{1}{2}$$ inch and \\textbf{BOLD}") == "½ inch and BOLD"
     for kept in ("* See page 2", "5 * 3 * 2", "a*b*c", "Price $1.50 each, $2 each", "$$100 $$ prize", "***",
                  "** Bold **", "Name ________ Address ________", "________"):
-        assert to_plain(kept, strict=True) == kept
-    assert to_plain("**Bold** 5 * 3 *star*") == "Bold 5 * 3 *star*"        # the page command as before
-    assert to_plain("Mrs. Marell. *** Look out, L. L. *** Montgomery", strict=True) == \
+        assert to_plain(kept) == kept
+    assert to_plain("Mrs. Marell. *** Look out, L. L. *** Montgomery") == \
         "Mrs. Marell. *** Look out, L. L. *** Montgomery"                   # asterisms are print
-    assert to_plain("given away free. **Mrs. Walker came", strict=True) == "given away free. Mrs. Walker came"
-    assert to_plain("her.**Frank said", strict=True) == "her. Frank said"
+    assert to_plain("given away free. **Mrs. Walker came") == "given away free. Mrs. Walker came"
+    assert to_plain("her.**Frank said") == "her. Frank said"
     for kept in ("*Daily. **Daily except Sunday.", "**11:40 P. M.", "Smith* and Jones**"):
-        assert to_plain(kept, strict=True) == kept, kept                   # timetable footnote marks
-    assert to_plain("Apply to 811 $ \\frac{1}{2} $ West", strict=True) == "Apply to 811½ West"
+        assert to_plain(kept) == kept, kept                   # timetable footnote marks
+    assert to_plain("Apply to 811 $ \\frac{1}{2} $ West") == "Apply to 811½ West"
 
 
 def test_plain_text_unchanged():
@@ -190,16 +189,33 @@ class TestCodeFences:
         assert to_plain("```markdown\r\n\r\n```") == ""
         assert to_plain("```markdown\r\nBody\r\n```\r\n") == "Body"
 
+    def test_every_recognizer_strips_the_same_fences(self):
+        from PIL import Image
+        from newspaper_ocr.models import BBox, Region
+        from newspaper_ocr.recognizers.glm_ocr import GlmOcrRecognizer
+        from newspaper_ocr.recognizers.server import ServerReader
+        for raw, want in (("```markdown\nHello\nsecond line\n```", "Hello\nsecond line"), ("  ```\ntext\n  ```", "text"),
+                          ("```Text\nBody\n```", "Body"), ("```markdown\r\nBody\r\n```", "Body"),
+                          ("``` NEWS\nBody", "``` NEWS\nBody"), ("````markdown\nBody\n````", "Body"),
+                          ("``` markdown\nBody\n```", "Body"), ("```markdown\n```", ""), ("no `ticks`", "no `ticks`")):
+            glm = GlmOcrRecognizer.__new__(GlmOcrRecognizer)
+            GlmOcrRecognizer.__init__(glm, mode="api")
+            glm._recognize_api = lambda image, raw=raw: raw
+            region = Region(bbox=BBox(0, 0, 9, 9), image=Image.new("RGB", (9, 9)), label="article")
+            assert glm.recognize(region).text == want
+            assert ServerReader().clean(raw) == want
+
     def test_raw_markup_strip_helper_leaves_other_markup(self):
         from newspaper_ocr.markup import strip_code_fences
         raw = "```markdown\n**BOLD** <td>x</td>\n```"
         assert strip_code_fences(raw) == "**BOLD** <td>x</td>"
+        assert strip_code_fences("```markdown\r\n\r\n```") == ""
 
 
 def test_padded_subscript_fraction_spans():
     from newspaper_ocr.markup import to_plain
     assert to_plain("s e $ _{1/4} $ s w $ _{1/4} $ of section 20") == "s e ¼ s w ¼ of section 20"
-    assert to_plain("Lot 3 $_{1/2}$ acre") == "Lot 3 ½ acre"
+    assert to_plain("Lot 3 $_{1/2}$ acre") == "Lot 3½ acre"
     assert to_plain("BUTTER $ 45 and $ 55") == "BUTTER $ 45 and $ 55"        # padded prices stay prices
 
 
@@ -217,7 +233,7 @@ def test_padded_subscript_fraction_spans():
     ("**Dr**Hill", "Dr Hill"), ("**1**The council", "1 The council"), ("<b>Sunda</b><b>y</b>Rev. X", "Sunday Rev. X"),
 ])
 def test_taking_bold_out_does_not_glue_words(raw, plain):
-    assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+    assert to_plain(raw) == plain
 
 
 @pytest.mark.parametrize("raw, plain", [                               # GLM-OCR on market reports; the "@" is on the scans
@@ -241,15 +257,12 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
     ("Nov. 21½ " + r"$\textcircled{2}$" + " 21½\tSpot 15 " + r"$\textcircled{6}$" + " 16c", "Nov. 21½ 2 21½\tSpot 15 @ 16c"),
     ("Spot 15 " + r"$\textcircled{6}$" + " 16c\tNov. 21½ " + r"$\textcircled{2}$" + " 21½", "Spot 15 @ 16c\tNov. 21½ 2 21½"),
     (r"Wheat: December. 77 $\textcircled{2}$ 78 $\textcircled{2}$", "Wheat: December. 77 2 78 2"), (r"\$4.80$\textcircled{7.10}$", "$4.80@7.10"),
-    (r"$4.80$\textcircled{7.10}$ \text{to}$ 5.00", None), (r"in 1914 $\textcircled{1}$ 3 persons", "in 1914 1 3 persons"),
+    (r"$4.80$\textcircled{7.10}$ \text{to}$ 5.00", "$4.80@7.10 to$ 5.00"), (r"in 1914 $\textcircled{1}$ 3 persons", "in 1914 1 3 persons"),
     ("15" + r"$\textcircled{6}$" + "\t16c", "15 6\t16c"),                       # two cells of a table
     (r"15$\textcircled{6}$c.", "15 6c."), (r"in 1914$\textcircled{1}$ The", "in 1914 1 The"),
 ])
 def test_the_at_between_two_prices(raw, plain):
-    if plain is None:                                                       # more LaTeX after it: the price keeps its "$"
-        assert to_plain(raw) == r"$4.80@7.10 \text{to}$ 5.00" and to_plain(raw, strict=True) == "$4.80@7.10 to$ 5.00"
-        return
-    assert to_plain(raw) == plain and to_plain(raw, strict=True) == plain
+    assert to_plain(raw) == plain
 
 
 @pytest.mark.parametrize("raw, plain", [                                # no price before it: as any other math
@@ -257,16 +270,16 @@ def test_the_at_between_two_prices(raw, plain):
     (r"$x + \textcircled{1}$", "x + 1"), (r"$$\textcircled{1}$$", "1"), ("Ham\t" + r"$\textcircled{7}$" + "\tEggs", "Ham\t7\tEggs"),
 ])
 def test_other_circled_marks_are_left_to_the_math(raw, plain):
-    assert to_plain(raw, strict=True) == plain
+    assert to_plain(raw) == plain
 
 
 def test_an_at_inside_bold():
-    assert to_plain(r"**$4.80$\textcircled{7.10}$**", strict=True) == "$4.80@7.10"
+    assert to_plain(r"**$4.80$\textcircled{7.10}$**") == "$4.80@7.10"
 
 
 def test_a_wrapper_outside_math_does_not_glue_words():
-    assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
-    assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"
+    assert to_plain("\\textbf{Sunday}Rev. J") == "Sunday Rev. J"
+    assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J") == "Sunday Rev. J"
 
 
 @pytest.mark.parametrize("raw, want", [
@@ -281,8 +294,8 @@ def test_a_wrapper_outside_math_does_not_glue_words():
      "free. Warden Temple, No. 16, met with them. Mrs. Nora came"), ("a ***B.***Sc. degree", "a B.Sc. degree"),
     ("the **N**ew York", "the New York"), ("**Boy**s wanted", "Boys wanted"), ("**10**c a pound", "10c a pound"),
 ])
-def test_strict_markdown_in_one_pass(raw, want):
-    assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+def test_markdown_goes_in_one_pass(raw, want):
+    assert to_plain(raw) == want == to_plain(want)
 
 
 @pytest.mark.parametrize("raw, want", [
@@ -292,8 +305,8 @@ def test_strict_markdown_in_one_pass(raw, want):
     ("8:30**Daily except Sunday.", "8:30**Daily except Sunday."),
     ('"**Trade unions are here', '" Trade unions are here'),                         # as before
 ])
-def test_strict_markdown_keeps_printed_marks(raw, want):
-    assert to_plain(raw, strict=True) == want
+def test_printed_marks_stay(raw, want):
+    assert to_plain(raw) == want
 
 
 @pytest.mark.parametrize("left, right, space", [
@@ -307,13 +320,23 @@ def test_strict_markdown_keeps_printed_marks(raw, want):
 def test_three_stars_between_items(left, right, space):
     want = left + " " * space + right
     for raw in (f"***{left}***{right}", f"{left}***{right}***"):                     # either side of a pair
-        assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+        assert to_plain(raw) == want == to_plain(want)
+
+
+@pytest.mark.parametrize("raw, want", [
+    (r"no matter what. \*\*\*\*\*He is a proof", r"no matter what. \*\*\*\*\*He is a proof"),     # as print: kept, escaped
+    (r"\* See page 2 and **bold**", r"\* See page 2 and bold"), ("Virginia. *,* Price $1 75", "Virginia. *,* Price $1 75"),
+    ("The *Imparcial* to-day", "The Imparcial to-day"), (r"The \*Imparcial\* to-day", r"The \*Imparcial\* to-day"),
+    (r"\*Daily. **Daily except Sunday.", r"\*Daily. **Daily except Sunday."), (r"Smith\* and Jones**", r"Smith\* and Jones**"),
+])
+def test_escaped_stars_and_asterisms_stay(raw, want):
+    assert to_plain(raw) == want == to_plain(want)
 
 
 def test_bold_inside_a_word_stays_one_word():
     for raw, want in (("the **Sun**day paper", "the Sunday paper"), ("**Wash**ington", "Washington"),
                       ("Shame **you**; no", "Shame you; no")):
-        assert to_plain(raw, strict=True) == want
+        assert to_plain(raw) == want
 
 
 @pytest.mark.parametrize("raw, want", [
@@ -328,7 +351,7 @@ def test_bold_inside_a_word_stays_one_word():
     ('he said "*Hello*" and (*sic*).', 'he said "Hello" and (sic).'), ("a B.***Sc. degree", "a B.***Sc. degree"),
 ])
 def test_stars_of_other_lengths_between_items(raw, want):
-    assert to_plain(raw, strict=True) == want
+    assert to_plain(raw) == want
 
 
 @pytest.mark.parametrize("raw, want", [
@@ -343,13 +366,13 @@ def test_stars_of_other_lengths_between_items(raw, want):
     ("Arr.**daily\n*Sunday only. **daily except Sunday.", "Arr.**daily\n*Sunday only. **daily except Sunday."),
 ])
 def test_stars_inside_words_degrees_and_timetables(raw, want):
-    assert to_plain(raw, strict=True) == want
+    assert to_plain(raw) == want
 
 
 def test_stars_after_a_very_long_word_are_quick():
     start = time.monotonic()
-    to_plain("a" * 40_000 + "**B " + "x.***Mr. " * 2_000, strict=True)
-    to_plain(("a" * 20 + "**B") * 4_000, strict=True)
+    to_plain("a" * 40_000 + "**B " + "x.***Mr. " * 2_000)
+    to_plain(("a" * 20 + "**B") * 4_000)
     assert time.monotonic() - start < 2
 
 
@@ -358,7 +381,7 @@ def test_stars_after_a_very_long_word_are_quick():
     "1 mile 200.00 ½ mile 125.00", "Drum 200 ½ Pts.",
 ])
 def test_a_fraction_that_starts_the_next_line_of_a_price_list(raw):
-    assert to_plain(raw, strict=True) == raw == to_plain(raw)
+    assert to_plain(raw) == raw
 
 
 @pytest.mark.parametrize("raw, want", [
@@ -368,4 +391,4 @@ def test_a_fraction_that_starts_the_next_line_of_a_price_list(raw):
     ("Apply to 811 ½ West", "Apply to 811½ West"), ("$2 ½ million", "$2½ million"), ("$1.12 ½ lb.", "$1.12½ lb."),
 ])
 def test_a_fraction_that_belongs_to_its_number(raw, want):
-    assert to_plain(raw, strict=True) == want
+    assert to_plain(raw) == want
