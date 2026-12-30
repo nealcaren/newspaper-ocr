@@ -106,53 +106,62 @@ recognizer, the recovery ladder, the residual second pass, output formats
 ## Which backend? (NewsBench results)
 
 On [NewsBench](https://github.com/nealcaren/newsbench) — dense, multi-column
-historical newspaper pages, n = 15. `overall` = 1 − CER (order-sensitive);
-`cased` keeps case + punctuation; `bowF1` is order-free bag-of-words F1; `$/100pg`
-is real API spend ($0 = local). Higher is better.
+historical newspaper pages, n = 19. `overall` = 1 − CER (order-sensitive, ignores
+case); `cased` keeps case + punctuation; `bowF1` is order-free bag-of-words F1.
+Higher is better. All rows are local ($0 API spend).
 
-| Detector | Recognizer | newspaper-ocr | overall | cased | bowF1 | $/100pg |
-|:---|:---|:---:|:---:|:---:|:---:|:---:|
-| **MinerU2.5 + DocLayout holes** | MinerU2.5 | 0.9.0 | **0.974** | **0.957** | 0.985 | $0.00 |
-| **MinerU2.5 (vLLM) + DocLayout holes** | MinerU2.5 | 0.10.0 | 0.973 | 0.956 | 0.986 | $0.00 |
-| **DocLayout-YOLO** | PaddleOCR-VL | 0.8.1 | 0.970 | 0.953 | 0.985 | $0.00 |
-| MinerU2.5 | MinerU2.5 | 0.9.0 | 0.966 | 0.950 | 0.981 | $0.00 |
-| **DocLayout-YOLO** | GLM-OCR | 0.8.1 | 0.959 | 0.943 | 0.985 | $0.00 |
-| PaddleX | GLM-OCR | 0.7.0 | 0.937 | 0.922 | 0.980 | $0.00 |
-| PaddleX | Gemini-flash-lite | 0.7.0 | 0.936 | 0.915 | 0.944 | $4.51 |
-| **DocLayout-YOLO** | Tesseract | 0.8.1 | 0.919 | 0.889 | 0.910 | $0.00 |
-| PaddleX | GLM-OCR | 0.6.0 | 0.919 | 0.905 | 0.961 | $0.00 |
-| PaddleX | Tesseract | 0.7.0 | 0.899 | 0.874 | 0.891 | $0.00 |
-| none (whole page) | Gemini-flash-lite | — | 0.820 | 0.803 | 0.867 | $2.88 |
-| AS-YOLO | PaddleOCR-VL | 0.8.1 | 0.816 | 0.801 | 0.937 | $0.00 |
-| AS-YOLO | GLM-OCR | 0.8.1 | 0.803 | 0.788 | 0.942 | $0.00 |
-| none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
-| AS-YOLO | Tesseract | 0.8.1 | 0.620 | 0.602 | 0.706 | $0.00 |
+| Detector | Recognizer | overall | cased | bowF1 |
+|:---|:---|:---:|:---:|:---:|
+| **DocLayout-YOLO** | GLM-OCR | **0.988** | **0.970** | **0.989** |
+| PaddleX | GLM-OCR | 0.977 | 0.959 | 0.985 |
+| AS-YOLO | GLM-OCR | 0.974 | 0.956 | 0.981 |
+| AS-YOLO (`newsprint-2026` profile) | GLM-OCR | 0.974 | 0.956 | 0.982 |
+| **DocLayout-YOLO** | Tesseract | 0.970 | 0.948 | 0.941 |
+| MinerU2.5 (vLLM) + DocLayout holes | MinerU2.5 | 0.969 | 0.950 | 0.977 |
+| MinerU2.5 + DocLayout holes | MinerU2.5 | 0.965 | 0.946 | 0.979 |
+| MinerU2.5 (vLLM) | MinerU2.5 | 0.961 | 0.943 | 0.974 |
+| MinerU2.5 | MinerU2.5 | 0.960 | 0.941 | 0.976 |
+| AS-YOLO | Tesseract | 0.959 | 0.938 | 0.923 |
+| PaddleX | Tesseract | 0.947 | 0.926 | 0.925 |
 
-**The harness earns its keep.** Compare the same recognizer with no detector (raw
-whole page) vs the full detect → layout pipeline: Tesseract **0.677 → 0.919
-(+0.24)** and Gemini-flash-lite **0.820 → 0.936 (+0.12)**. The whole-page rows are
-the no-harness baseline — everything above them is what layout detection buys.
+_Run on 2026-12-29 with `main` at `5beb59a` (0.14.0) and each detector's and
+recognizer's defaults, scored against NewsBench's current reference texts.
+[Per-page scores and how each row was run](benchmarks/newsbench/scores-2026-12-29.md)._
 
-**The detector matters more than the recognizer.** Holding the recognizer fixed
-and only swapping the detector moves the score more than anything else (+0.15 for
-the VLMs, **+0.30** for Tesseract). The version column also shows the residual
-pass earning its keep: on PaddleX, turning it on by default (**0.6.0 → 0.7.0**)
-lifted GLM-OCR from 0.919 → 0.937 by recovering columns PaddleX missed. Under
-DocLayout-YOLO it's a near-no-op — the better detector leaves little uncovered — so
-DocLayout needs no residual to reach the top.
+**Nineteen pages don't settle the middle of the table.** Against the
+`newsprint-2026` row, only two differences are clear (95% intervals over pages):
+DocLayout-YOLO + GLM-OCR is better by 0.014 (0.007 to 0.022), and PaddleX +
+Tesseract is worse by 0.027 (0.011 to 0.044).
+
+**NewsBench measures reading, not articles.** It barely penalizes a box that mixes two
+articles, and its detector ranking hasn't held on Chronicling America pages, where
+AS-YOLO missed the fewest words (#64). Check a detector on pages like yours.
+
+**Don't compare these with scores published before.** NewsBench now scores 19 pages,
+not 15, and some of its reference texts have been corrected. The AS-YOLO rows were
+also held down by a bug that cut boxes short on wide pages (fixed in #157; most
+NewsBench pages are wider than tall).
 
 Practical guidance:
 
-- **Linux + CUDA GPU (best accuracy):** MinerU2.5 with DocLayout-YOLO filling its holes (0.974) — see [below](#best-result-mineru--doclayout-hole-fill-0974-local-free).
-- **Mac / local (lowest memory):** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr` (0.959). On a CUDA box without MinerU, `paddleocr-vl` scores a bit higher (0.970).
-- **Cheapest hosted:** PaddleX + Gemini-flash-lite reaches 0.936 at ~$4.51/100 pages.
-- **Free / fully local / no GPU:** DocLayout-YOLO + Tesseract still reaches 0.919.
+- **Most users:** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr`, the best score here (0.988). It runs on a Mac or a CUDA GPU.
+- **No GPU:** DocLayout-YOLO + Tesseract still reaches 0.970, but gets fewer words right (bowF1 0.941).
+- **Separate articles from Chronicling America-like pages:** the `newsprint-2026` profile (0.974).
 - **Avoid** the whole-page (no-detector) path on dense pages — layout is the bottleneck.
 
-_(0.8.1, 0.9.0 and 0.10.0 rows are the GPU matrix (L40S); the vLLM row runs
-~20× faster at the same accuracy; 0.6.0/0.7.0 rows are the
-earlier Mac/MLX + hosted-API runs. Full sheet with tokens/speed:_
-`python scoresheet.py` _in the [NewsBench](https://github.com/nealcaren/newsbench) repo.)_
+**Older runs, not rerun** (15 pages, older reference texts, so not comparable with the table above):
+
+| Detector | Recognizer | newspaper-ocr | overall | cased | bowF1 | $/100pg |
+|:---|:---|:---:|:---:|:---:|:---:|:---:|
+| DocLayout-YOLO | PaddleOCR-VL | 0.8.1 | 0.970 | 0.953 | 0.985 | $0.00 |
+| PaddleX | Gemini-flash-lite | 0.7.0 | 0.936 | 0.915 | 0.944 | $4.51 |
+| none (whole page) | Gemini-flash-lite | — | 0.820 | 0.803 | 0.867 | $2.88 |
+| AS-YOLO | PaddleOCR-VL | 0.8.1 | 0.816 | 0.801 | 0.937 | $0.00 |
+| none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
+
+**The harness earns its keep.** In those older runs, the same recognizer went from the
+raw whole page to the full detect → layout pipeline like this: Tesseract **0.677 → 0.919
+(+0.24)** and Gemini-flash-lite **0.820 → 0.936 (+0.12)**.
 
 ## Leaderboard OCR models on NewsBench
 
@@ -163,7 +172,8 @@ whether a system does layout analysis at all.
 
 **Hosted VLMs: the harness makes them; running whole-page breaks them.** The same
 model, given the raw full page in one call vs. run through our detect → region →
-reading-order harness (DocLayout-YOLO), n = 15:
+reading-order harness (DocLayout-YOLO). These are older runs on 15 pages, not
+comparable with the table above:
 
 | Recognizer | whole page | + our harness | Δ | $/100pg |
 |:---|:---:|:---:|:---:|:---:|
@@ -177,7 +187,7 @@ reading-order harness (DocLayout-YOLO), n = 15:
 Every model gains massively from the harness; the whole-page column is where
 capable VLMs go to fail on multi-column layouts.
 
-**End-to-end document models, whole-page** (no external harness), n = 15:
+**End-to-end document models, whole-page** (no external harness; older runs, 15 pages):
 
 | Model | overall | what it is |
 |:---|:---:|:---|
@@ -192,19 +202,18 @@ MiniCPM-OCR-1.0) are in [`benchmarks/newsbench/`](benchmarks/newsbench/)._
 The bare OCR VLMs — however high they rank on clean-document benchmarks — collapse
 on newspapers (0.53 down to *negative*, where per-page edit distance exceeds the
 gold length). **MinerU2.5 is the exception because it is a pipeline**: it runs its
-own layout and reading-order stage internally, so it reaches 0.966 — essentially
-tied with our harness (0.970). The lesson isn't "our recognizer wins," it's
+own layout and reading-order stage internally, so it reached 0.966 in those runs. The lesson isn't "our recognizer wins," it's
 **layout handling is the whole game**: a raw model needs a layout pipeline — ours,
 or one built in — to read a full page. Our harness supplies that layer to *any*
-recognizer, from free Tesseract (0.919) to a hosted VLM (0.975).
+recognizer, from free Tesseract to a hosted VLM.
 
-### Best result: MinerU + DocLayout hole fill (0.974, local, free)
+### MinerU with DocLayout hole fill
 
-MinerU2.5 has the best reading order (gap 0.015) but drops ~2.7% of words in
-localized holes its layout misses; DocLayout-YOLO *covers* those holes. Since
-0.9.0 this combination is built in: **MinerU supplies the base regions and their
-reading order, DocLayout adds only the inked boxes MinerU missed, and MinerU reads
-everything**:
+MinerU2.5 drops words in localized holes its layout misses; DocLayout-YOLO *covers*
+those holes. Since 0.9.0 this combination is built in: **MinerU supplies the base
+regions and their reading order, DocLayout adds only the inked boxes MinerU missed,
+and MinerU reads everything**. It led earlier versions of the table above;
+DocLayout-YOLO + GLM-OCR now scores higher, with one detector and one recognizer:
 
 ```bash
 pip install "newspaper-ocr[mineru,doclayout]"
@@ -215,21 +224,9 @@ newspaper-ocr page.jpg --detector mineru --hole-fill-detector doclayout_yolo --b
 Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
 ```
 
-n = 15:
-
-| System | overall | cased | bowF1 | miss% | $/100pg |
-|:---|:---:|:---:|:---:|:---:|:---:|
-| **MinerU + DocLayout holes** (0.9.0) | **0.974** | **0.957** | 0.985 | 1.6 | **$0.00** |
-| MinerU2.5 alone (0.9.0) | 0.966 | 0.950 | 0.981 | 2.7 | $0.00 |
-| DocLayout + PaddleOCR-VL (0.8.1) | 0.970 | 0.953 | 0.985 | 1.8 | $0.00 |
-| DocLayout + gpt-5.6-luna (hosted) | 0.975 | 0.951 | 0.951 | 3.6 | $4.68 |
-
-Hole fill is do-no-harm in practice: most pages get no holes and come through
-byte-identical to MinerU alone, while pages MinerU partly missed gain the most
-(one page goes 0.890 → 0.990). Duplicated and novel text stay flat. It matches the
-best *hosted* result while being **fully local and free**. (The out-of-library
-prototype scored 0.975; the 0.001 difference is one story-continuation block whose
-correct position the layout alone can't reveal.)
+On the 19 NewsBench pages, hole fill lifts MinerU from 0.960 to 0.965, and from 0.961 to
+0.969 on vLLM. Most of the gain is on a few pages MinerU partly missed (one goes
+0.895 → 0.994).
 
 Holes are recognized with MinerU because they are isolated blocks in its comfort
 zone; feeding it DocLayout's coarse *columns* makes it duplicate text, so without
@@ -238,10 +235,10 @@ two detectors can be combined this way (`hole_fill_detector=`); see the
 [guide](docs/guide.md#combining-detectors-hole-fill). MinerU needs a CUDA GPU;
 on a Mac it is impractically slow.
 
-**On vLLM it is ~20× faster at the same accuracy.** `pip install
+**On vLLM it is ~20× faster at about the same accuracy.** `pip install
 "newspaper-ocr[mineru,mineru-vllm,doclayout]"` and use the `mineru-vllm` detector and
 recognizer: ~8 s/page on an L40S instead of ~80 s (and no 30-minute repetition
-loops), scoring 0.973 on NewsBench vs 0.974. See
+loops), scoring 0.969 on NewsBench vs 0.965. See
 [Running at scale](docs/guide.md#running-at-scale) for batch runs and Slurm.
 
 ```bash
