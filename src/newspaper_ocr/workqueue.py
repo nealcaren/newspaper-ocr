@@ -103,48 +103,50 @@ def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, li
     """*shards* (name: its pages) shared out whole, aiming at pages in proportion to the sites' weights.  Not always the
     best split there is, and with few or very uneven shards a rough one, but no site is left without a shard while there
     are enough.  Shards of one size are spread over the whole list."""
-    top = max(sites.values())
-    share = {s: w / top for s, w in sites.items()}         # (enormous weights don't add up to infinity)
-    share = {s: w / sum(share.values()) for s, w in share.items()}
-    want = {s: w * sum(shards.values()) for s, w in share.items()}
+    from fractions import Fraction
+    total = sum(sites.values())
+    if total == float("inf"):                              # enormous weights
+        sites = {s: w / max(sites.values()) for s, w in sites.items()}
+        total = sum(sites.values())
+    share = {s: w / total for s, w in sites.items()}
+    whole = sum(map(Fraction, sites.values()))
+    want = {s: Fraction(w) / whole * sum(shards.values()) for s, w in sites.items()}       # exact, to compare by
     tries = []
-    for count, order in ((True, list(shards)), (False, sorted(shards, key=lambda n: -shards[n]))):
-        given = _deal(order, {n: 1 if count else shards[n] for n in order}, share)
-        tries.append((_off(given, shards, want), given))
+    for size, order in ((dict.fromkeys(shards, 1), list(shards)), (shards, sorted(shards, key=lambda n: -shards[n]))):
+        given = _deal(order, size, share)
+        tries.append(given)
         given = {s: list(ns) for s, ns in given.items()}
         _even_out(given, shards, want)
-        tries.append((_off(given, shards, want), given))
-    given = min(tries, key=lambda t: t[0])[1]              # the first of equals: shards by number, as they came
+        tries.append(given)
+    # the first of equals: shards by number, as they came
+    given = min(tries, key=lambda g: sum((sum(shards[n] for n in ns) - want[s]) ** 2 for s, ns in g.items()))
     where = {n: s for s, ns in given.items() for n in ns}
     return {s: [n for n in shards if where[n] == s] for s in sites}
 
 
 def _deal(order: list[str], size: dict[str, int], share: dict[str, float]) -> dict[str, list[str]]:
     """Each shard in turn to the site furthest behind its share; the last are kept for the sites that have none."""
-    given, got, dealt = {s: [] for s in share}, dict.fromkeys(share, 0), 0
+    given, got, dealt, without = {s: [] for s in share}, dict.fromkeys(share, 0), 0, list(share)
     for i, n in enumerate(order):
         dealt += size[n]
-        without = [s for s in share if not given[s]]
         site = max(without if len(order) - i <= len(without) else share, key=lambda s: share[s] * dealt - got[s])
+        if not given[site]:
+            without.remove(site)
         given[site].append(n)
         got[site] += size[n]
     return given
 
 
-def _off(given: dict[str, list[str]], size: dict[str, int], want: dict[str, float]) -> float:
-    return sum((sum(size[n] for n in ns) - want[s]) ** 2 for s, ns in given.items())
-
-
-def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict[str, float], looks: int = 300) -> None:
+def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict, looks: int = 300) -> None:
     """Move shards of one size from a site to another, or swap two shards, while that brings the two nearer the pages
     they should have; at most *looks* pairs of sites are looked at.  Never takes a site's last shard."""
     from bisect import bisect_left
-    over = {s: sum(size[n] for n in ns) - want[s] for s, ns in given.items()}
+    over = {s: float(sum(size[n] for n in ns) - want[s]) for s, ns in given.items()}
     again = True
     while again:
         again = False
-        pairs = [(a, b) for a in given for b in given if over[a] > over[b]]
-        for a, b in sorted(pairs, key=lambda p: over[p[1]] - over[p[0]]):          # the furthest apart first
+        order = sorted(given, key=over.get)
+        for a, b in ((a, b) for a in reversed(order) for b in order if over[a] > over[b]):     # the furthest over first
             if not looks:
                 return
             looks -= 1

@@ -349,19 +349,49 @@ def test_sites_get_the_pages_they_should(sizes, weights, pages):
     assert [sum(size[n] for n in ns) for ns in got.values()] == pages
 
 
-def test_split_is_never_worse_than_by_number():
+def _by_number(names, sites):
+    """The split before there was a better one (0.15.0)."""
+    out, total = {s: [] for s in sites}, sum(sites.values())
+    for i, n in enumerate(names, 1):
+        out[max(sites, key=lambda s: sites[s] / total * i - len(out[s]))].append(n)
+    return out
+
+
+def _off(given, size, sites):
+    """The sum of the sites' squared misses, in pages, exactly."""
+    from fractions import Fraction as F
+    total = sum(map(F, sites.values()))
+    return sum((sum(size[n] for n in ns) - F(sites[s]) / total * sum(size.values())) ** 2 for s, ns in given.items())
+
+
+def _never_worse(sizes, weights):
+    size, sites = {f"s{i}": n for i, n in enumerate(sizes)}, dict(enumerate(weights))
+    plain = _by_number(size, sites)
+    assert not all(plain.values()) or _off(W.split_sites(size, sites), size, sites) <= _off(plain, size, sites)
+
+
+@pytest.mark.parametrize("sizes, weights", [                              # ties and rounding that went the other way
+    ([2, 10, 3, 3, 5, 10, 3, 10, 10, 20, 5, 3, 20], [3, 5]),
+    ([4, 20, 5, 2, 20, 7, 3, 1, 10, 4], [1, 3, 10]),
+    ([2, 20, 3, 2, 3, 2, 3, 1, 20], [2, 1, 9, 2]),
+    ([5, 20, 20, 20, 3, 3, 4, 10], [2.9999999999999996, 6, 8]),
+    ([18 * 10**15 + 1, 18 * 10**15 + 2, 7, 18 * 10**15 + 4], [2, 1])])
+def test_split_is_never_worse_than_by_number(sizes, weights):
+    _never_worse(sizes, weights)
+
+
+def test_split_is_never_worse_than_by_number_at_random():
     import random
     rng = random.Random(3)
-    off = lambda pages, w: sum((p - sum(pages) * x / sum(w)) ** 2 for p, x in zip(pages, w))
-    for _ in range(300):
-        w = rng.choice([[2, 1], [2, 2, 1], [5, 3, 1, 1]])
-        sizes = [rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for _ in range(rng.randint(len(w), 30))]
-        plain = [[] for _ in w]                                           # the split before there was a better one
-        for i, n in enumerate(sizes, 1):
-            max(zip(w, plain), key=lambda x: x[0] / sum(w) * i - len(x[1]))[1].append(n)
-        size = {f"s{i}": n for i, n in enumerate(sizes)}
-        got = [sum(size[n] for n in ns) for ns in W.split_sites(size, dict(enumerate(w))).values()]
-        assert not all(plain) or off(got, w) <= off([sum(p) for p in plain], w) * (1 + 1e-9)
+    for _ in range(1500):
+        weights = [rng.choice([rng.randint(1, 10), rng.uniform(.1, 10)]) for _ in range(rng.randint(2, 6))]
+        _never_worse([rng.choice([1, 2, 3, 5, 10, 20, 3000]) for _ in range(rng.randint(1, 40))], weights)
+
+
+def test_split_of_absurd_sizes_and_many_sites():
+    assert W.split_sites(dict(a=10**155, b=1), dict(x=1, y=1)) == dict(x=["a"], y=["b"])
+    size = {f"s{i}": 1 + i % 7 for i in range(600)}                       # listing every pair of sites took seconds
+    assert all(W.split_sites(size, dict.fromkeys(range(600), 1)).values())
 
 
 def test_no_move_or_swap_would_even_the_sites_out():
