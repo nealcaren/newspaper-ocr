@@ -165,7 +165,7 @@ def test_killed_worker_is_reported_reclaimed_by_hand_and_its_shard_finished(tmp_
 def _alive(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):        # gone, or gone between opening and reading
         return False
 
 
