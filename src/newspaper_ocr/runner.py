@@ -265,6 +265,26 @@ def _measure_here(p, profile: Profile, per_issue: dict):
     return p
 
 
+def detect_words(p, profile: Profile, words, image=None) -> list:
+    """A page's words inside its regions, found by *words* (on *image*, or the page as loaded)."""
+    boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
+    return words(load_page(p.source, profile) if image is None else image, regions=boxes, outside=False) if boxes else []
+
+
+def set_scale(p, profile: Profile) -> bool:
+    """Set how many times a page's crops are enlarged: the profile's scale, or with "auto" by the text height measured
+    at layout, else by the page's words (3+ characters).  False when it has neither: its words are needed first."""
+    if profile.scale != "auto":
+        p.scale = profile.scale
+    elif p.text_height is not None:
+        p.scale = profile.scale_for([] if p.text_height != p.text_height else [p.text_height])  # NaN: no words found
+    elif p.words is not None:
+        p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+    else:
+        return False
+    return True
+
+
 def prepare(source, profile: Profile, detector=None) -> Prepared:
     """Layout, articles and crops for one page (in a worker process: the detector is loaded once per process)."""
     global _DETECTOR
@@ -293,7 +313,7 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         if profile.mask_owned:
             from newspaper_ocr.print_once import owned_print
             arts, owned = owned_print(img, arts)
-        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
+        crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask,
                         mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
                         reach=profile.reach, mask_nested=profile.mask_nested, owned=owned)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
@@ -397,7 +417,7 @@ def _cut_crops(p, profile: Profile):
         if profile.mask_owned:                             # the regions stored are those left: only the masks are new
             from newspaper_ocr.print_once import owned_print
             _, owned = owned_print(img, p.articles)
-        c = cut(img, p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
+        c = cut(img, p.articles, pad=profile.pad, mask=profile.mask,
                 mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach,
                 mask_nested=profile.mask_nested, owned=owned)
         for x in c:
@@ -410,13 +430,15 @@ def _cut_crops(p, profile: Profile):
 
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
-LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours",
+LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "mask_neighbours",
                    "span_headlines", "mask_nested", "furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads",
                    "layout_model", "weak_boxes", "page_order")
 #: What a layout setting added later meant for shards written before it existed.
-LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False, "mask_nested": False,
+LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "mask_nested": False,
                  "furniture": False, "join_boxes": False, "gaps_first": False, "mask_owned": False,
                  "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False}
+#: Layout settings since removed, by the value that was the same as not having them: a shard made with another is refused.
+LAYOUT_GONE = {"pad_frac": None}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
@@ -522,6 +544,7 @@ def _shard_pages(paths, profile: Profile, input_root=None):
         # a setting newer than the shard: what crops were cut with before it existed (not today's default)
         diff = {k: (meta.get(k, LAYOUT_BEFORE.get(k)), v) for k, v in _layout_settings(profile).items()
                 if meta.get(k, LAYOUT_BEFORE.get(k)) != v}
+        diff |= {k: (meta[k], v) for k, v in LAYOUT_GONE.items() if meta.get(k, v) != v}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
         for batch in pf.iter_batches(batch_size=16):
@@ -781,9 +804,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     """
     import itertools
     import queue
-    from collections import deque
     from newspaper_ocr.batch import shard_inputs
-    from newspaper_ocr.recognizers.server import ServerFailing, ServerReader
+    from newspaper_ocr.recognizers.server import RecentReads, ServerFailing, ServerReader
     if pages_per_batch is not None:
         pages_in_flight = 2 * pages_per_batch
     t_start = time.monotonic()
@@ -815,8 +837,6 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
         sources = list(sources)
         _check_names(sources, outdir, root, alto_suffix)   # over every page, not just this shard's
         sources = [Path(s) for s in shard_inputs(sources, shard)]
-    if profile.duplicates == "detected" and words is None:
-        raise ValueError('duplicates="detected" needs the word detector (not --no-words)')
     auto = profile.scale == "auto"
     if auto and words is None:
         raise ValueError('scale="auto" needs the word detector (not --no-words)')
@@ -887,7 +907,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     cond = threading.Condition()
     in_flight = [0]
     stop, failure = threading.Event(), []
-    recent = deque(maxlen=500)                             # the last regions' reads: failed or not
+    recent = RecentReads(reader.max_error_share)
     tasks = queue.PriorityQueue()                          # docTR work: (priority, n, kind, page, reads)
     order = itertools.count()
     ex = ThreadPoolExecutor(max(1, reader.concurrency))    # the requests
@@ -936,9 +956,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 return
             with lock:                                     # region by region: a crossing isn't averaged away
                 for r in reads:
-                    recent.append(r.failed)
-                    if len(recent) >= 20 and sum(recent) > reader.max_error_share * len(recent):
-                        fatal(ServerFailing(f"{sum(recent)} of the last {len(recent)} regions' reads failed "
+                    if recent.add(r.failed):
+                        fatal(ServerFailing(f"{recent.failed} of the last {len(recent)} regions' reads failed "
                                             f"(> {reader.max_error_share:.0%})"))
                         return
             if reads and all(r.failed for r in reads):     # nothing read: no files (a rerun reads it again)
@@ -981,7 +1000,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 return
             try:
                 p.words = f.result()
-                p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+                set_scale(p, profile)
             except Exception as e:  # noqa: BLE001 - one bad page must not end the run
                 record(dict(source=str(p.source), status="error", stage="words", error=f"{type(e).__name__}: {e}"))
                 return
@@ -1022,9 +1041,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 if kind == "scale":
                     p.times["detect_start"] = time.monotonic()
                     try:                                   # the page's words, before reading: their height sets it
-                        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-                        p.words = words(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
-                        p.scale = profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
+                        p.words = detect_words(p, profile, words)
+                        set_scale(p, profile)
                     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
                         record(dict(source=str(p.source), status="error", stage="words",
                                     error=f"{type(e).__name__}: {e}"))
@@ -1036,9 +1054,7 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                     p.times["finish_start"] = time.monotonic()
                     if words is not None and p.words is None:
                         try:
-                            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-                            p.words = (words(load_page(p.source, profile), regions=boxes, outside=False)
-                                       if boxes else [])
+                            p.words = detect_words(p, profile, words)
                         except Exception as e:  # noqa: BLE001 - one bad page must not end the run
                             take(dict(source=str(p.source), status="error", stage="outputs",
                                       error=f"{type(e).__name__}: {e}", **_stage_times(p.times, p.seconds,
@@ -1094,20 +1110,15 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
                 record(dict(source=str(p.source), status="error", stage="layout", error=p.error,
                             seconds=round(p.seconds, 2)))
                 leave(p)
-            elif auto and p.text_height is not None:      # measured at layout: no docTR pass before reading
-                h = p.text_height
-                p.scale = profile.scale_for([] if h != h else [h])     # NaN: measured, no words found
+            elif set_scale(p, profile):                    # "auto" too, if measured at layout: no docTR before reading
                 pages.submit(read_page, p)
-            elif auto and detect_pool is not None:        # (crop shards from before heights were measured)
+            elif detect_pool is not None:                  # (crop shards from before heights were measured)
                 p.times["detect_start"] = time.monotonic()
                 boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
                 fut = detect_pool.submit(_detect_words, p.source, boxes, profile)
                 fut.add_done_callback(lambda f, p=p: _detected(f, p))
-            elif auto:
-                tasks.put((0, next(order), "scale", p, None))
             else:
-                p.scale = profile.scale
-                pages.submit(read_page, p)
+                tasks.put((0, next(order), "scale", p, None))
         with cond:
             while in_flight[0] and not stop.is_set():
                 cond.wait(0.5)
@@ -1157,8 +1168,7 @@ def _finish_with_words(p, reads, profile, outdir, root, image_source="", alto_su
     p.times["finish_start"] = time.monotonic()
     if _WORDS is not None and p.words is None:
         try:
-            boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-            p.words = _WORDS(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
+            p.words = detect_words(p, profile, _WORDS)
         except Exception as e:  # noqa: BLE001
             return dict(source=str(p.source), status="error", stage="outputs", error=f"{type(e).__name__}: {e}",
                         **_stage_times(p.times, p.seconds, time.monotonic()))
@@ -1175,10 +1185,6 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
     by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
     img = load_page(p.source, profile)
     page_words = words
-    if p.words is None and words is not None and profile.duplicates == "detected":
-        # the census needs every region's words: found once here and reused for placement
-        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-        p.words = words(img, regions=boxes, outside=False) if boxes else []
     if p.words is not None:                        # found already: the regions' words, reused
         def page_words(image, regions=None, outside=False, _w=p.words):
             # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
@@ -1188,10 +1194,6 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
     if (profile.duplicates == "loc" and isinstance(p.source, Path)
             and (alto := _loc_alto(p.source)) is not None):
         census = alto_census(alto.read_bytes(), *p.size)
-    elif profile.duplicates == "detected" and page_words is not None:
-        from newspaper_ocr.duplicates import detected_census
-        boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-        census = detected_census(page_words(img, regions=boxes, outside=False))
     dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
                        census=census, trim_spill=profile.trim_spill)
     scale = {"crop_scale": p.scale} if profile.scale == "auto" else {}

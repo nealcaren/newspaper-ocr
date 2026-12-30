@@ -200,9 +200,8 @@ def test_names_collisions_and_reduce(tmp_path):
                    reader=Server(concurrency=2), words=None, log_path=tmp_path / "new" / "log.jsonl")
     assert s.counts == {"ok": 2} and (tmp_path / "o" / "page.001.json").exists() and (tmp_path / "o" / "page.002.json").exists()
     assert (tmp_path / "new" / "log.jsonl").exists()                  # its folder made
-    with pytest.raises(ValueError):                                   # detected duplicates need the word detector
-        runner.run([a / "page.001.png"], tmp_path / "o", P.get("newsprint-2026", duplicates="detected"), workers=0,
-                   detector=Det(), reader=Server(concurrency=2), words=None)
+    with pytest.raises(ValueError):                                   # an option since removed: not read as "off"
+        P.get("newsprint-2026", duplicates="detected")
     # JPEG 2000 at the profile's reduce level
     Image.new("RGB", (800, 600), "white").save(tmp_path / "p.jp2", "JPEG2000")
     assert runner.load_page(tmp_path / "p.jp2", prof).size == (400, 300)
@@ -705,23 +704,23 @@ def test_out_of_memory_in_two_threads_at_once():
     assert out == {"a": ["a"], "b": ["b"]} and _t.monotonic() - t0 < 10     # no 30-s standoff
 
 
-def test_pad_frac_profile_and_cli(tmp_path):
-    p = P.get("newsprint-2026", pad_frac=0.5)
-    for bad in (-0.1, float("nan"), float("inf"), "half"):
-        with pytest.raises(ValueError):
-            P.get("newsprint-2026", pad_frac=bad)
-    assert P.get("newsprint-2026").pad_frac is None and p.settings()["changed"] == {"pad_frac": 0.5}
-    pages = _pages(tmp_path, 1)
-    server = Server(concurrency=2)
-    runner.run(pages, tmp_path / "o", p, workers=0, detector=Det(), reader=server, words=None)
-    assert (584, 64) in server.sizes                                  # 40 px tall: half is over 12, so 12 px stays
-    doc = json.loads((tmp_path / "o" / "0000.json").read_text())
-    assert doc["pipeline"]["settings"]["changed"] == {"pad_frac": 0.5}
-    pytest.importorskip("pyarrow")
-    shard = tmp_path / "c.parquet"
-    runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
-    with pytest.raises(ValueError):                                   # crops cut with another pad: refused
-        runner.run([], tmp_path / "x", p, crops=[shard], reader=server, words=None)
+def test_a_shard_made_with_a_setting_since_removed(tmp_path):
+    """pad_frac: a shard from before it went is read where it was off, and refused where its crops were cut with it."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    pages, prof = _pages(tmp_path, 1), P.get("newsprint-2026")
+    runner.write_crops(pages, tmp_path / "new.parquet", prof, workers=0, detector=Det())
+    t = pq.read_table(tmp_path / "new.parquet")
+    made = json.loads(t.schema.metadata[b"profile"])
+    assert "pad_frac" not in made
+    for value, ok in ((None, True), (0.5, False)):
+        shard = tmp_path / f"{ok}.parquet"
+        pq.write_table(t.replace_schema_metadata(
+            {**t.schema.metadata, b"profile": json.dumps(made | {"pad_frac": value}).encode()}), shard)
+        if ok:
+            assert len(list(runner._shard_pages([shard], prof))) == 1
+        else:
+            with pytest.raises(ValueError, match="pad_frac"):
+                list(runner._shard_pages([shard], prof))
 
 
 def test_auto_scale_measured_at_layout(tmp_path, monkeypatch):
@@ -781,16 +780,7 @@ def test_heights_measured_otherwise_are_not_reused(tmp_path, monkeypatch):
     assert same[0].text_height == 15 and other[0].text_height is None
 
 
-def test_pad_frac_none_on_cli_and_measure_regions(tmp_path, monkeypatch):
-    from click.testing import CliRunner
-    from newspaper_ocr import cli
-    seen = {}
-    monkeypatch.setattr(runner, "run", lambda pages, outdir, prof, server, **kw: seen.update(prof=prof) or runner.Summary())
-    pages = _pages(tmp_path, 1)
-    res = CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "none"])
-    assert res.exit_code == 0, res.output
-    assert seen["prof"].pad_frac is None
-    assert CliRunner().invoke(cli.run_profile, [str(pages[0]), "--outdir", str(tmp_path / "o"), "--pad-frac", "x"]).exit_code != 0
+def test_measure_regions_must_be_a_whole_number():
     for bad in (0, -1, 2.5, True):
         with pytest.raises(ValueError):
             P.get("newsprint-2026", measure_regions=bad)
@@ -925,7 +915,7 @@ def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
     assert getattr(P.get("newsprint-2026"), name) is False
     # added last: arguments given by position keep their meaning
-    assert P.Profile("p", "1", 1, True, True, 150, 12, None, True, "my-model").model == "my-model"
+    assert P.Profile("p", "1", 1, True, True, 150, 12, True, "my-model").model == "my-model"
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())

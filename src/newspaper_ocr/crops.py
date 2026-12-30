@@ -124,17 +124,14 @@ def jpeg_bytes(img: Image.Image, quality: int) -> bytes:
 
 
 def crop_jpeg(page: Image.Image, box, pad: int = PAD, mask=(), quality: int = 90,
-              pad_frac: float | None = None, neighbours=()) -> bytes:
+              neighbours=()) -> bytes:
     """A region's crop as read: *box* (x0, y0, x1, y1) with *pad* px of page around it (inside the page), grey,
     JPEG.  Boxes in *mask* (page px) are whited out in it (an article's own headlines inside its article box).
-    With *pad_frac*, the pad above and below is at most that share of the box's height (a 16-px one-line heading
-    gets 8 px, not 12, so the body line under it stays out of its crop); the pad at the sides stays *pad*.
     Boxes in *neighbours* (other regions) are whited out where they fall in the pad, never inside *box* itself,
     so the crop keeps its white margin but can't show the next region's first line."""
     from PIL import ImageDraw
-    py = pad if pad_frac is None else min(pad, round(pad_frac * (int(box[3]) - int(box[1]))))
-    bx = (max(0, int(box[0]) - pad), max(0, int(box[1]) - py),
-          min(page.width, int(box[2]) + pad), min(page.height, int(box[3]) + py))
+    bx = (max(0, int(box[0]) - pad), max(0, int(box[1]) - pad),
+          min(page.width, int(box[2]) + pad), min(page.height, int(box[3]) + pad))
     c = page.crop(bx).convert("L")
     if neighbours:
         own = (int(box[0]) - bx[0], int(box[1]) - bx[1], int(box[2]) - bx[0], int(box[3]) - bx[1])
@@ -227,12 +224,11 @@ def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
     return out
 
 
-def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None,
+def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
           mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150,
           mask_nested: bool = False, owned: dict | None = None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
-    *pad_frac* limits the pad above and below to that share of each box's height (see :func:`crop_jpeg`).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
     inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
     With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
@@ -263,7 +259,7 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
                 heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
-                                                                pad_frac=pad_frac, neighbours=others)))
+                                                                neighbours=others)))
     return out
 
 

@@ -943,7 +943,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`, `furniture`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `mask_neighbours`, `span_headlines`, `mask_nested`, `furniture`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage

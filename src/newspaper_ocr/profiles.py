@@ -34,7 +34,6 @@ class Profile:
     mask: bool = True
     reach: float = 150
     pad: int = 12
-    pad_frac: float | None = None               # pad above/below at most this share of a box's height; None: flat
     mask_neighbours: bool = True                # other regions whited out in a crop's pad (not its own box)
     # reading
     model: str = "glm-ocr"                      # the server's --served-model-name
@@ -59,8 +58,7 @@ class Profile:
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
-    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none), "off", or "detected"
-                                                # (docTR words: experimental, precision 0.37 against LoC's runs)
+    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none) or "off"
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
@@ -87,14 +85,12 @@ class Profile:
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
-        import math
         if self.measure_per not in ("issue", "page"):
             raise ValueError(f'measure_per must be "issue" or "page"; got {self.measure_per!r}')
         if isinstance(self.measure_regions, bool) or not isinstance(self.measure_regions, int) or self.measure_regions < 1:
             raise ValueError(f"measure_regions must be a whole number >= 1; got {self.measure_regions!r}")
-        if self.pad_frac is not None and not (isinstance(self.pad_frac, (int, float)) and math.isfinite(self.pad_frac)
-                                              and self.pad_frac >= 0):
-            raise ValueError(f"pad_frac must be a number >= 0 or None; got {self.pad_frac!r}")
+        if self.duplicates not in ("loc", "off"):
+            raise ValueError(f'duplicates must be "loc" or "off"; got {self.duplicates!r}')
         if self.markup not in ("plain", "keep"):
             raise ValueError(f'markup must be "plain" or "keep"; got {self.markup!r}')
         if self.foreign_scripts not in ("all", "cjk", "none"):
@@ -168,8 +164,8 @@ class Profile:
 
 
 PROFILES = {
-    # 2026-12-29: pad_frac 0.5 (DP 47 silver pages: type F1 0.8290 -> 0.8292, headlines doubling a neighbour's line
-    # 12.0% -> 8.5%); text heights for "auto" measured at layout.
+    # 2026-12-29: pad_frac 0.5, a tighter pad above and below low boxes, since removed (DP 47 silver pages: type F1
+    # 0.8290 -> 0.8292, headlines doubling a neighbour's line 12.0% -> 8.5%); text heights for "auto" measured at layout.
     # 2026-12-29b: pad_frac off again: on chicago-defender-003 (447 pages) tight pads cut datelines mid-line and GLM
     # finished them with invented years ("March 21, 2014"): 31 dates later than the issue against 10.  Heights for
     # "auto" from docTR detection on the 3 largest articles, once per issue.
