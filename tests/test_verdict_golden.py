@@ -214,11 +214,11 @@ def test_every_rule_in_the_fixer(tmp_path, monkeypatch):
     out = _read(tmp_path, monkeypatch, **OFF)
     counts = fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True, messages=True)
     assert (counts["spill"], counts["described"], counts["foreign_script"], counts["plain"]) == (1, 1, 1, 2)
-    assert counts["foreign_strip"] == 0 and counts["foreign_strip_skipped"] == 2     # reported, never rewritten
+    assert counts["foreign_strip"] == 2 and counts["foreign_strip_skipped"] == 0     # rewritten token by token
     _consistent(out)
     r = _by_raw(out)
     assert r[CHATTER]["text"] == ""
-    assert r[FOREIGN]["blanked_after"] and r[DESCRIBED]["blanked_after"] and r[STRAY]["text"] == STRAY
+    assert r[FOREIGN]["blanked_after"] and r[DESCRIBED]["blanked_after"] and r[STRAY]["text"] == STRAY.replace("船", "")
     before = _files(out)
     fixes.fix_tree(out, trim=True, describe=True, foreign=True, markup=True, messages=True)
     assert _files(out) == before                                                     # a second run changes nothing
@@ -226,7 +226,7 @@ def test_every_rule_in_the_fixer(tmp_path, monkeypatch):
 
 
 @needs_wordfreq
-@pytest.mark.parametrize("rule, regions", [("trim", 1), ("describe", 1), ("foreign", 1), ("markup", 2), ("messages", 1)])
+@pytest.mark.parametrize("rule, regions", [("trim", 1), ("describe", 1), ("foreign", 3), ("markup", 2), ("messages", 1)])
 def test_each_fixer_rule_alone_keeps_the_files_consistent(tmp_path, monkeypatch, rule, regions):
     out = _read(tmp_path, monkeypatch, **OFF)
     counts = fixes.fix_tree(out, **{"trim": False, rule: True})

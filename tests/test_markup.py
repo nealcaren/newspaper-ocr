@@ -265,3 +265,19 @@ def test_an_at_inside_bold():
 def test_a_wrapper_outside_math_does_not_glue_words():
     assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
     assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("# # # NEWS OF THE WEEK", "NEWS OF THE WEEK"), ("## # Heading", "Heading"), ("# #1 TEAM", "#1 TEAM"),
+    ("# # #", "# # #"),                                                             # a divider is print
+    ("again**Hon.**John Smith", "again Hon. John Smith"), ("*Note* again**Hon.**John", "Note again Hon. John"),
+    ('"**Hello**" he said', '"Hello" he said'), ('He said "**Hello**" to all', 'He said "Hello" to all'),
+    ('"Come in."**Frank left', '"Come in." Frank left'),
+    ("York.**Mrs. Dixon is visiting her sister this week. Who is that fellow?**Mr. B",
+     "York. Mrs. Dixon is visiting her sister this week. Who is that fellow? Mr. B"),
+    ("free. ***Warden Temple, No. 16, met with them.***Mrs. Nora came",
+     "free. Warden Temple, No. 16, met with them. Mrs. Nora came"),
+    ("the **N**ew York", "the New York"), ("**Boy**s wanted", "Boys wanted"), ("**10**c a pound", "10c a pound"),
+])
+def test_strict_markdown_goes_in_one_pass(raw, want):
+    assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)

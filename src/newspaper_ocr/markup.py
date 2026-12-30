@@ -338,22 +338,29 @@ def _strip_md_tables(text: str) -> str:
 
 def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
-    text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
     if not strict:
+        text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)  # headings
         return _unwrap(r"\*\*(\S(?:.*?\S)?)\*\*", text)  # bold
+    # headings, every marker at once ("# # News"); "# #1 TEAM" keeps its "#1", and a line of only "#"s is print
+    text = re.sub(r"(?m)^(?:#{1,6}[ \t]+)+(?=[^#\s]|#[^#\s])", "", text)
     # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
-    # bold pairing doesn't take two separators for the ends of a bold run)
-    text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
+    # bold pairing doesn't take two separators for the ends of a bold run); not after an opening quote ('"**Hello**"')
+    text = re.sub(r"(?m)(?<=[.,;:!?\"”’)])(?<!^\")(?<![\s(]\")\*\*(?=[\"“‘(A-Z])", " ", text)
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
+    text = re.sub(r"(\*\*\*[^\s*](?:[^\n*]*?[.,;:!?])\*\*\*)(?=[A-Z][a-z])", r"\1 ", text)   # "***... them.***Mrs. Nora"
     text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text)
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
-    # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
-    # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
-    if not re.search(r"(?<!\*)\*(?!\*)", text):
-        text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
-    return re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
+    text = re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
+    # an unpaired "**" GLM writes between items (". **Mrs. Walker", "again**Hon. John"); not where the text also has
+    # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
+    if not re.search(r"(?<!\*)\*(?!\*)", text):
+        text = re.sub(r"(?<=\w)\*\*(?=[A-Z])",
+                      lambda m: " " if _glued(text[max(0, m.start() - 40):m.start()], text[m.end():m.end() + 2]) else m[0],
+                      text)
+        text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
+    return text
 
 
 def to_plain(text: str, strict: bool = False) -> str:
@@ -383,6 +390,11 @@ def to_plain(text: str, strict: bool = False) -> str:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
     text = _strip_markdown(text, strict)
+    for _ in range(3 if strict else 0):              # one pass can uncover more: again, until nothing changes, so
+        again = _strip_markdown(text, strict)        # that converting twice is converting once
+        if again == text:
+            break
+        text = again
     if strict:                                       # "811 ½": a fraction after its number is part of it
         text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)", r"\1\2", text)
     return text.strip(" \n\r")

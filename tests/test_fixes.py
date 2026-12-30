@@ -504,3 +504,45 @@ def test_plain_keeps_two_words_apart_in_all_three_files():
     assert doc["regions"][0]["text"] == want and not any(c.get("skipped") for c in changes)
     assert " ".join(w[4] for ln in words["regions"][0]["lines"] for w in ln) == want
     assert " ".join(re.findall(r'CONTENT="([^"]*)"', alto)) == want
+
+
+def test_fixer_strips_foreign_tokens(tmp_path):
+    texts = [BODY, "Steam船 are on the way 区块链 to port"]
+    d, _ = _page_with(tmp_path, texts, _words(BODY, 105, 105) + _words(texts[1], 105, 225))
+    counts = F.fix_tree(tmp_path / "site", trim=False, foreign=True)
+    assert counts["foreign_strip"] == 1
+    r = json.loads((d / "page_01.json").read_text())["regions"][1]
+    assert r["text"] == "Steam are on the way to port" and r["fixes"] == ["foreign_strip"]
+    words = json.loads((d / "page_01.words.json").read_text())["regions"][1]
+    assert [w[4] for ln in words["lines"] for w in ln] == r["text"].split()
+    assert "区块链" not in (d / "page_01.xml").read_text()
+    assert F.fix_tree(tmp_path / "site", trim=False, foreign=True)["foreign_strip"] == 0
+
+
+def test_messages_found_in_one_run(tmp_path):
+    # 2. a message that only starts a line once the one before it is cut (pittsburgh-courier 1923-11-03 p4 r27)
+    two = "THE NEWS " + MSG + " " + MSG
+    d, _ = _page_with(tmp_path, [BODY, two], _words(BODY, 105, 105) + _words("THE NEWS", 105, 225)
+                      + _words("y " * 22, 300, 225))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert "blurry" not in (d / "page_01.xml").read_text()
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == "THE NEWS"
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_set_contents_any_attribute_order():
+    alto = '<alto><String CONTENT="Steam船" WC="0.8" ID="s1"/><String ID=\'s2\' CONTENT=\'x\'/></alto>'
+    out = F._set_contents(alto, {"s1": "Steam", "s2": 'say "hi"'})
+    import xml.etree.ElementTree as ET
+    got = {e.get("ID"): e.get("CONTENT") for e in ET.fromstring(out).iter("String")}
+    assert got == {"s1": "Steam", "s2": 'say "hi"'}
+
+
+def test_a_message_written_twice_goes_in_one_run(tmp_path):
+    """pittsburgh-courier 1923-11-03 p4 r27: one run took the first of the two, and only a second run the other."""
+    twice = "[Image of a man's face] [Image of a man's face]"
+    d, _ = _page_with(tmp_path, [BODY, twice], _words(BODY, 105, 105))
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] >= 1
+    r = json.loads((d / "page_01.json").read_text())["regions"][1]
+    assert r["text"] == "" and r["status"] == "message" and r["fixes"] == ["message"]
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
