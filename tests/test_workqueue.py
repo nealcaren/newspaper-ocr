@@ -328,7 +328,7 @@ def test_sites_share_uneven_shards(tmp_path):
     assert all(W.split_sites(dict(x=5, y=5), dict(a=4, b=1)).values())
     shards = dict(x=["1"], y=["2", "3", "4", "5"], z=["6"], w=["7", "8"])                    # and through create
     a, b = W.create(tmp_path / "q", shards, settings=[], profile=PROFILE, sites=dict(a=1, b=1))
-    assert (a.shards, b.shards) == (dict(y=4), dict(x=1, z=1, w=2))
+    assert sorted([a.shards, b.shards], key=len) == [dict(y=4), dict(x=1, z=1, w=2)]      # 4 pages each
 
 
 @pytest.mark.parametrize("sizes, weights, pages", [
@@ -337,11 +337,31 @@ def test_sites_share_uneven_shards(tmp_path):
     ([100, 10, 10, 100, 15, 15], [2, 2, 1], [100, 100, 50]),
     ([2000, 3000, 2000, 2000] + [10] * 6, [2, 1], [6040, 3020]),
     ([2000, 3000, 2000, 2000] + [1] * 54, [2, 1], [6036, 3018]),
+    ([2, 2, 3, 3, 2], [2, 1], [8, 4]),                                    # as they come beats largest first
+    ([2, 1, 3, 2, 5, 2], [2, 2, 1], [6, 6, 3]),
+    ([2000, 2000, 3000, 3000, 2000] + [1] * 54, [2, 1], [8036, 4018]),
+    ([53328] * 3 + [66660] + [1] * 19996, [2, 1], [164427, 82213]),       # took 40 s, moving the small ones singly
+    ([54043195528445952, 4, 1], [1, 1, 1], [54043195528445952, 4, 1]),    # swapped two for ever: a float's rounding
     ([5] * 9, [1.2e308, 6e307], [30, 15])])
 def test_sites_get_the_pages_they_should(sizes, weights, pages):
     size = {f"s{i}": n for i, n in enumerate(sizes)}
     got = W.split_sites(size, dict(enumerate(weights)))
     assert [sum(size[n] for n in ns) for ns in got.values()] == pages
+
+
+def test_split_is_never_worse_than_by_number():
+    import random
+    rng = random.Random(3)
+    off = lambda pages, w: sum((p - sum(pages) * x / sum(w)) ** 2 for p, x in zip(pages, w))
+    for _ in range(300):
+        w = rng.choice([[2, 1], [2, 2, 1], [5, 3, 1, 1]])
+        sizes = [rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for _ in range(rng.randint(len(w), 30))]
+        plain = [[] for _ in w]                                           # the split before there was a better one
+        for i, n in enumerate(sizes, 1):
+            max(zip(w, plain), key=lambda x: x[0] / sum(w) * i - len(x[1]))[1].append(n)
+        size = {f"s{i}": n for i, n in enumerate(sizes)}
+        got = [sum(size[n] for n in ns) for ns in W.split_sites(size, dict(enumerate(w))).values()]
+        assert not all(plain) or off(got, w) <= off([sum(p) for p in plain], w) * (1 + 1e-9)
 
 
 def test_no_move_or_swap_would_even_the_sites_out():

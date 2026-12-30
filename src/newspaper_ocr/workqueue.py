@@ -100,36 +100,54 @@ def check_storage(path, mounts="/proc/mounts") -> None:
 
 
 def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, list[str]]:
-    """*shards* (name: its pages) shared out whole, aiming at pages in proportion to the sites' weights: the largest
-    first, each to the site furthest behind its share, and then evened out (:func:`_even_out`).  With few or very uneven
-    shards the shares are rough, but no site is left without one while there are enough.  Shards of one size are spread
-    over the whole list."""
+    """*shards* (name: its pages) shared out whole, aiming at pages in proportion to the sites' weights.  Not always the
+    best split there is, and with few or very uneven shards a rough one, but no site is left without a shard while there
+    are enough.  Shards of one size are spread over the whole list."""
     top = max(sites.values())
     share = {s: w / top for s, w in sites.items()}         # (enormous weights don't add up to infinity)
     share = {s: w / sum(share.values()) for s, w in share.items()}
-    given, got, dealt = {s: [] for s in sites}, dict.fromkeys(sites, 0), 0
-    for i, n in enumerate(sorted(shards, key=lambda n: -shards[n])):       # equal ones stay in the list's order
-        dealt += shards[n]
-        without = [s for s in sites if not given[s]]
-        # the last shards are kept for the sites that have none
-        among = without if len(shards) - i <= len(without) else sites
-        site = max(among, key=lambda s: share[s] * dealt - got[s])
-        given[site].append(n)
-        got[site] += shards[n]
-    _even_out(given, shards, {s: share[s] * dealt for s in sites})
+    want = {s: w * sum(shards.values()) for s, w in share.items()}
+    tries = []
+    for count, order in ((True, list(shards)), (False, sorted(shards, key=lambda n: -shards[n]))):
+        given = _deal(order, {n: 1 if count else shards[n] for n in order}, share)
+        tries.append((_off(given, shards, want), given))
+        given = {s: list(ns) for s, ns in given.items()}
+        _even_out(given, shards, want)
+        tries.append((_off(given, shards, want), given))
+    given = min(tries, key=lambda t: t[0])[1]              # the first of equals: shards by number, as they came
     where = {n: s for s, ns in given.items() for n in ns}
     return {s: [n for n in shards if where[n] == s] for s in sites}
 
 
-def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict[str, float]) -> None:
-    """Move a shard from one site to another, or swap two, while that brings the two nearer the pages they should have
-    (the sum of their squared misses falls by more than rounding, so it ends).  Never takes a site's only shard."""
+def _deal(order: list[str], size: dict[str, int], share: dict[str, float]) -> dict[str, list[str]]:
+    """Each shard in turn to the site furthest behind its share; the last are kept for the sites that have none."""
+    given, got, dealt = {s: [] for s in share}, dict.fromkeys(share, 0), 0
+    for i, n in enumerate(order):
+        dealt += size[n]
+        without = [s for s in share if not given[s]]
+        site = max(without if len(order) - i <= len(without) else share, key=lambda s: share[s] * dealt - got[s])
+        given[site].append(n)
+        got[site] += size[n]
+    return given
+
+
+def _off(given: dict[str, list[str]], size: dict[str, int], want: dict[str, float]) -> float:
+    return sum((sum(size[n] for n in ns) - want[s]) ** 2 for s, ns in given.items())
+
+
+def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict[str, float], looks: int = 300) -> None:
+    """Move shards of one size from a site to another, or swap two shards, while that brings the two nearer the pages
+    they should have; at most *looks* pairs of sites are looked at.  Never takes a site's last shard."""
     from bisect import bisect_left
     over = {s: sum(size[n] for n in ns) - want[s] for s, ns in given.items()}
     again = True
     while again:
         again = False
-        for a, b in ((a, b) for a in given for b in given if over[a] > over[b]):
+        pairs = [(a, b) for a in given for b in given if over[a] > over[b]]
+        for a, b in sorted(pairs, key=lambda p: over[p[1]] - over[p[0]]):          # the furthest apart first
+            if not looks:
+                return
+            looks -= 1
             best = (over[a] - over[b]) / 2                 # pages that should go from a to b, exactly
             theirs = sorted(given[b], key=size.get)
             sizes = [size[n] for n in theirs]
@@ -141,14 +159,15 @@ def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict[str,
                 for y in range(max(0, k - 1), min(len(sizes), k + 1)):
                     if abs(size[x] - sizes[y] - best) < miss:
                         miss, mine, back = abs(size[x] - sizes[y] - best), x, theirs[y]
-            if mine is None or best - miss < 1e-6 * max(1, best):
+            if mine is None or best - miss < 1e-6 * max(1, best):                  # no more than rounding
                 continue
-            given[a].remove(mine)
-            given[b].append(mine)
-            if back is not None:
-                given[b].remove(back)
-                given[a].append(back)
-            gone = size[mine] - (size[back] if back is not None else 0)
+            go = {mine}
+            if back is None:                               # as many of that size as fit
+                alike = [n for n in given[a] if size[n] == size[mine]]
+                go = set(alike[:max(1, min(int(best / size[mine]), len(given[a]) - 1))])
+            given[a] = [n for n in given[a] if n not in go] + ([back] if back is not None else [])
+            given[b] = [n for n in given[b] if n != back] + sorted(go)
+            gone = sum(size[n] for n in go) - (size[back] if back is not None else 0)
             over[a], over[b], again = over[a] - gone, over[b] + gone, True
             break
 
