@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from newspaper_ocr import repetition
@@ -292,3 +294,60 @@ def test_strict_markdown_in_one_pass(raw, want):
 ])
 def test_strict_markdown_keeps_printed_marks(raw, want):
     assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("left, right, space", [
+    ("Trenton, N. J.", "Mrs. Hill", True), ("at 8 p. m.", "Messrs. Lee", True), ("saw Mr. Alexander.", "I heard", True),
+    ("new robes.", "A meeting", True), ("ill in bed.", "M. Samuel", True), ("at the carnival.", "L. H. Hill", True),
+    ("stood there.", "'Mr. Hill", True), ("the game.", '"Penrod" is', True), ("at the church.", "11 a. m.", True),
+    ("of Tamaqua.", "spending a week", True),
+    ("Lee, B.", "Sc. of", False), ("Lee, D.", "D. of", False), ("cost 3.", "50 each", False), ("Hill.", "'s", False),
+    ("J", "ohn went", False),
+])
+def test_three_stars_between_items(left, right, space):
+    want = left + " " * space + right
+    for raw in (f"***{left}***{right}", f"{left}***{right}***"):                     # either side of a pair
+        assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+
+
+def test_bold_inside_a_word_stays_one_word():
+    for raw, want in (("the **Sun**day paper", "the Sunday paper"), ("**Wash**ington", "Washington"),
+                      ("Shame **you**; no", "Shame you; no")):
+        assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Palmyra, N. J.***Mrs. Amos Brown is ill.** Mr. Lee", "Palmyra, N. J. Mrs. Amos Brown is ill. Mr. Lee"),
+    ("moving slowly.****Mr. and Mrs. Lee", "moving slowly. Mr. and Mrs. Lee"),
+    ("**Slowly.****Mr. Lee**", "Slowly. Mr. Lee"),
+    ("'over there.'**Mr. and Mrs. Lee", "'over there.' Mr. and Mrs. Lee"),
+    ("Mr. Hill of Tamaqua.**spending several weeks", "Mr. Hill of Tamaqua. spending several weeks"),
+    ("ill at 12 Main street.*Mr. Anthony* is", "ill at 12 Main street. Mr. Anthony is"),
+    ("Rev. J. Jordan,*D.D.*", "Rev. J. Jordan, D.D."),
+    ("'**Hello**' he said", "'Hello' he said"), ("at 8 **p.**m. today", "at 8 p.m. today"),       # not split
+    ('he said "*Hello*" and (*sic*).', 'he said "Hello" and (sic).'), ("a B.***Sc. degree", "a B.***Sc. degree"),
+])
+def test_stars_of_other_lengths_between_items(raw, want):
+    assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("These***lands***the state board", "These lands the state board"),
+    ("from their eyes***neither shall*** he", "from their eyes neither shall he"),
+    ('"***and God shall wipe tears from their eyes***neither shall', '"and God shall wipe tears from their eyes neither shall'),
+    ("an LL.***D.*** degree", "an LL.D. degree"), ("Lee, M.***Ed.***", "Lee, M.Ed."), ("e.***g.*** this", "e.g. this"),
+    ("the ***Sun***day paper", "the Sunday paper"), ("a B.***Sc***. degree", "a B.Sc. degree"),
+    ("a Ph.***D.*** degree", "a Ph.D. degree"), ("at 8 p.*m.* today", "at 8 p.m. today"),
+    ("8:30 a.m.***Boston\n***Daily except Sunday.", "8:30 a.m.***Boston\n***Daily except Sunday."),
+    ("8:30 a.m.****Boston\n****Daily except Sunday.", "8:30 a.m.****Boston\n****Daily except Sunday."),
+    ("Arr.**daily\n*Sunday only. **daily except Sunday.", "Arr.**daily\n*Sunday only. **daily except Sunday."),
+])
+def test_stars_inside_words_degrees_and_timetables(raw, want):
+    assert to_plain(raw, strict=True) == want
+
+
+def test_stars_after_a_very_long_word_are_quick():
+    start = time.monotonic()
+    to_plain("a" * 40_000 + "**B " + "x.***Mr. " * 2_000, strict=True)
+    to_plain(("a" * 20 + "**B") * 4_000, strict=True)
+    assert time.monotonic() - start < 2
