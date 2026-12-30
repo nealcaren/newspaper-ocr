@@ -87,3 +87,12 @@ def test_disagrees_and_short():
     # without a word detector: no word boxes, no docTR-based flags
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT)}, None, alto=False)
     assert out["words"]["regions"][0]["lines"] == [] and "flags" not in out["json"]["regions"][0] and "alto" not in out
+
+
+def test_only_text_that_could_be_a_message_is_searched():
+    from newspaper_ocr.messages import possible
+    for t in ("The council met on Monday and voted to pave the road", "A picture of the town, 10 by 12", ""):
+        assert not possible(t.split())
+    for t in ("NEWS The image provided is too blurry to read.", "Ads [Image of a man in a suit]",
+              "3. What is the purpose of this image? It serves as a visual guide."):
+        assert possible(t.split())
