@@ -18,6 +18,7 @@ from newspaper_ocr.detectors.as_yolo import (
     _resolve_model_path,
     _run_layout_detection,
     _run_line_detection,
+    _shape_for,
     _xywh2xyxy,
 )
 from newspaper_ocr.models import PageLayout
@@ -257,7 +258,7 @@ def test_boxes_land_where_the_print_is(w, h):
     box = (w // 4, h // 4, w // 2, h // 2)
     page[box[1]:box[3], box[0]:box[2]] = 0
     px = max(1, max(w, h) / 1280) + 2                                     # a pixel of the model's square, and rounding
-    (_, found, _), = _run_layout_detection(_FindsTheBlackBox(), "images", page, 1280)
+    (_, found), = _run_layout_detection(_FindsTheBlackBox(), "images", page, 1280)
     assert all(abs(a - b) <= px for a, b in zip(found, box)), (found, box)
     if h <= 2 * w:                                                        # (a taller crop is read in chunks)
         crops = [("article", (0, 0, w, h), Image.fromarray(page))]
@@ -297,7 +298,7 @@ def _columns(*boxes, size=(2000, 2560)):
 def test_a_column_taller_than_the_model_can_draw_is_read_to_its_end():
     model = _Capped()
     full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
-    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full, short), 1280)]
+    got = [b for _, b in _run_layout_detection(model, "images", _columns(full, short), 1280)]
     assert model.runs == 2 and len(got) == 2
     assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
     model = _Capped()                                                       # nothing tall: one look, as before
@@ -464,26 +465,51 @@ class TestCudaFallback:
             self._build(monkeypatch, tmp_path, providers=["CUDAExecutionProvider"])
 
 
-def test_the_second_look_uses_the_smaller_model():
-    full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
-    model, small, asked = _Capped(), _Capped(), []
+def test_a_page_is_looked_at_without_the_grey_beside_it():
+    assert _shape_for(2000, 2800, 1280) == (1280, 1024) and _shape_for(2800, 2000, 1280) == (1024, 1280)
+    assert _shape_for(2000, 2800, 896) == (896, 768)
+    assert _shape_for(992, 1280, 1280) == (1280, 1024) and _shape_for(993, 1280, 1280) == (1280, 1280)   # 16 px a side
+    assert _shape_for(500, 700, 1280) == (1280, 1024)                       # smaller than the model's square: as it is
+    assert _shape_for(400, 600, 640) == (640, 640)                          # a model of another size: its square
 
-    def shrunk(size):
-        asked.append(size)
-        return small
-    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full, short), 1280, shrunk)]
-    assert (model.runs, small.runs, asked) == (1, 1, [896])
+
+@pytest.mark.parametrize("w, h", [(1934, 800), (800, 1934), (3850, 5600), (1500, 1500), (500, 300), (300, 500),
+                                  (1280, 700), (700, 1281), (2001, 2701)])
+def test_boxes_land_where_the_print_is_in_any_shape(w, h):
+    page, shapes = np.full((h, w, 3), 255, dtype=np.uint8), []
+    box = (w // 4, h // 4, w // 2, h // 2)
+    page[box[1]:box[3], box[0]:box[2]] = 0
+
+    class Shaped(_FindsTheBlackBox):
+        def run(self, _, feed):
+            shapes.append(next(iter(feed.values())).shape[2:])
+            return super().run(_, feed)
+    (_, found), = _run_layout_detection(Shaped(), "images", page, 1280, lambda *shape: Shaped())
+    px = max(1, max(w, h) / 1280) + 2
+    assert shapes == [_shape_for(w, h, 1280)] and all(abs(a - b) <= px for a, b in zip(found, box)), (found, box)
+
+
+def test_both_looks_use_the_shaped_models():
+    full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
+    square, shaped, asked = _Capped(), _Capped(), []
+
+    def make(*shape):
+        asked.append(shape)
+        return shaped
+    page = _columns(full, short, size=(1900, 2560))
+    got = [b for _, b in _run_layout_detection(square, "images", page, 1280, make)]
+    assert (square.runs, shaped.runs, asked) == (0, 2, [(1280, 1024), (896, 768)])
     assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
-    model = _Capped()                                                       # it can't be made: the full square, as before
-    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full), 1280, lambda size: None)]
-    assert model.runs == 2 and abs(got[0][3] - 2500) <= 6
+    square = _Capped()                                                      # they can't be made: the square, as before
+    got = [b for _, b in _run_layout_detection(square, "images", page, 1280, lambda *shape: None)]
+    assert square.runs == 2 and len(got) == 2 and abs(max(b[3] for b in got) - 2500) <= 6
 
 
 def _export(path, size, points=None):
     """A model with a YOLOv8 export's fixed grid, strides and Reshape target; it gives the grid times the strides."""
     onnx = pytest.importorskip("onnx")
     from onnx import TensorProto as T, helper as h, numpy_helper as nh
-    grid, strides = _grid(size)
+    grid, strides = _grid(size, size)
     n = strides.size
     const = lambda name, a: h.make_node("Constant", [], [name], value=nh.from_array(a))
     nodes = [const("points", grid if points is None else points), const("strides", strides),
@@ -499,11 +525,11 @@ def _export(path, size, points=None):
 def test_a_model_is_resized_with_its_grid(tmp_path):
     ort = pytest.importorskip("onnxruntime")
     _export(tmp_path / "m.onnx", 1280)
-    session = ort.InferenceSession(_resized_model(tmp_path / "m.onnx", 1280, 896), providers=["CPUExecutionProvider"])
-    assert _model_input_spec(session, 0) == ("images", 896)
-    out, = session.run(None, {"images": np.ones((1, 3, 896, 896), dtype=np.float32)})
-    assert out.shape == (1, 2, 112 ** 2 + 56 ** 2 + 28 ** 2)
-    assert out[0, :, 0].tolist() == [4, 4] and out[0, :, -1].tolist() == [880, 880]
-    _export(tmp_path / "other.onnx", 1280, points=_grid(1280)[0] + 1)
+    session = ort.InferenceSession(_resized_model(tmp_path / "m.onnx", 1280, (896, 768)), providers=["CPUExecutionProvider"])
+    assert session.get_inputs()[0].shape == [1, 3, 896, 768]
+    out, = session.run(None, {"images": np.ones((1, 3, 896, 768), dtype=np.float32)})
+    assert out.shape == (1, 2, 112 * 96 + 56 * 48 + 28 * 24)
+    assert out[0, :, 0].tolist() == [4, 4] and out[0, :, -1].tolist() == [752, 880]       # x, then y
+    _export(tmp_path / "other.onnx", 1280, points=_grid(1280, 1280)[0] + 1)
     with pytest.raises(ValueError, match="not a YOLOv8 export"):
-        _resized_model(tmp_path / "other.onnx", 1280, 896)
+        _resized_model(tmp_path / "other.onnx", 1280, (896, 768))

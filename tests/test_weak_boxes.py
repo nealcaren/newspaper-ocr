@@ -103,13 +103,13 @@ def test_a_tall_column_is_looked_at_again_and_picked_the_same_way(model, monkeyp
                        ("article", at(600, 800, 1200), 0.02),               # too weak to look at
                        ("article", at(900, 1100, 1200), 0.9)])              # its first box isn't tall
     asked, looks = [], iter([first, second])
-    monkeypatch.setattr(det, "_small_layout_session", lambda size: asked.append(size) or (second if has_small else None))
+    monkeypatch.setattr(det, "_shaped_layout_session", lambda *shape: asked.append(shape) or (second if has_small else None))
     if has_small:
         monkeypatch.setattr(det, "_layout_session", first)
     else:
         monkeypatch.setattr(det, "_layout_session", type("S", (), dict(run=lambda _, *a: next(looks).run(*a)))())
     got = _found(det)
-    assert asked == [896] and [s for *_, s in got] == ["", "", "", "weak"]
+    assert asked == [(896, 896)] and [s for *_, s in got] == ["", "", "", "weak"]
     ends = {b[0]: b[3] for _, b, _ in got}
     assert abs(ends[0] - 1200) <= 2 and abs(ends[300] - 1200) <= 2 and (ends[600], ends[900]) == (900, 500)
 
@@ -117,7 +117,7 @@ def test_a_tall_column_is_looked_at_again_and_picked_the_same_way(model, monkeyp
 def test_a_page_without_a_tall_column_is_looked_at_once(model, monkeypatch):
     det = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=True)
     monkeypatch.setattr(det, "_layout_session", _Session([("article", (0, 0, 200, 800), 0.9)]))
-    monkeypatch.setattr(det, "_small_layout_session", lambda size: pytest.fail("looked again"))
+    monkeypatch.setattr(det, "_shaped_layout_session", lambda *shape: pytest.fail("looked again"))
     assert _found(det) == [("article", (0, 0, 200, 800), "")]
 
 
