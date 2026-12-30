@@ -100,13 +100,17 @@ def check_storage(path, mounts="/proc/mounts") -> None:
 
 
 def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, list[str]]:
-    """*shards* (name: its pages) shared out so that each site's pages, not its shards, come to its weight: the
-    largest first, each to the site furthest behind its share.  Shards of one size are spread over the whole list."""
+    """*shards* (name: its pages) shared out whole, aiming at pages in proportion to the sites' weights: the largest
+    first, each to the site furthest behind its share.  With few or very uneven shards the shares are rough, but no site
+    is left without one while there are enough.  Shards of one size are spread over the whole list."""
     got, given = {s: 0 for s in sites}, {}
     total, out = sum(sites.values()), 0
     for n in sorted(shards, key=lambda n: -shards[n]):     # equal ones stay in the list's order
         out += shards[n]
-        site = given[n] = max(sites, key=lambda s: sites[s] / total * out - got[s])
+        without = [s for s in sites if s not in given.values()]
+        # the last shards are kept for the sites that have none
+        among = without if len(shards) - len(given) <= len(without) else sites
+        site = given[n] = max(among, key=lambda s: sites[s] / total * out - got[s])
         got[site] += shards[n]
     return {s: [n for n in shards if given[n] == s] for s in sites}
 

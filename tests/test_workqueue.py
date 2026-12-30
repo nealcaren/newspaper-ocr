@@ -315,6 +315,22 @@ def test_sites_share_pages_not_shards():
     assert W.split_sites(dict.fromkeys(names, 5), sites)["azure"] == ["s1", "s4", "s7"]       # spread, as they come
 
 
+def test_sites_share_uneven_shards(tmp_path):
+    import random
+    rng = random.Random(1)
+    for _ in range(400):
+        size = {f"s{i}": rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for i in range(rng.randint(3, 40))}
+        sites = rng.choice([dict(a=2, b=1), dict(a=2, b=2, c=1), dict(a=9, b=1, c=1)])
+        got = W.split_sites(size, sites)
+        assert sorted(n for ns in got.values() for n in ns) == sorted(size)                  # each to one site
+        assert all(ns and ns == [n for n in size if n in ns] for ns in got.values())         # none empty, in order
+    assert W.split_sites(dict(x=1000, y=10, z=10), dict(a=2, b=2, c=1)) == dict(a=["x"], b=["y"], c=["z"])
+    assert all(W.split_sites(dict(x=5, y=5), dict(a=4, b=1)).values())
+    shards = dict(x=["1"], y=["2", "3", "4", "5"], z=["6"], w=["7", "8"])                    # and through create
+    a, b = W.create(tmp_path / "q", shards, settings=[], profile=PROFILE, sites=dict(a=1, b=1))
+    assert (a.shards, b.shards) == (dict(y=4), dict(x=1, z=1, w=2))
+
+
 def test_object_store_mounts_are_refused(tmp_path):
     m = tmp_path / "mounts"
     m.write_text(f"/dev/sda / ext4 rw 0 0\nblobfuse2 {tmp_path} fuse.blobfuse2 rw 0 0\n")
