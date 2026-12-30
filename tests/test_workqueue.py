@@ -29,6 +29,10 @@ FAKE = textwrap.dedent('''
     from pathlib import Path
     a = sys.argv[1:]
     opt = lambda k: a[a.index(k) + 1]
+    if os.environ.get("POOL"):                             # as docTR's processes: they outlive a killed `run`
+        import subprocess
+        p = subprocess.Popen(["sleep", "300"])
+        Path(os.environ["POOL"]).write_text(str(p.pid))
     root, wrote = Path(opt("--input-root")), Path(os.environ["WROTE"])
     if "--layout-only" in a:
         import pyarrow as pa, pyarrow.parquet as pq
@@ -156,6 +160,26 @@ def test_killed_worker_is_reported_reclaimed_by_hand_and_its_shard_finished(tmp_
     assert job.start().wait(timeout=60) == 0
     assert sorted(job.lines()) == sorted(job.pages)                       # the rest only: no page read twice
     assert verify(job.out, job.pages)["ok"] == 10
+
+
+def _alive(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux's parent-death signal")
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
+def test_nothing_of_a_dead_worker_lives_on(tmp_path, sig):
+    job, pool = Job(tmp_path, [f"{i}.png" for i in range(10)], per=10), tmp_path / "pool"
+    w = job.start(PAGE_S=.2, POOL=pool)
+    _until(lambda: job.lines())
+    pid = int(pool.read_text())
+    assert _alive(pid)
+    w.send_signal(sig)
+    w.communicate(timeout=30)
+    _until(lambda: not _alive(pid), 5)
 
 
 def test_stopped_worker_lets_go_without_counting_a_try(tmp_path):

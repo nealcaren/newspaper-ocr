@@ -299,6 +299,15 @@ def owner_name() -> str:
     return e.get("SLURM_JOB_ID") or f"{socket.gethostname()}:{os.getpid()}"
 
 
+def _cpus() -> int:
+    """The CPUs this process may use, 16 at most."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:                                 # not Linux
+        n = os.cpu_count() or 1
+    return max(1, min(16, int(os.environ.get("SLURM_CPUS_PER_TASK") or n)))
+
+
 def server_up(url: str, asks: int = 3, pause: float = 5) -> bool:
     """Whether the OCR server answers at all (any answer but a server error)."""
     import urllib.error
@@ -317,11 +326,16 @@ def server_up(url: str, asks: int = 3, pause: float = 5) -> bool:
     return False
 
 
+#: What starts ``run``: a shell that leads its process group and, told to end, ends all of it at once.  ``run``'s own
+#: processes (docTR's hold GPU memory) wouldn't notice that it died.
+GUARD = ["/bin/sh", "-c", 'trap "kill -9 0" TERM; "$@" & wait $!', "sh"]
+
+
 def _die_with_parent():
-    """In the child: killed when the worker is, so a dead worker's ``run`` can't go on writing (Linux)."""
+    """In the guard: told to end when the worker dies, even by SIGKILL (Linux)."""
     try:
         import ctypes
-        ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)
     except Exception:  # noqa: BLE001 - not Linux
         pass
 
@@ -360,7 +374,7 @@ class Worker:
 
     def _run(self, args: list[str]) -> int | None:
         """``newspaper-ocr run`` in a process group of its own; None when told to stop."""
-        p = subprocess.Popen(self.command + args, stdin=subprocess.DEVNULL, start_new_session=True,
+        p = subprocess.Popen(GUARD + self.command + args, stdin=subprocess.DEVNULL, start_new_session=True,
                              preexec_fn=_die_with_parent)
         try:
             while not self.stopping:
@@ -406,11 +420,11 @@ class Worker:
             except Exception as e:  # noqa: BLE001 - missing or broken
                 return f"no crops: {type(e).__name__}", {}
             return (None if n == len(pages) else f"crops of {n} pages, not {len(pages)}"), {}
-        from newspaper_ocr.verify import verify
+        from newspaper_ocr.verify import verify_jobs
         self.outdir.mkdir(parents=True, exist_ok=True)
         with open(self.q._at("read", "logs", f"{name}.verify.jsonl"), "w", encoding="utf-8") as report:
-            t = verify(self.outdir, pages, report=report,
-                       images=self.root if self.q.source == "pages" else None)
+            t = verify_jobs(self.outdir, pages, report=report, jobs=_cpus(),       # the GPU waits for this
+                            images=self.root if self.q.source == "pages" else None)
         return (f"{t['problems']} of {t['pages']} pages have problems" if t["problems"] else None), t
 
     def shard(self, c: dict) -> str:

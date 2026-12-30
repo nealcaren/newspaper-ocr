@@ -712,9 +712,11 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 @click.option("--against", type=click.Path(exists=True, file_okay=False), default=None,
               help="Compare with this tree instead: the same pages' regions, words, flags and late dates in each")
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
+@click.option("--jobs", type=click.IntRange(min=1), default=1, show_default=True,
+              help="Check in this many processes (a page takes about a quarter of a second)")
 @click.option("--report", type=click.Path(dir_okay=False), default=None,
               help="Write one JSON line per page (with --against: per page whose late dates differ)")
-def verify_tree(site, expected, images, unreadable, against, shard, report):
+def verify_tree(site, expected, images, unreadable, against, shard, jobs, report):
     """Check the pages the scheme wrote under SITE; print the totals as JSON. Exits 1 if any page has a problem.
 
     Each page needs its site JSON, words.json and ALTO, all parsing, with one page size and every word inside the
@@ -723,11 +725,13 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
       newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.jsonl
     """
     import json
-    from newspaper_ocr.verify import compare, verify
+    from newspaper_ocr.verify import compare, verify, verify_jobs
     if images and expected is None:
         raise click.UsageError("--images needs --expected.")
     if against and (images or unreadable):
         raise click.UsageError("--against takes neither --images nor --unreadable.")
+    if jobs > 1 and (against or shard):
+        raise click.UsageError("--jobs can't be used with --against or --shard.")
     lines = lambda f: [ln.strip() for ln in f if ln.strip()]
     pages = lines(expected) if expected is not None else None
     part = _parse_shard(shard) if shard else None
@@ -736,6 +740,8 @@ def verify_tree(site, expected, images, unreadable, against, shard, report):
     out = open(report, "w", encoding="utf-8") if report else None
     try:
         t = (compare(site, against, pages, part, out) if against else
+             verify_jobs(site, pages, images=images, unreadable=lines(unreadable) if unreadable else (), report=out,
+                         jobs=jobs) if jobs > 1 else
              verify(site, pages, images=images, unreadable=lines(unreadable) if unreadable else (), shard=part,
                     report=out))
     except ValueError as e:

@@ -1064,7 +1064,8 @@ newspaper-ocr verify out/ --expected pages.txt --images pages/ --report verify.j
 `pages.txt` has one image path per line, relative to `--input-root`. Each page needs its site JSON, `words.json` and
 ALTO, all parsing, with the right `page_path`, one page size, every word box inside the page, and the same words in all
 three files, region by region. The totals are printed as JSON, and the exit status is 1 if any page has a problem, so a batch can be marked done by it. A page without files
-whose image can't be decoded counts as `unreadable`, not as a problem. `--shard I/N` splits the work.
+whose image can't be decoded counts as `unreadable`, not as a problem. `--jobs 16` checks a big tree in 16 processes;
+`--shard I/N` splits it between machines.
 
 It also counts **late dates**, years well past the issue's, which GLM sometimes invents in datelines. Most are real
 (bond maturities, appropriations), so they are never a problem by themselves. They are worth comparing when the same
@@ -1101,7 +1102,7 @@ all its pages sound.
 
 ```bash
 # once: what to read, and the `run` settings (after --) that every worker must share
-newspaper-ocr queue init Q --files-from pages.txt --pages-per-shard 1000 -- --scale 2 --duplicates off
+newspaper-ocr queue init Q --files-from pages.txt --pages-per-shard 2000 -- --scale 2 --duplicates off
 # CPU jobs, as many as you like: layout and crops
 newspaper-ocr queue layout Q --input-root pages/ --crops crops/ -- --workers 14
 # one per GPU, beside its own vLLM: take shards whose crops are there, until none is left
@@ -1121,8 +1122,10 @@ balance. On the Dangerous Press run (2x crops, layout done first) an L40S with 8
 stage, and says when no laid-out shard is waiting to be read, which means the GPUs may be short of layout. A GPU
 worker gives up after `--wait` minutes (30) without crops.
 
-**Shard size.** Every shard starts `run` and its models anew, about half a minute, or some 15 pages of an L40S's time:
-at 1,000 pages that is 1–2%.
+**Shard size.** Every shard starts `run` and its models anew. On an L40S with 8 CPUs, 73–101 seconds passed between one
+shard's last page and the next one's first. At 0.45 pages a second that is at most 2% of a 2,000-page shard (74 minutes),
+4% of a 1,000-page one, and nearly half of a 50-page one. A shard that is let go or reclaimed keeps its finished pages, so
+large shards lose little.
 
 **When something goes wrong:**
 
@@ -1133,7 +1136,8 @@ at 1,000 pages that is 1–2%.
 - *A worker dies.* Its shard stays taken: `status` shows who holds it, since when, and when its last page was read.
   Nothing is taken back automatically, because a silent worker, or one `squeue` doesn't show, may still be running. Once
   you know it is dead, `queue reclaim Q SHARD`, or `--owner JOBID` for all it holds. This counts as a try, so a shard
-  that kills its workers stops too.
+  that kills its workers stops too. On a machine that stays up, check with `nvidia-smi` that nothing of the dead worker
+  still holds the GPU (its OCR server, if the script that started it was killed too) before you start another there.
 - *The OCR server dies, or three different shards in a row fail in one worker.* That worker stops.
 
 **Two sites.** Machines that share no storage need a queue each. `queue init Q --site longleaf=2 --site azure=1 ...`

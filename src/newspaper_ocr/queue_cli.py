@@ -68,9 +68,9 @@ def queue():
               help="The pages, one image path per line, below the workers' --input-root (as verify --expected)")
 @click.option("--from-parquet", multiple=True, type=click.Path(exists=True, dir_okay=False),
               help="Image shards instead (as run --from-parquet; repeat): each is a shard of the queue")
-@click.option("--pages-per-shard", type=click.IntRange(min=1), default=1000, show_default=True,
-              help="Each shard starts `run` anew (up to a minute), so not too few; a dead worker's shard waits for "
-                   "a person, so not too many")
+@click.option("--pages-per-shard", type=click.IntRange(min=1), default=2000, show_default=True,
+              help="Each shard starts `run` anew (a minute or more before its first page), so not too few; a dead "
+                   "worker's shard waits for a person, so not too many")
 @click.option("--max-tries", type=click.IntRange(min=1), default=3, show_default=True,
               help="Then a shard is failed, and left for a person")
 @click.option("--site", "sites", multiple=True, metavar="NAME=SHARE",
