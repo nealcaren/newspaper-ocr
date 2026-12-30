@@ -86,7 +86,8 @@ def join_boxes(regions: list, width: int, height: int, image=None) -> list:
     for i in live:
         r, b = regions[i], tuple(boxes[i])
         if b != r.bbox.to_tuple():
-            r = replace(r, bbox=BBox(*b), confidence=conf[i], image=None if image is None else image.crop(b))
+            r = replace(r, bbox=BBox(*b), confidence=conf[i], source="" if r.source == "weak" else r.source,
+                        image=None if image is None else image.crop(b))
         out.append(r)
     return out
 
@@ -160,14 +161,14 @@ def owned_print(page, articles: list[list]) -> tuple[list[list], dict[int, list[
     """Which region reads print that two of them show: *articles* less the regions left with no print of their own,
     and, by ``id()`` of a region, the boxes to white out of its crop.
 
-    A region gives way to a detected one if it is a gap the layout filled in, a body to a heading, and otherwise the
+    A region gives way to a surely detected one if it is a gap the layout filled in or a weak box, a body to a heading, and otherwise the
     larger to the smaller.  An article's own headlines are left to ``mask``.  Shared print is whited out only where the
     cut runs through blank paper; elsewhere both keep it.  Doing it again to its own result changes nothing."""
     def box(g):
         return g.bbox.to_tuple()
 
     def rank(g):
-        return g.label == "text", g.label not in HEADS, _area(box(g)), box(g)
+        return g.label == "text" or g.source == "weak", g.label not in HEADS, _area(box(g)), box(g)
 
     ink = _Ink(page)
     every = [(i, g) for i, art in enumerate(articles) for g in art]

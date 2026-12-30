@@ -19,7 +19,7 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads")
+ADDED = ("furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model", "weak_boxes")
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,9 @@ class Profile:
     gaps_first: bool = False                    # with join_boxes: columns' gaps found from the boxes as detected
     mask_owned: bool = False                    # print two regions show whited out of one's crop (covers mask_nested)
     read_mastheads: bool = False                # mastheads and running headers read, not page numbers
+    # another layout model with American Stories' labels; each recorded only where it is set
+    layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
+    weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -115,11 +118,20 @@ class Profile:
             raise ValueError(f"unknown profile settings {sorted(bad)}")
         return replace(self, **kw)
 
+    def layout_model_id(self) -> str:
+        """*layout_model* by name and content, or "" for the American Stories one."""
+        if not self.layout_model:
+            return ""
+        from newspaper_ocr.detectors.as_yolo import layout_model_id
+        return layout_model_id(self.layout_model)
+
     def settings(self) -> dict:
         """Every value, and which differ from the named profile's."""
         base = PROFILES.get(self.name)
         changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
         out = dict(asdict(self), changed=changed)
+        if self.layout_model:                              # not where it lies on this machine
+            out["layout_model"] = changed["layout_model"] = self.layout_model_id()
         # "reader" as it was before there was another; a server's own settings only where there is one
         for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
             del out[k]
@@ -132,7 +144,7 @@ class Profile:
     def pipeline(self) -> dict:
         """The ``pipeline`` block of the site JSON."""
         return dict(profile=self.name, version=self.version,
-                    layout_model="American Stories YOLO (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
+                    layout_model=(self.layout_model_id() or "American Stories YOLO") + " (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
                     word_model=f"docTR {self.det_arch} + {self.reco_arch.split('@')[0].removeprefix('hf:')}",
                     settings=self.settings())
 
