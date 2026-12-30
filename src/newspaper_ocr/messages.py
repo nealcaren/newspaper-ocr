@@ -275,6 +275,19 @@ def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
     return out
 
 
+def possible(words: list[str]) -> bool:
+    """Whether a region of these *words* could hold a message :func:`find` finds: a quick look at the text alone, so
+    that the many pages without one needn't be searched.  Never False where :func:`find` would find something."""
+    if any(w.startswith("[") for w in words):              # a picture's description
+        return True
+    norm = normalize(" ".join(words)).split()
+    heads = known_messages()["heads"]
+    if any(three in heads for three in zip(norm, norm[1:], norm[2:])):
+        return True
+    text = " ".join(norm)
+    return any(q in text for q in QUESTIONS)               # an exercise
+
+
 def find(toks: list) -> list[tuple[int, int]]:
     """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
     tokens (:func:`~newspaper_ocr.page_checks.parse_alto`): their printed ``line`` and their ``words``, each with its

@@ -44,7 +44,7 @@ _MEASURE = None
 
 #: Rough memory per process (GB), for the --layout-only guard: a layout worker (AS YOLO), a measurement worker
 #: (docTR on the CPU).
-LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 2.3, 3.0         # a layout worker's peak over 10 pages, its second look's model included
+LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 3.0, 3.0         # a layout worker's peak on 104 pages (2.9), its cut-down models included
 _THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 
@@ -279,7 +279,7 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
                 # on the CPU: the GPU is the OCR server's and docTR's (as-reocr's layout jobs ran on CPUs)
                 _DETECTOR = want, AsYoloDetector(skip_lines=True, providers=["CPUExecutionProvider"],
                                                  layout_model=profile.layout_model or None,
-                                                 weak_boxes=profile.weak_boxes)
+                                                 weak_boxes=profile.weak_boxes, region_images=False)
             detector = _DETECTOR[1]
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None

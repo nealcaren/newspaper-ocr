@@ -203,10 +203,12 @@ PROFILES = {
     # 2026-12-30o: a space also where "***" stood after an initial or before a one-letter word, an initial, a number or
     # a small letter ("N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").
     # 2026-12-30p: a price and the fraction that starts the next line stay apart ("$100 ½ Carats", not "$100½ Carats").
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30p"),
+    # 2026-12-30q: the layout model looks at pages without most of the grey beside them (1280 x 1024, and 896 x 768 for
+    # the second look), an eighth less work; boxes move by a few px.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30q"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30p", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30q", furniture=True),
 }
 
 

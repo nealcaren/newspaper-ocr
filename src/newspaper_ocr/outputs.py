@@ -34,10 +34,18 @@ from __future__ import annotations
 import time
 from collections import Counter
 
-from newspaper_ocr import verdict
+from newspaper_ocr import messages as _messages, verdict
 
 #: wc of a word in the viewer's file, by how its box was found.
 WC = {"anchor": 100, "gap": 80, "interp": 50, "block": 20}
+
+
+def _may_hold_message(region) -> bool:
+    """Whether the ALTO of *region* could hold a model's message: its words with those cut at a line's end whole, as
+    the search takes them, or as printed, or its text."""
+    ws = [w for ln in region.lines or [] for w in ln.words]
+    return any(map(_messages.possible, ([w.full or w.text for w in ws if w.hyphen != 2], [w.text for w in ws],
+                                        (region.text or "").split())))
 
 
 def _only(lines, keep):
@@ -124,7 +132,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     if alto or (messages and words is not None):
         name = file_name if file_name is not None else page_path.split("/")[-1]
         out["alto"] = AltoFormatter(units="pixel", file_name=name, settings=alto_settings).format(lay)
-    if messages and words is not None:
+    if messages and words is not None and any(_may_hold_message(r) for r in lay.regions):
         # the model's messages ("The image provided is too blurry..."), found as check-alto finds them (it needs
         # the words' confidences: a message docTR read on the page is printed) and taken out of all three files
         # by the fixer's own code; the raw read is kept
