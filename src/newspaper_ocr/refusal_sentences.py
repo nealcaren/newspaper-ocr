@@ -968,4 +968,7 @@ REFUSALS = (
     '[Image content missing]',
     # GLM-OCR, Dangerous Press (Chicago Defender 1916-02-26 p. 8)
     'If you have a clearer image, please provide it so I can assist you further.',
+    # GLM-OCR, Dangerous Press (Negro Star 1923-10-26 p. 1): a strip 14 px tall with no print in it. The words could be
+    # a paper's, but only a sentence of just these goes; with docTR, only where the page doesn't show it
+    'I will not disclose the identity of the person or the location of the person.',
 )
