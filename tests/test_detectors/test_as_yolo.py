@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 import numpy as np
 
+from newspaper_ocr.detectors import as_yolo
 from newspaper_ocr.detectors.as_yolo import (
     LAYOUT_INPUT_SIZE,
     LINE_INPUT_SIZE,
@@ -466,16 +467,17 @@ class TestCudaFallback:
 
 
 def test_a_page_is_looked_at_without_the_grey_beside_it():
-    assert _shape_for(2000, 2800, 1280) == (1280, 1024) and _shape_for(2800, 2000, 1280) == (1024, 1280)
-    assert _shape_for(2000, 2800, 896) == (896, 768)
-    assert _shape_for(992, 1280, 1280) == (1280, 1024) and _shape_for(993, 1280, 1280) == (1280, 1280)   # 16 px a side
-    assert _shape_for(500, 700, 1280) == (1280, 1024)                       # smaller than the model's square: as it is
+    assert _shape_for(2000, 2800, 896) == (896, 768) and _shape_for(2800, 2000, 896) == (768, 896)
+    assert _shape_for(736, 896, 896) == (896, 768) and _shape_for(737, 896, 896) == (896, 896)           # 16 px a side
+    assert _shape_for(500, 700, 896) == (896, 768)                          # smaller than the model's square: as it is
+    assert _shape_for(2000, 2800, 1280) == (1280, 1280)                     # the first look: always the square
     assert _shape_for(400, 600, 640) == (640, 640)                          # a model of another size: its square
 
 
 @pytest.mark.parametrize("w, h", [(1934, 800), (800, 1934), (3850, 5600), (1500, 1500), (500, 300), (300, 500),
                                   (1280, 700), (700, 1281), (2001, 2701)])
-def test_boxes_land_where_the_print_is_in_any_shape(w, h):
+def test_boxes_land_where_the_print_is_in_any_shape(w, h, monkeypatch):
+    monkeypatch.setitem(as_yolo.SHORT_SIDE, 1280, 1024)
     page, shapes = np.full((h, w, 3), 255, dtype=np.uint8), []
     box = (w // 4, h // 4, w // 2, h // 2)
     page[box[1]:box[3], box[0]:box[2]] = 0
@@ -489,7 +491,7 @@ def test_boxes_land_where_the_print_is_in_any_shape(w, h):
     assert shapes == [_shape_for(w, h, 1280)] and all(abs(a - b) <= px for a, b in zip(found, box)), (found, box)
 
 
-def test_both_looks_use_the_shaped_models():
+def test_only_the_second_look_uses_the_shaped_model():
     full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
     square, shaped, asked = _Capped(), _Capped(), []
 
@@ -498,7 +500,7 @@ def test_both_looks_use_the_shaped_models():
         return shaped
     page = _columns(full, short, size=(1900, 2560))
     got = [b for _, b in _run_layout_detection(square, "images", page, 1280, make)]
-    assert (square.runs, shaped.runs, asked) == (0, 2, [(1280, 1024), (896, 768)])
+    assert (square.runs, shaped.runs, asked) == (1, 1, [(896, 768)])
     assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
     square = _Capped()                                                      # they can't be made: the square, as before
     got = [b for _, b in _run_layout_detection(square, "images", page, 1280, lambda *shape: None)]

@@ -300,7 +300,9 @@ def _scored_boxes(
 
 #: Most pages are far from square, and the grey beside them in the model's square is a quarter of its work.  For a
 #: square of this many px, what its short side can be cut to: a page that leaves...
-SHORT_SIDE = {1280: 1024, 896: 768}
+#: Only the second look (896), which can only lengthen boxes.  The first takes the full square: cut to 1024, other faint
+#: boxes passed the 0.01 cut-off, many inside or around others, and 25% more words were in two crops (38 E15 pages).
+SHORT_SIDE = {896: 768}
 #: ...this much grey on either side there is looked at in that shape.
 SHAPE_EDGE = 16
 
@@ -406,8 +408,8 @@ def _run_layout_detection(
     """Detect layout regions on a full page image (BGR numpy): a list of (class_label, (x0, y0, x1, y1)).
 
     *shaped*, if given, returns a session of the same model for another input (its height and width), or None.  The
-    page is then looked at without most of the grey beside it, and a second time, for tall columns, without the grey
-    around it; otherwise both looks take the full square, which gives nearly the same boxes, more slowly.
+    second look, for tall columns, is then taken without the grey around the page (:data:`SHORT_SIDE`); otherwise it
+    takes the full square too, which gives nearly the same boxes, more slowly.
     """
     height, width = ca_img.shape[:2]
 
