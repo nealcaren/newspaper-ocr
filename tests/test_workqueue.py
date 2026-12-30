@@ -331,6 +331,33 @@ def test_sites_share_uneven_shards(tmp_path):
     assert (a.shards, b.shards) == (dict(y=4), dict(x=1, z=1, w=2))
 
 
+@pytest.mark.parametrize("sizes, weights, pages", [
+    ([2, 3, 2, 2], [2, 1], [6, 3]),                                       # largest first alone gives 7 and 2
+    ([3, 4, 5, 3, 6, 4], [2, 2, 1], [10, 10, 5]),
+    ([100, 10, 10, 100, 15, 15], [2, 2, 1], [100, 100, 50]),
+    ([2000, 3000, 2000, 2000] + [10] * 6, [2, 1], [6040, 3020]),
+    ([2000, 3000, 2000, 2000] + [1] * 54, [2, 1], [6036, 3018]),
+    ([5] * 9, [1.2e308, 6e307], [30, 15])])
+def test_sites_get_the_pages_they_should(sizes, weights, pages):
+    size = {f"s{i}": n for i, n in enumerate(sizes)}
+    got = W.split_sites(size, dict(enumerate(weights)))
+    assert [sum(size[n] for n in ns) for ns in got.values()] == pages
+
+
+def test_no_move_or_swap_would_even_the_sites_out():
+    import random
+    rng, sites = random.Random(2), dict(a=2, b=2, c=1)
+    for _ in range(60):
+        size = {f"s{i}": rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for i in range(rng.randint(3, 15))}
+        got, total = W.split_sites(size, sites), sum(size.values())
+        over = {s: sum(size[n] for n in ns) - total * sites[s] / 5 for s, ns in got.items()}
+        for s in sites:
+            for t in sites:
+                gone = [size[x] - size[y] for x in got[s] for y in got[t]] + [size[x] for x in got[s] if len(got[s]) > 1]
+                now = over[s] ** 2 + over[t] ** 2
+                assert s == t or all((over[s] - d) ** 2 + (over[t] + d) ** 2 > now - 0.1 * max(1, abs(d)) for d in gone)
+
+
 def test_object_store_mounts_are_refused(tmp_path):
     m = tmp_path / "mounts"
     m.write_text(f"/dev/sda / ext4 rw 0 0\nblobfuse2 {tmp_path} fuse.blobfuse2 rw 0 0\n")
