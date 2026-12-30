@@ -42,8 +42,8 @@ a number it is left alone.
 **Described photographs.**  "The image shows a large, open space with a high ceiling ...": the wording changes from read
 to read, so these can't be listed.  They are known by how they start, and by standing in a picture region, so
 ``check-alto``, which has no labels, leaves them.  Papers print "the illustration shows" and "the picture shows", so
-only "image" counts.  All 101 looked at on Dangerous Press scans were made up, but
-14 stood under a heading or lettering that is printed, so only the description goes.
+only "image" counts.  The 94 or more looked at on Dangerous Press scans were all
+made up, but 14 stood under a heading or lettering that is printed, so only the description goes.
 
 Two ways in, by what is known about the region:
 
