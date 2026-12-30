@@ -269,10 +269,10 @@ with a mustache and a suit]` (with an optional trailing period), is cut, and a r
 blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
 wrap a picture's printed caption.
 
-In a picture region, a last paragraph starting "The image shows", "depicts" or "features" (or "This image ...") is the
-model describing a photograph, and is cut. Text above it stays, since a heading there may be printed. A region left with
+In a picture region, a paragraph starting "The image shows", "depicts" or "features" (or "This image ...") is the
+model describing a photograph, and is cut. Lines above and below stay, since a heading or caption there may be printed. A region left with
 nothing else is blanked, with status `described`, and not read again. Papers print "the illustration shows" and "the
-picture shows", so those stay, and so does a description with digits or a "$". `run` cuts these descriptions too, wherever
+picture shows", so those stay, and so does a description with digits (other than "19th century") or a "$". `run` cuts these descriptions too, wherever
 the word detector did not read them on the page.
 
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the

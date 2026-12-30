@@ -283,3 +283,8 @@ def test_other_text_about_pictures_is_kept(text, label):
 
 def test_print_above_a_description_stays():
     assert strip_refusals("SMITH'S STORE\n" + _CHURCH, "figure") == ("SMITH'S STORE", 1)
+    assert strip_refusals(_CHURCH + "\nINTERIOR OF THE CHURCH", "figure") == ("INTERIOR OF THE CHURCH", 1)
+
+
+def test_a_description_may_name_a_century():
+    assert strip_refusals("The image shows a street of the late 19th century, with trees.", "figure") == ("", 1)

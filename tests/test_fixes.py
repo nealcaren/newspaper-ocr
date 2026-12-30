@@ -703,7 +703,7 @@ def test_a_described_photograph_goes_while_reading():
             "to be residential or commercial, with large windows and a flat roof. The street is empty.")
     arts = [[Region(bbox=BBox(100, 100 + 150 * k, 800, 230 + 150 * k), image=None, label="cartoon_or_advertisement")]
             for k in range(4)] + [[Region(bbox=BBox(100, 700, 800, 830), image=None, label="article")]]
-    texts = [BODY, told, "SCHWARTZ'S JEWELRY STORE\n" + told, told, told]
+    texts = [BODY, told, "SCHWARTZ'S JEWELRY STORE\n" + told + "\nThe Best Biscuits", told, told]
     det = Det(_words(BODY, 105, 105) + _words("x " * 11, 105, 255) + _words("SCHWARTZ'S JEWELRY STORE", 105, 405)
               + _words(told[:70], 105, 555) + _words(told[70:140], 105, 580) + _words(told[140:], 105, 605)
               + _words("y " * 11, 105, 705))
@@ -711,6 +711,6 @@ def test_a_described_photograph_goes_while_reading():
                        messages=True, page_path="p/page_01.jpg")
     regs = out["json"]["regions"]
     assert regs[1]["status"] == "message" and regs[1]["text"] == "" and regs[1]["raw_text"] == told
-    assert regs[2]["text"] == "SCHWARTZ'S JEWELRY STORE"
+    assert regs[2]["text"] == "SCHWARTZ'S JEWELRY STORE\nThe Best Biscuits"   # docTR missed the caption: it stays
     assert regs[0]["text"] == BODY and regs[3]["text"] == told           # docTR read it: printed
     assert regs[4]["text"] == told                                       # not a picture
