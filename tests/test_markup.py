@@ -312,3 +312,18 @@ def test_bold_inside_a_word_stays_one_word():
     for raw, want in (("the **Sun**day paper", "the Sunday paper"), ("**Wash**ington", "Washington"),
                       ("Shame **you**; no", "Shame you; no")):
         assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Palmyra, N. J.***Mrs. Amos Brown is ill.** Mr. Lee", "Palmyra, N. J. Mrs. Amos Brown is ill. Mr. Lee"),
+    ("moving slowly.****Mr. and Mrs. Lee", "moving slowly. Mr. and Mrs. Lee"),
+    ("**Slowly.****Mr. Lee**", "Slowly. Mr. Lee"),
+    ("'over there.'**Mr. and Mrs. Lee", "'over there.' Mr. and Mrs. Lee"),
+    ("Mr. Hill of Tamaqua.**spending several weeks", "Mr. Hill of Tamaqua. spending several weeks"),
+    ("ill at 12 Main street.*Mr. Anthony* is", "ill at 12 Main street. Mr. Anthony is"),
+    ("Rev. J. Jordan,*D.D.*", "Rev. J. Jordan, D.D."),
+    ("'**Hello**' he said", "'Hello' he said"), ("at 8 **p.**m. today", "at 8 p.m. today"),       # not split
+    ('he said "*Hello*" and (*sic*).', 'he said "Hello" and (sic).'), ("a B.***Sc. degree", "a B.***Sc. degree"),
+])
+def test_stars_of_other_lengths_between_items(raw, want):
+    assert to_plain(raw, strict=True) == want

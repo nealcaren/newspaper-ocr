@@ -378,9 +378,14 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"""(?m)((?:^|(?<=[\s(]))")\*\*([^\s*"](?:[^*"\n]*[^\s*"])?)\*\*(?=["\s.,;:!?]|$)""", r"\1\2", text)
     # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
     # bold pairing doesn't take two separators for the ends of a bold run)
-    text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
+    # (four stars, a closing single quote and a small letter too: "slowly.****Mr.", "there.'**Mr.", "Tamaqua.**spending")
+    text = re.sub(r"(?:(?<=[.,;:!?\"”’)])|(?<=[.,;:!?]'))(?<!\*)(?:\*\*){1,2}(?=[\"“‘(A-Z])"
+                  r"|(?<=[^\W\d_]{3}[.,;:!?])\*\*(?=[a-z]{3})", " ", text)
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
     text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text, items=True)
+    # an unpaired one between items, before the bold rule takes two of its stars ("N. J.***Mrs. Brown")
+    text = re.sub(r"(?<=[.,;:!?\"”’)'])\*\*\*(?=[\"“‘(A-Z])",
+                  lambda m: " " if _next_item(m.string[:m.start()][-40:], m.string[m.end():][:8]) else m[0], text)
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
     # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
     # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
@@ -390,7 +395,7 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
         text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
-    return re.sub(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", r"\1", text)
+    return _unwrap(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", text, items=True)
 
 
 def to_plain(text: str, strict: bool = False) -> str:
