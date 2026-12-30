@@ -19,7 +19,8 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model", "weak_boxes")
+ADDED = ("furniture", "page_order", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model",
+         "weak_boxes")
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class Profile:
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
+    page_order: bool = False                    # the page's heading first; a wide caption doesn't break the columns
     # against reading print twice (newspaper_ocr.print_once); each recorded only where it is set
     join_boxes: bool = False                    # boxes on the same print put together before the layout is made
     gaps_first: bool = False                    # with join_boxes: columns' gaps found from the boxes as detected

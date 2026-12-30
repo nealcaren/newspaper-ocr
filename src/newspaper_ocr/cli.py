@@ -486,6 +486,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--mask-nested/--no-mask-nested", default=None,
               help="White out a headline or byline that lies inside another article's or ad's box from that box's "
                    "crop, so it is read once (overrides the profile)")
+@click.option("--page-order/--no-page-order", default=None,
+              help="Read the page's heading (name, date, page number) before its columns, not between two of them "
+                   "(overrides the profile)")
 @click.option("--join-boxes/--no-join-boxes", default=None,
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
 @click.option("--gaps-first/--no-gaps-first", default=None,
@@ -547,7 +550,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
-           join_boxes, gaps_first, mask_owned, read_mastheads, layout_model, weak_boxes, pad_frac, input_root,
+           join_boxes, gaps_first, mask_owned, read_mastheads, layout_model, weak_boxes, page_order, pad_frac, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -569,7 +572,8 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
                                   span_headlines=span_headlines,
                                   mask_nested=mask_nested, join_boxes=join_boxes, gaps_first=gaps_first,
                                   mask_owned=mask_owned, read_mastheads=read_mastheads,
-                                  layout_model=layout_model, weak_boxes=weak_boxes).items() if v is not None}
+                                  layout_model=layout_model, weak_boxes=weak_boxes,
+                                  page_order=page_order).items() if v is not None}
     if pad_frac is not None:
         if pad_frac.lower() in ("none", "flat"):
             over["pad_frac"] = None
