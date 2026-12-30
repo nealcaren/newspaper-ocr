@@ -2,7 +2,7 @@
 
 Document VLMs — MinerU2.5 above all — answer in the markup they were trained to
 emit: tables as ``<table><tr><td>…``, anything math-like as ``\\( … \\)``, and
-Markdown hard breaks, headings and bold.  On a newspaper that markup is noise, so
+Markdown hard breaks, headings, bold and italics.  On a newspaper that markup is noise, so
 :func:`to_plain` strips it by default (``Pipeline(markup="raw")`` keeps it).
 
 What it handles, all seen in real MinerU output:
@@ -24,7 +24,9 @@ LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commo
 HTML tables.  Hard breaks (two trailing spaces), ``#`` headings, ``**bold**``,
 ``***bold italic***``, ``__bold__`` and ``*italic*`` markers are removed.  The
 asterisks newspapers print stay: a footnote's or a timetable's ("*Daily"), a
-"* * *" divider, a lone one.
+"* * *" divider, a lone one, a "*,*", and any the model wrote as print (``\\*``).  The
+exception is "**" or "***" run between two news items: the model writes bold the
+same way, so those go, and a space keeps the items apart.
 
 There is one set of rules, for the page command, the profiles, ``ndnp`` and
 ``fix --plain`` alike.
@@ -33,22 +35,21 @@ There is one set of rules, for the page command, the profiles, ``ndnp`` and
 answer in ```` ```markdown ```` … ```` ``` ```` and answers an empty crop with
 nothing but the fence (issue #75).  A line that is only a fence (three
 backticks, optionally a language tag) is dropped, the content between fences
-kept; backticks inside a line of text are left alone.  Every recognizer that asks
-a VLM does this itself (:func:`strip_code_fences`), so under ``markup="raw"``
-too: a fence wraps the read, it isn't markup of anything printed.
+kept; backticks inside a line of text are left alone.  The recognizers that read
+with GLM-OCR or a server do this themselves (:func:`strip_code_fences`), so under
+``markup="raw"`` too: a fence wraps the read, it isn't markup of anything printed.
 """
 from __future__ import annotations
 
-import html
 import re
 from html.parser import HTMLParser
 
 MODES = ("plain", "raw")
 
-# A line that is only a Markdown code fence: ``` plus an optional language tag
-# written right after it ("```markdown"). "``` NEWS" (a space, then a word)
-# isn't a fence line; a trailing "\r" (CRLF text) is.
-_FENCE_LINE = re.compile(r"^[ \t]*```[A-Za-z0-9_+.-]*[ \t\r]*$")
+# A line that is only a Markdown code fence: three or more backticks plus an
+# optional language tag written right after them ("```markdown", or "``` markdown").
+# "``` NEWS" (a space, then another word) isn't a fence line; a trailing "\r" (CRLF text) is.
+_FENCE_LINE = re.compile(r"^[ \t]*`{3,}(?:[A-Za-z0-9_+.-]*|[ \t]+(?:markdown|md|text|html|latex))[ \t\r]*$")
 
 
 def strip_code_fences(text: str) -> str:
@@ -62,7 +63,7 @@ def strip_code_fences(text: str) -> str:
     kept = [ln for ln in lines if not _FENCE_LINE.match(ln)]
     if len(kept) == len(lines):
         return text
-    return "\n".join(kept).strip("\n")
+    return "\n".join(kept).strip("\r\n")
 
 # Tags VLMs emit. Only text containing one of these is treated as HTML.
 _HTML_TAG = re.compile(
@@ -412,7 +413,8 @@ def _strip_markdown(text: str) -> str:
         text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)
-    return _unwrap(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", text, items=True)
+    # (with a word in it: "*,*" is an asterism)
+    return _unwrap(r"(?<![*\w])\*(?=[^*\n]*\w)([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", text, items=True)
 
 
 #: A price of whole dollars, or with cents in fives: "$100", "$1.00", "200.00".  "$.22 ½" and "$1.12 ½" are one price.
@@ -433,6 +435,10 @@ def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
     number = re.search(r"(?<![\d.,$])\d+\Z", before)
     least = 20 if measure[0].lower().startswith(" carat") else 100 if measure[0].startswith(" Pt") else None
     return bool(number and least and int(number[0]) >= least)
+
+
+#: Stands for an escaped star ("\\*") while the markdown goes: a private-use character no read has.
+_STAR = "\ue02a"
 
 
 def to_plain(text: str) -> str:
@@ -458,7 +464,8 @@ def to_plain(text: str) -> str:
     if "|" in text:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
-    text = _strip_markdown(text)
+    text = text.replace("\\*", _STAR)                # an escaped star is print: out of the rules' sight
+    text = _strip_markdown(text).replace(_STAR, "*")
     # "811 ½": a fraction after its number is part of it
     text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
                   lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)

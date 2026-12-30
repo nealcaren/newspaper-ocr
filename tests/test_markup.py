@@ -196,7 +196,8 @@ class TestCodeFences:
         from newspaper_ocr.recognizers.server import ServerReader
         for raw, want in (("```markdown\nHello\nsecond line\n```", "Hello\nsecond line"), ("  ```\ntext\n  ```", "text"),
                           ("```Text\nBody\n```", "Body"), ("```markdown\r\nBody\r\n```", "Body"),
-                          ("``` NEWS\nBody", "``` NEWS\nBody"), ("```markdown\n```", ""), ("no `ticks`", "no `ticks`")):
+                          ("``` NEWS\nBody", "``` NEWS\nBody"), ("````markdown\nBody\n````", "Body"),
+                          ("``` markdown\nBody\n```", "Body"), ("```markdown\n```", ""), ("no `ticks`", "no `ticks`")):
             glm = GlmOcrRecognizer.__new__(GlmOcrRecognizer)
             GlmOcrRecognizer.__init__(glm, mode="api")
             glm._recognize_api = lambda image, raw=raw: raw
@@ -208,6 +209,7 @@ class TestCodeFences:
         from newspaper_ocr.markup import strip_code_fences
         raw = "```markdown\n**BOLD** <td>x</td>\n```"
         assert strip_code_fences(raw) == "**BOLD** <td>x</td>"
+        assert strip_code_fences("```markdown\r\n\r\n```") == ""
 
 
 def test_padded_subscript_fraction_spans():
@@ -319,6 +321,15 @@ def test_three_stars_between_items(left, right, space):
     want = left + " " * space + right
     for raw in (f"***{left}***{right}", f"{left}***{right}***"):                     # either side of a pair
         assert to_plain(raw) == want == to_plain(want)
+
+
+@pytest.mark.parametrize("raw, want", [
+    (r"no matter what. \*\*\*\*\*He is a proof", "no matter what. *****He is a proof"),     # the model wrote them as print
+    (r"\* See page 2 and **bold**", "* See page 2 and bold"), ("Virginia. *,* Price $1 75", "Virginia. *,* Price $1 75"),
+    ("The *Imparcial* to-day", "The Imparcial to-day"),
+])
+def test_escaped_stars_and_asterisms_stay(raw, want):
+    assert to_plain(raw) == want == to_plain(want)
 
 
 def test_bold_inside_a_word_stays_one_word():
