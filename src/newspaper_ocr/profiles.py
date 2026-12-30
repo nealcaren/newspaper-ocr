@@ -18,6 +18,9 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 #: Settings that mean nothing without a server (not recorded with ``reader="local"``).
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
+#: Settings recorded only where they are on, or changed.
+ADDED = ("furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads")
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -67,6 +70,11 @@ class Profile:
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
+    # against reading print twice (newspaper_ocr.print_once); each recorded only where it is set
+    join_boxes: bool = False                    # boxes on the same print put together before the layout is made
+    gaps_first: bool = False                    # with join_boxes: columns' gaps found from the boxes as detected
+    mask_owned: bool = False                    # print two regions show whited out of one's crop (covers mask_nested)
+    read_mastheads: bool = False                # mastheads and running headers read, not page numbers
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -116,8 +124,9 @@ class Profile:
         for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
             del out[k]
             changed.pop(k, None)
-        if not self.furniture and "furniture" not in changed:      # nor this: every output would change
-            del out["furniture"]
+        for k in ADDED:                                    # nor these where they are off: every output would change
+            if not out[k] and k not in changed:
+                del out[k]
         return out
 
     def pipeline(self) -> dict:

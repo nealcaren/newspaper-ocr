@@ -280,14 +280,19 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             detector = _DETECTOR
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
-        regions = A.layout(img, detector, span_headlines=profile.span_headlines)
+        regions = A.layout(img, detector, span_headlines=profile.span_headlines, join_boxes=profile.join_boxes,
+                           gaps_first=profile.gaps_first)
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines,
-                          furniture=profile.furniture)
+                          furniture=profile.furniture, mastheads=profile.read_mastheads)
+        owned = None
+        if profile.mask_owned:
+            from newspaper_ocr.print_once import owned_print
+            arts, owned = owned_print(img, arts)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
                         mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
-                        reach=profile.reach, mask_nested=profile.mask_nested)
+                        reach=profile.reach, mask_nested=profile.mask_nested, owned=owned)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
@@ -385,9 +390,13 @@ def _cut_crops(p, profile: Profile):
     from newspaper_ocr.crops import crops as cut
     t0 = time.monotonic()
     try:
-        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
+        img, owned = load_page(p.source, profile), None
+        if profile.mask_owned:                             # the regions stored are those left: only the masks are new
+            from newspaper_ocr.print_once import owned_print
+            _, owned = owned_print(img, p.articles)
+        c = cut(img, p.articles, pad=profile.pad, mask=profile.mask, pad_frac=profile.pad_frac,
                 mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach,
-                mask_nested=profile.mask_nested)
+                mask_nested=profile.mask_nested, owned=owned)
         for x in c:
             x.region = None
         p.crops = c
@@ -399,10 +408,11 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours",
-                   "span_headlines", "mask_nested", "furniture")
+                   "span_headlines", "mask_nested", "furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads")
 #: What a layout setting added later meant for shards written before it existed.
 LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False, "mask_nested": False,
-                 "furniture": False}
+                 "furniture": False, "join_boxes": False, "gaps_first": False, "mask_owned": False,
+                 "read_mastheads": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
