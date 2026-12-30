@@ -186,10 +186,12 @@ PROFILES = {
     # joins on DP); a picture note the model wrote twice in a row goes whole.
     # 2026-12-30n: the second look at tall columns runs on a 896-px copy of the layout model, in half the time (boxes
     # move by a few px); a passage of 15+ words read twice goes though one word, not a number, was misread.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30n"),
+    # 2026-12-30o: a space also where "***" stood after an initial or before a one-letter word, an initial, a number or
+    # a small letter ("N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30o"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30n", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30o", furniture=True),
 }
 
 
