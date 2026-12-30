@@ -78,8 +78,8 @@ proposes finer, more complete regions, so it needs no residual recovery — but 
 makes more recognizer calls (≈2× slower). Install the recommended detector with
 `pip install "newspaper-ocr[doclayout]"` (or `[paddlex]`).
 
-**AS-YOLO** was trained on Chronicling America. With GLM-OCR it scores 0.974 on
-NewsBench, behind DocLayout-YOLO (0.988), but on 120 Chronicling America pages, scored against the words LoC's
+**AS-YOLO** was trained on Chronicling America. With GLM-OCR it scores 0.975 on
+NewsBench, behind DocLayout-YOLO (0.989), but on 120 Chronicling America pages, scored against the words LoC's
 ALTO and American Stories agree on, it missed the fewest of the detectors tried
 and gave the best reading order (#64), so check it on pages like yours. Its ONNX
 sessions use one thread by default (`AsYoloDetector(threads=1)`; ONNX Runtime's
@@ -820,7 +820,7 @@ Measured on 30 *Daily Tar Heel* pages (L40S): 259 s on `mineru-vllm` vs
 5,492 s on `mineru`. Most of the gap is batching, the rest is MinerU's
 no-repeat logits processor, which vLLM runs and transformers doesn't: two pages
 that looped for ~29 minutes each on transformers took ~15 s. NewsBench (n = 19,
-with DocLayout holes): 0.969 vs 0.965.
+with DocLayout holes): 0.970 vs 0.965.
 
 What the `mineru-vllm` engine sets, and why:
 
