@@ -39,7 +39,7 @@ pip install newspaper-ocr
 # Linux + CUDA GPU, alternative: MinerU2.5 + DocLayout-YOLO hole fill
 pip install "newspaper-ocr[mineru,doclayout]"
 
-# Best NewsBench score (Mac or CUDA): DocLayout-YOLO + GLM-OCR
+# Recommended (Mac or CUDA): DocLayout-YOLO + GLM-OCR
 pip install "newspaper-ocr[doclayout]"    # DocLayout-YOLO detector
 pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model
 
@@ -70,7 +70,7 @@ text = pipe.ocr("page.jp2")
 # Linux + CUDA GPU, alternative: MinerU2.5 reads the page, DocLayout-YOLO fills its holes
 pipe = Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
 
-# Best NewsBench score (Mac or CUDA): DocLayout-YOLO + GLM-OCR
+# Recommended (Mac or CUDA): DocLayout-YOLO + GLM-OCR
 pipe = Pipeline(recognizer="glm-ocr")     # detector="auto" -> doclayout_yolo
 
 # Multi-page PDF: one result per page
@@ -112,6 +112,7 @@ Higher is better. All rows are local ($0 API spend).
 
 | Detector | Recognizer | overall | cased | bowF1 |
 |:---|:---|:---:|:---:|:---:|
+| **DocLayout-YOLO** | PaddleOCR-VL 1.8 | **0.989** | **0.971** | **0.989** |
 | **DocLayout-YOLO** | GLM-OCR | **0.988** | **0.970** | **0.989** |
 | PaddleX | GLM-OCR | 0.977 | 0.959 | 0.985 |
 | AS-YOLO | GLM-OCR | 0.974 | 0.956 | 0.981 |
@@ -123,13 +124,18 @@ Higher is better. All rows are local ($0 API spend).
 | MinerU2.5 | MinerU2.5 | 0.960 | 0.941 | 0.976 |
 | AS-YOLO | Tesseract | 0.959 | 0.938 | 0.923 |
 | PaddleX | Tesseract | 0.947 | 0.926 | 0.925 |
+| AS-YOLO | PaddleOCR-VL 1.8 | 0.904 | 0.887 | 0.939 |
 
 _Run on 2026-12-29 with `main` at `5beb59a` (0.14.0) and each detector's and
 recognizer's defaults, scored against NewsBench at `86b1733`.
 [Per-page scores and how each row was run](benchmarks/newsbench/scores-2026-12-29.md)._
 
+**GLM-OCR and PaddleOCR-VL are level on DocLayout-YOLO's boxes** (difference 0.001, 95%
+interval -0.002 to 0.003). On AS-YOLO's boxes PaddleOCR-VL loses whole blocks of text;
+on two pages, boxes ran into the 120-second limit.
+
 **Nineteen pages don't settle the middle of the table.** Against the
-`newsprint-2026` row, only two differences are clear (95% intervals over pages):
+`newsprint-2026` row, two of the differences tested are clear (95% intervals over pages):
 DocLayout-YOLO + GLM-OCR is better by 0.014 (0.007 to 0.022), and PaddleX +
 Tesseract is worse by 0.027 (0.011 to 0.044).
 
@@ -145,7 +151,7 @@ NewsBench pages are wider than tall).
 
 Practical guidance:
 
-- **Most users:** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr`, the best score here (0.988). It runs on a Mac or a CUDA GPU.
+- **Most users:** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr` (0.988), level with the top row. It runs on a Mac or a CUDA GPU.
 - **No GPU:** DocLayout-YOLO + Tesseract still reaches 0.970, but gets fewer words right (bowF1 0.941).
 - **Separate articles from Chronicling America-like pages:** the `newsprint-2026` profile (0.974).
 - **Avoid** the whole-page (no-detector) path on dense pages — layout is the bottleneck.
@@ -154,10 +160,8 @@ Practical guidance:
 
 | Detector | Recognizer | newspaper-ocr | overall | cased | bowF1 | $/100pg |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|
-| DocLayout-YOLO | PaddleOCR-VL | 0.8.1 | 0.970 | 0.953 | 0.985 | $0.00 |
 | PaddleX | Gemini-flash-lite | 0.7.0 | 0.936 | 0.915 | 0.944 | $4.51 |
 | none (whole page) | Gemini-flash-lite | — | 0.820 | 0.803 | 0.867 | $2.88 |
-| AS-YOLO | PaddleOCR-VL | 0.8.1 | 0.816 | 0.801 | 0.937 | $0.00 |
 | none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
 
 **The harness earns its keep.** In those older runs, the same recognizer went from the
