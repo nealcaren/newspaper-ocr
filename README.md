@@ -36,10 +36,10 @@ pip install newspaper-ocr
 #   macOS: brew install tesseract
 #   Ubuntu: apt install tesseract-ocr
 
-# Linux + CUDA GPU (best accuracy): MinerU2.5 + DocLayout-YOLO hole fill
+# Linux + CUDA GPU, alternative: MinerU2.5 + DocLayout-YOLO hole fill
 pip install "newspaper-ocr[mineru,doclayout]"
 
-# Mac / local (lowest memory): DocLayout-YOLO + GLM-OCR
+# Best NewsBench score (Mac or CUDA): DocLayout-YOLO + GLM-OCR
 pip install "newspaper-ocr[doclayout]"    # DocLayout-YOLO detector
 pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model
 
@@ -67,10 +67,10 @@ from newspaper_ocr import Pipeline
 pipe = Pipeline()
 text = pipe.ocr("page.jp2")
 
-# Linux + CUDA GPU (best accuracy): MinerU2.5 reads the page, DocLayout-YOLO fills its holes
+# Linux + CUDA GPU, alternative: MinerU2.5 reads the page, DocLayout-YOLO fills its holes
 pipe = Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
 
-# Mac / local (lowest memory): DocLayout-YOLO + GLM-OCR
+# Best NewsBench score (Mac or CUDA): DocLayout-YOLO + GLM-OCR
 pipe = Pipeline(recognizer="glm-ocr")     # detector="auto" -> doclayout_yolo
 
 # Multi-page PDF: one result per page
@@ -92,7 +92,7 @@ results = pipe.ocr_batch(["page1.jp2", "page2.jp2", "page3.jp2"])
 newspaper-ocr page.jp2                                     # basic OCR
 newspaper-ocr page.jp2 --backend glm-ocr --output json    # Mac/local: DocLayout + GLM-OCR, JSON
 newspaper-ocr page.jp2 --detector mineru --hole-fill-detector doclayout_yolo \
-    --backend mineru                                       # Linux + CUDA: best accuracy
+    --backend mineru                                       # Linux + CUDA alternative
 newspaper-ocr page.jp2 --model news_combo_fast            # bundled fine-tuned model
 newspaper-ocr *.jp2 --outdir results/ --output text       # batch to files
 newspaper-ocr issue.pdf --outdir results/                 # multi-page PDF, one file per page
@@ -202,7 +202,8 @@ MiniCPM-OCR-1.0) are in [`benchmarks/newsbench/`](benchmarks/newsbench/)._
 The bare OCR VLMs — however high they rank on clean-document benchmarks — collapse
 on newspapers (0.53 down to *negative*, where per-page edit distance exceeds the
 gold length). **MinerU2.5 is the exception because it is a pipeline**: it runs its
-own layout and reading-order stage internally, so it reached 0.966 in those runs. The lesson isn't "our recognizer wins," it's
+own layout and reading-order stage internally, so it reached 0.966 in those runs.
+The lesson isn't "our recognizer wins," it's
 **layout handling is the whole game**: a raw model needs a layout pipeline — ours,
 or one built in — to read a full page. Our harness supplies that layer to *any*
 recognizer, from free Tesseract to a hosted VLM.
