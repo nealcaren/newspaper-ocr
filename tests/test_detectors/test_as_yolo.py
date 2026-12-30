@@ -10,9 +10,11 @@ from newspaper_ocr.detectors.as_yolo import (
     LAYOUT_INPUT_SIZE,
     LINE_INPUT_SIZE,
     AsYoloDetector,
+    _grid,
     _lengthen,
     _letterbox,
     _model_input_spec,
+    _resized_model,
     _resolve_model_path,
     _run_layout_detection,
     _run_line_detection,
@@ -460,3 +462,48 @@ class TestCudaFallback:
     def test_explicit_cuda_is_not_second_guessed(self, monkeypatch, tmp_path):
         with pytest.raises(self._NativeFail):
             self._build(monkeypatch, tmp_path, providers=["CUDAExecutionProvider"])
+
+
+def test_the_second_look_uses_the_smaller_model():
+    full, short = (100, 100, 400, 2500), (600, 100, 900, 1500)
+    model, small, asked = _Capped(), _Capped(), []
+
+    def shrunk(size):
+        asked.append(size)
+        return small
+    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full, short), 1280, shrunk)]
+    assert (model.runs, small.runs, asked) == (1, 1, [896])
+    assert all(abs(a - b) <= 6 for g, w in zip(sorted(got), (full, short)) for a, b in zip(g, w))
+    model = _Capped()                                                       # it can't be made: the full square, as before
+    got = [b for _, b, _ in _run_layout_detection(model, "images", _columns(full), 1280, lambda size: None)]
+    assert model.runs == 2 and abs(got[0][3] - 2500) <= 6
+
+
+def _export(path, size, points=None):
+    """A model with a YOLOv8 export's fixed grid, strides and Reshape target; it gives the grid times the strides."""
+    onnx = pytest.importorskip("onnx")
+    from onnx import TensorProto as T, helper as h, numpy_helper as nh
+    grid, strides = _grid(size)
+    n = strides.size
+    const = lambda name, a: h.make_node("Constant", [], [name], value=nh.from_array(a))
+    nodes = [const("points", grid if points is None else points), const("strides", strides),
+             h.make_node("Mul", ["points", "strides"], ["boxes"]),
+             h.make_node("ReduceMax", ["images"], ["top"], keepdims=0), h.make_node("Mul", ["boxes", "top"], ["lit"]),
+             h.make_node("Reshape", ["lit", "shape"], ["out"])]
+    graph = h.make_graph(nodes, "g", [h.make_tensor_value_info("images", T.FLOAT, [1, 3, size, size])],
+                         [h.make_tensor_value_info("out", T.FLOAT, [1, 2, n])],
+                         [nh.from_array(np.array([1, 2, n], dtype=np.int64), "shape")])
+    onnx.save(h.make_model(graph, opset_imports=[h.make_opsetid("", 11)], ir_version=7), str(path))
+
+
+def test_a_model_is_resized_with_its_grid(tmp_path):
+    ort = pytest.importorskip("onnxruntime")
+    _export(tmp_path / "m.onnx", 1280)
+    session = ort.InferenceSession(_resized_model(tmp_path / "m.onnx", 1280, 896), providers=["CPUExecutionProvider"])
+    assert _model_input_spec(session, 0) == ("images", 896)
+    out, = session.run(None, {"images": np.ones((1, 3, 896, 896), dtype=np.float32)})
+    assert out.shape == (1, 2, 112 ** 2 + 56 ** 2 + 28 ** 2)
+    assert out[0, :, 0].tolist() == [4, 4] and out[0, :, -1].tolist() == [880, 880]
+    _export(tmp_path / "other.onnx", 1280, points=_grid(1280)[0] + 1)
+    with pytest.raises(ValueError, match="not a YOLOv8 export"):
+        _resized_model(tmp_path / "other.onnx", 1280, 896)
