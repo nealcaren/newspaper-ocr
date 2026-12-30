@@ -759,9 +759,12 @@ scheme, scheme_fix = run_profile, fix_site
 
 def entry():
     """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``run`` reads pages with a profile on a GPU server,
-    ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a finished tree; anything else OCRs pages."""
+    ``queue`` shares a large run out to many GPUs, ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a
+    finished tree; anything else OCRs pages."""
+    from newspaper_ocr.queue_cli import queue
     # a page image literally named like a subcommand in the current folder is still a page
-    sub = {"ndnp": ndnp, "check-alto": check_alto, "run": run_profile, "fix": fix_site, "verify": verify_tree}
+    sub = {"ndnp": ndnp, "check-alto": check_alto, "run": run_profile, "fix": fix_site, "verify": verify_tree,
+           "queue": queue}
     old = {"scheme": "run", "scheme-fix": "fix"}           # their names before #140
     name = sys.argv[1] if len(sys.argv) > 1 else ""
     if name in old and not Path(name).is_file():

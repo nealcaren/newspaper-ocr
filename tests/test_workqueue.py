@@ -1,0 +1,364 @@
+"""The shared work queue (newspaper_ocr.workqueue, ``newspaper-ocr queue``): real worker processes, a stand-in ``run``."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from PIL import Image
+
+from newspaper_ocr import workqueue as W
+from newspaper_ocr.models import BBox, Region
+from newspaper_ocr.outputs import page_outputs
+from newspaper_ocr.queue_cli import queue
+from newspaper_ocr.recognizers.server import Read
+from newspaper_ocr.verify import verify
+
+PROFILE = dict(name="newsprint-2026", version="x", layout_model="")
+
+#: ``newspaper-ocr run`` without its models: writes each page's three files, notes who wrote it, and misbehaves on cue.
+FAKE = textwrap.dedent('''
+    import json, os, sys, time
+    from pathlib import Path
+    a = sys.argv[1:]
+    opt = lambda k: a[a.index(k) + 1]
+    root, wrote = Path(opt("--input-root")), Path(os.environ["WROTE"])
+    if "--layout-only" in a:
+        import pyarrow as pa, pyarrow.parquet as pq
+        rels = [str(Path(p).relative_to(root)) for p in Path(opt("--files-from")).read_text().split()]
+        pq.write_table(pa.table({"rel": rels}), opt("--crops-out"))
+        sys.exit()
+    if "--from-crops" in a:
+        import pyarrow.parquet as pq
+        rels = pq.read_table(opt("--from-crops"))["rel"].to_pylist()
+    else:
+        rels = [str(Path(p).relative_to(root)) for p in Path(opt("--files-from")).read_text().split()]
+    out, bad = Path(opt("--outdir")), False
+    for rel in rels:
+        stem = out / rel.rsplit(".", 1)[0]
+        if Path(f"{stem}.json").exists():
+            continue
+        time.sleep(float(os.environ.get("PAGE_S", 0)))
+        if "never" in rel:
+            bad = True
+            continue
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        for ext in (".words.json", ".alto.xml", ".json"):
+            Path(f"{stem}{ext}").write_text(Path(__file__).with_name("a" + ext).read_text().replace("PAGE", rel))
+        with open(wrote, "a") as f:
+            f.write(rel + "\\n")
+        with open(opt("--log"), "a") as f:
+            f.write(json.dumps(dict(source=rel, status="ok")) + "\\n")
+    sys.exit(bad)
+''')
+
+WORKER = textwrap.dedent('''
+    import signal, sys
+    from newspaper_ocr import workqueue as W
+    q, out, root, fake, crops = sys.argv[1:]
+    w = W.Worker(W.Queue(q), "read", outdir=out, input_root=root, crops=crops or None, poll=.1,
+                 command=[sys.executable, fake])
+    signal.signal(signal.SIGTERM, w.stop)
+    print(dict(w.work()))
+''')
+
+
+class Job:
+    """A queue over small pages, and worker processes on it."""
+
+    def __init__(self, tmp, pages, per=5, **kw):
+        self.tmp, self.pages, self.root, self.out = tmp, pages, tmp / "in", tmp / "out"
+        for p in pages:
+            (self.root / p).parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (10, 10)).save(self.root / p)
+        shards = {f"s{i // per:02d}": pages[i:i + per] for i in range(0, len(pages), per)}
+        self.q, = W.create(tmp / "q", shards, settings=[], profile=PROFILE, **kw)
+        for name, text in (("fake.py", FAKE), ("worker.py", WORKER)):
+            (tmp / name).write_text(text)
+        art = [[Region(bbox=BBox(10, 10, 90, 60), image=None, label="article")]]
+        o = page_outputs(Image.new("RGB", (100, 100)), art, {(0, 0): Read("the council met")}, page_path="PAGE")
+        for ext, text in ((".words.json", json.dumps(o["words"])), (".alto.xml", o["alto"]), (".json", json.dumps(o["json"]))):
+            (tmp / f"a{ext}").write_text(text)
+        self.wrote = tmp / "wrote"
+        self.wrote.touch()
+
+    def env(self, **e):
+        return dict(os.environ, WROTE=str(self.wrote), **{k: str(v) for k, v in e.items()})
+
+    def start(self, crops="", **e):
+        return subprocess.Popen([sys.executable, self.tmp / "worker.py", self.q.path, self.out, self.root,
+                                 self.tmp / "fake.py", crops], env=self.env(**e), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+
+    def worker(self, stage="read", **kw):
+        kw = dict(dict(outdir=self.out, input_root=self.root, poll=.05, say=lambda t: None,
+                       command=[sys.executable, str(self.tmp / "fake.py")]), **kw)
+        return W.Worker(self.q, stage, **kw)
+
+    def lines(self):
+        return self.wrote.read_text().split()
+
+
+def _until(f, seconds=30):
+    end = time.monotonic() + seconds
+    while not f():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(.05)
+
+
+def test_several_workers_write_every_page_once(tmp_path):
+    job = Job(tmp_path, [f"sn1/{i:03d}.png" for i in range(40)])
+    ws = [job.start(PAGE_S=.02) for _ in range(4)]
+    said = [w.communicate(timeout=100)[0] for w in ws]
+    assert all(w.returncode == 0 for w in ws), said
+    assert sorted(job.lines()) == job.pages                              # once each, no more
+    assert verify(job.out, job.pages, images=job.root)["ok"] == 40
+    s = job.q.status("read")
+    assert s["shards"] == dict(done=8, failed=0, running=0, waiting=0) and s["pages_per_hour"] > 0
+    assert sum("done" in x for x in said) > 1                             # shared, not all one worker's
+
+
+def test_only_one_of_many_gets_a_claim(tmp_path):
+    job, got = Job(tmp_path, ["a.png"]), []
+    gate = threading.Barrier(16)
+
+    def take():
+        gate.wait()
+        got.append(job.q.claim("read", "s00", "me"))
+    ts = [threading.Thread(target=take) for _ in range(16)]
+    [t.start() for t in ts], [t.join() for t in ts]
+    assert sum(c is not None for c in got) == 1
+
+
+def test_killed_worker_is_reported_reclaimed_by_hand_and_its_shard_finished(tmp_path):
+    job = Job(tmp_path, [f"{i}.png" for i in range(10)], per=10)
+    w = job.start(PAGE_S=.2)
+    _until(lambda: len(job.lines()) >= 3)
+    w.kill()
+    w.wait()
+    time.sleep(.3)
+    n = len(job.lines())
+    time.sleep(.7)
+    assert 3 <= len(job.lines()) == n < 10                                # its `run` died with it
+    assert job.start().wait(timeout=60) == 0
+    assert len(job.lines()) == n                                          # nobody takes the shard on their own
+    r = job.q.status("read")["running"]["s00"]
+    assert r["owner"].endswith(f":{w.pid}") and r["pages_done"] == n and r["pages"] == 10
+    (stage, c, how), = job.q.reclaim(owner=r["owner"])
+    assert (stage, c["shard"], how) == ("read", "s00", "retry")
+    assert job.start().wait(timeout=60) == 0
+    assert sorted(job.lines()) == sorted(job.pages)                       # the rest only: no page read twice
+    assert verify(job.out, job.pages)["ok"] == 10
+
+
+def test_stopped_worker_lets_go_without_counting_a_try(tmp_path):
+    job = Job(tmp_path, [f"{i}.png" for i in range(10)], per=10)
+    w = job.start(PAGE_S=.2)
+    _until(lambda: job.lines())
+    w.send_signal(signal.SIGTERM)
+    w.communicate(timeout=30)
+    assert job.q.waiting("read") == ["s00"] and not job.q.tries("read")
+
+
+def test_failing_shard_stops_after_its_tries_and_holds_up_nothing(tmp_path, monkeypatch):
+    pages = [f"{i:02d}.png" for i in range(9)] + ["00-never.png"]
+    job = Job(tmp_path, sorted(pages), per=2)                              # the first shard has the bad page
+    monkeypatch.setenv("WROTE", str(job.wrote))
+    assert job.worker().work() == dict(done=4, retry=2, failed=1)
+    s = job.q.status("read")
+    assert s["shards"] == dict(done=4, failed=1, running=0, waiting=0)
+    assert s["failed"] == {"s00": "1 of 2 pages have problems (run exited 1)"}
+    assert len(job.lines()) == 9 and not job.worker().work()               # its sound page read once; nothing to take
+    assert job.q.retry() == [("read", "s00")]
+    assert job.q.waiting("read") == ["s00"] and not job.q.tries("read")
+
+
+def test_unsound_page_is_read_again(tmp_path, monkeypatch):
+    job = Job(tmp_path, ["a.png", "b.png"])
+    monkeypatch.setenv("WROTE", str(job.wrote))
+    job.worker().work()
+    (job.q.path / "read/done/s00").unlink()
+    (job.q.path / "read/claims/s00").unlink()
+    (job.out / "a.words.json").write_text("{")
+    assert job.worker().work() == dict(done=1)
+    assert job.lines() == ["a.png", "b.png", "a.png"]
+
+
+def test_undecodable_image_does_not_fail_its_shard(tmp_path, monkeypatch):
+    job = Job(tmp_path, ["a.png", "never.png"])
+    monkeypatch.setenv("WROTE", str(job.wrote))
+    (job.root / "never.png").write_bytes(b"not an image")
+    assert job.worker().work() == dict(done=1)
+    assert W._read(job.q.path / "read/done/s00")["totals"]["unreadable"] == 1
+
+
+def test_worker_that_lost_its_claim_marks_nothing(tmp_path):
+    job = Job(tmp_path, ["a.png"])
+    old = job.q.claim("read", "s00", "old")
+    job.q.reclaim(["s00"])
+    assert not job.q.finish("read", old) and not job.q.release("read", old) and job.q.fail_try("read", old, "") == "lost"
+    new = job.q.claim("read", "s00", "new")
+    assert not job.q.finish("read", old) and job.q.holds("read", new)
+    assert job.q.finish("read", new) and job.q.claim("read", "s00", "late") is None      # a done shard keeps its claim
+
+
+def test_claim_cut_short_can_be_reclaimed(tmp_path):
+    job = Job(tmp_path, ["a.png"], max_tries=1)
+    (job.q.path / "read/claims/s00").touch()                               # died before writing its name
+    assert job.q.running("read")["s00"]["owner"] == "unknown"
+    assert job.q.reclaim(["s00"])[0][2] == "failed"
+    with pytest.raises(ValueError, match="not being worked on"):
+        job.q.reclaim(["s00"])
+
+
+def test_dead_server_costs_no_try_and_a_bad_worker_stops(tmp_path, monkeypatch):
+    monkeypatch.setattr(W.time, "sleep", lambda s: None)
+    job = Job(tmp_path, [f"{i}-never.png" for i in range(6)], per=1)
+    monkeypatch.setenv("WROTE", str(job.wrote))
+    with pytest.raises(RuntimeError, match="doesn't answer"):
+        job.worker(server="http://127.0.0.1:9/v1").work()
+    assert not job.q.running("read") and not job.q.tries("read")
+    up = iter([True, False])
+    monkeypatch.setattr(W, "server_up", lambda url: next(up))
+    with pytest.raises(RuntimeError, match="stopped answering"):
+        job.worker(server="x").work()
+    assert not job.q.running("read") and not job.q.tries("read")
+    with pytest.raises(RuntimeError, match="3 shards in a row"):
+        job.worker().work()
+    assert len(job.q.tries("read")) == 3
+
+
+def test_server_up():
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/v1/models" else 500)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    s = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{s.server_port}"
+    assert W.server_up(url + "/v1") and not W.server_up(url + "/other", pause=0)
+    s.shutdown()
+
+
+def test_layout_and_reading_drawn_separately(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    job = Job(tmp_path, [f"{i}.png" for i in range(6)], per=2)
+    monkeypatch.setenv("WROTE", str(job.wrote))
+    crops = tmp_path / "crops"
+    said = []
+    assert not job.worker(crops=crops, wait=.2, say=said.append).work() and "No crops" in said[-1]   # gives the GPU up
+    reader = job.start(crops=str(crops))                                   # waits for crops, and takes them as they come
+    crops.mkdir()
+    assert job.worker("layout", crops=crops).work() == dict(done=3)
+    assert reader.wait(timeout=60) == 0
+    assert job.q.status("read")["shards"]["done"] == 3 and len(job.lines()) == 6
+
+
+def test_reader_does_not_wait_for_a_shard_whose_layout_failed(tmp_path):
+    job = Job(tmp_path, ["a.png"], max_tries=1)
+    job.q.fail_try("layout", job.q.claim("layout", "s00", "x"), "no")
+    t = time.monotonic()
+    assert not job.worker(crops=tmp_path / "crops", wait=60).work() and time.monotonic() - t < 5
+
+
+def test_sites_share_by_weight(tmp_path):
+    names = {f"s{i}": [f"{i}.png"] for i in range(9)}
+    a, b = W.create(tmp_path / "q", names, settings=[], profile=PROFILE, sites=dict(longleaf=2, azure=1))
+    assert (len(a.shards), len(b.shards)) == (6, 3) and not set(a.shards) & set(b.shards)
+    assert sorted((a.path / "pages.txt").read_text().split() + (b.path / "pages.txt").read_text().split()) \
+        == sorted((tmp_path / "q/pages.txt").read_text().split())
+
+
+def test_object_store_mounts_are_refused(tmp_path):
+    m = tmp_path / "mounts"
+    m.write_text(f"/dev/sda / ext4 rw 0 0\nblobfuse2 {tmp_path} fuse.blobfuse2 rw 0 0\n")
+    with pytest.raises(ValueError, match="object store"):
+        W.check_storage(tmp_path / "q", mounts=m)
+    W.check_storage("/", mounts=m)
+
+
+def _cli(*a):
+    return CliRunner().invoke(queue, [str(x) for x in a])
+
+
+def test_cli(tmp_path):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "pages.txt").write_text("a/1.png\na/2.png\n\nb/1.png\n")
+    q = tmp_path / "q"
+    r = _cli("init", q, "--files-from", tmp_path / "pages.txt", "--pages-per-shard", 2, "--", "--scale", "2")
+    assert r.exit_code == 0 and "2 shards, 3 pages" in r.output
+    assert W.Queue(q).settings == ["--scale", "2"] and W.Queue(q).pages("s00001") == ["b/1.png"]
+    assert "isn't empty" in _cli("init", q, "--files-from", tmp_path / "pages.txt").output
+    for bad in (["--outdir", "x"], ["--workers", "2"]):
+        assert "can't be given here" in _cli("init", tmp_path / "r", "--files-from", tmp_path / "pages.txt", "--", *bad).output
+    work = ("work", q, "--input-root", tmp_path / "in", "--outdir", tmp_path / "out")
+    assert "--scale can't be given here" in _cli(*work, "--", "--scale", "1").output
+    assert "pages go to" in _cli(*work[:-1], tmp_path / "elsewhere").output
+    conf = json.loads((q / "queue.json").read_text())
+    conf["profile"]["version"] = "older"
+    (q / "queue.json").write_text(json.dumps(conf))
+    assert "install the same newspaper-ocr" in _cli(*work).output
+    W.Queue(q).claim("read", "s00000", "123")
+    assert "1 running (2 pages)" in _cli("status", q).output
+    assert json.loads(_cli("status", q, "--json").output)["read"]["running"]["s00000"]["owner"] == "123"
+    assert "held by 123" in _cli("reclaim", q).output and W.Queue(q).running("read")
+    assert "waiting again" in _cli("reclaim", q, "--owner", "123").output
+    assert _cli("reclaim", q, "--owner", "123").exit_code == 1
+    assert "Name the shards" in _cli("retry", q).output
+
+
+def test_same_output_name_twice_is_refused(tmp_path):
+    (tmp_path / "p.txt").write_text("a.png\na.jp2\n")
+    assert "overwrite" in _cli("init", tmp_path / "q", "--files-from", tmp_path / "p.txt").output
+
+
+def test_with_the_real_run(tmp_path):
+    """``queue work`` as a worker calls it, ``newspaper-ocr run`` and all: crops laid out before, a stand-in server."""
+    pytest.importorskip("pyarrow")
+    from newspaper_ocr import profiles as P
+    from newspaper_ocr.runner import write_crops
+    from test_runner import Det, _pages
+
+    class H(BaseHTTPRequestHandler):
+        def _send(self, d):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(d).encode())
+
+        def do_GET(self):
+            self._send({})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self._send({"choices": [{"message": {"content": "The council met"}, "finish_reason": "stop"}]})
+
+        def log_message(self, *a):
+            pass
+    pages, root = _pages(tmp_path, 4), tmp_path / "pages"
+    rels = [str(p.relative_to(root)) for p in pages]
+    (tmp_path / "pages.txt").write_text("\n".join(rels))
+    r = _cli("init", tmp_path / "q", "--files-from", tmp_path / "pages.txt", "--pages-per-shard", 2, "--", "--no-words")
+    assert r.exit_code == 0, r.output
+    q = W.Queue(tmp_path / "q")
+    for n in q.shards:
+        write_crops([root / p for p in q.pages(n)], tmp_path / f"crops/{n}.parquet", P.get("newsprint-2026"),
+                    input_root=root, workers=0, detector=Det())
+    s = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    entry = [sys.executable, "-c", "from newspaper_ocr.cli import entry; entry()", "queue"]
+    p = subprocess.run([*entry, "work", q.path, "--input-root", root, "--outdir", tmp_path / "out", "--crops",
+                        tmp_path / "crops", "--", "--server", f"http://127.0.0.1:{s.server_port}/v1"],
+                       capture_output=True, text=True, timeout=110)
+    s.shutdown()
+    assert p.returncode == 0 and "2 done" in p.stderr, p.stderr
+    assert verify(tmp_path / "out", rels)["ok"] == 4 and q.status("read")["pages"]["done"] == 4

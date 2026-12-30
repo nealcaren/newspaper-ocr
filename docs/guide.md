@@ -1083,6 +1083,58 @@ and other non-Latin scripts should be split by title, and the non-Latin titles
 run with `--foreign-scripts cjk` (or `none` for CJK-language titles); see
 "Papers that print non-Latin scripts" above.
 
+### Many GPUs, one list (`newspaper-ocr queue`)
+
+`--shard I/N` gives each job a fixed share: a slow or dead job leaves its share undone, and someone has to notice.
+With a queue, any number of workers take the next shard nobody has. A shard counts as done only once `verify` finds
+all its pages sound.
+
+```bash
+# once: what to read, and the `run` settings (after --) that every worker must share
+newspaper-ocr queue init Q --files-from pages.txt --pages-per-shard 1000 -- --scale 2 --duplicates off
+# CPU jobs, as many as you like: layout and crops
+newspaper-ocr queue layout Q --input-root pages/ --crops crops/ -- --workers 14
+# one per GPU, beside its own vLLM: take shards whose crops are there, until none is left
+newspaper-ocr queue work Q --input-root pages/ --crops crops/ --outdir out/ --stop-after 9.5 -- \
+    --server http://localhost:8000/v1 --doctr-workers 3 --doctr-gpu-fraction 0.07
+newspaper-ocr queue status Q
+```
+
+`pages.txt` has image paths relative to `--input-root`, as for `verify`. `examples/queue_worker.sh` starts the server
+and the worker for one GPU, under Slurm or on a plain machine. Workers can be added or stopped at any time.
+
+**CPUs and GPUs.** Layout and reading are drawn separately because they need CPUs and GPUs in different proportions:
+an all-in-one job wants about 32 CPUs a GPU, and few machines have them. What follows `--` at `work` and `layout` is
+that machine's own (`--workers`, `--doctr-workers`, `--concurrency`...), so each kind of machine can have its own
+balance. On the Dangerous Press run (2x crops, layout done first) an L40S with 8 CPUs and 3 docTR processes read about
+0.45 pages a second, a Blackwell with 16 CPUs and 4 docTR processes about 0.84. `status` gives pages an hour for each
+stage, and says when no laid-out shard is waiting to be read, which means the GPUs may be short of layout. A GPU
+worker gives up after `--wait` minutes (30) without crops.
+
+**Shard size.** Every shard starts `run` and its models anew, about half a minute, or some 15 pages of an L40S's time:
+at 1,000 pages that is 1–2%.
+
+**When something goes wrong:**
+
+- *A page fails.* The shard is let go and tried again, reading only the pages that aren't sound. After `--max-tries`
+  (3) it is failed and left for you, and the rest goes on. `status` says why; `read/logs/<shard>.verify.jsonl` in the
+  queue names the pages. `queue retry Q SHARD` (or `--all`) gives it its tries back.
+- *A worker is told to stop* (`scancel` with `--signal=B:TERM@120`, Ctrl-C). It lets go of its shard; no try is counted.
+- *A worker dies.* Its shard stays taken: `status` shows who holds it, since when, and when its last page was read.
+  Nothing is taken back automatically, because a silent worker, or one `squeue` doesn't show, may still be running. Once
+  you know it is dead, `queue reclaim Q SHARD`, or `--owner JOBID` for all it holds. This counts as a try, so a shard
+  that kills its workers stops too.
+- *The OCR server dies, or three different shards in a row fail in one worker.* That worker stops.
+
+**Two sites.** Machines that share no storage need a queue each. `queue init Q --site longleaf=2 --site azure=1 ...`
+splits the shards by those shares into `Q/longleaf` and `Q/azure`; copy the second to its site. Both refuse to run with
+another profile version or layout model than the queue was made with, so the two halves are read alike. Afterwards, bring
+the page files together and check them all: `newspaper-ocr verify out/ --expected Q/pages.txt`.
+
+**Where the queue can live.** Claims need storage that lets only one machine create a file: a local disk, NFS or Lustre.
+On Azure that is a VM's own disk (one VM, any number of GPUs) or an Azure Files NFS share. Blob storage mounted
+with BlobFuse doesn't promise it, so the queue refuses to be there; the pages and outputs can be.
+
 ### Slurm job arrays
 
 Give every array task the same input list and its own shard and log:
