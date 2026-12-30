@@ -415,6 +415,26 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     return _unwrap(r"(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![*\w])", text, items=True)
 
 
+#: A price of whole dollars, or with cents in fives: "$100", "$1.00", "200.00".  "$.22 ½" and "$1.12 ½" are one price.
+_WHOLE_PRICE = re.compile(r"(?:\$ ?\d[\d,]*|(?<![\d.,])\d[\d,]*\.\d[05])\Z")
+_MEASURE = re.compile(r" ?(?:carats?|k(?:ara)?ts?|gals?|gallons?|cords?|pts?|pints?|qts?|quarts?|miles?|lbs?|pounds?|doz|dozen"
+                      r"|oz|ounces?)\b", re.I)
+
+
+def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
+    """Whether the fraction after a number starts the next line of a price list ("$100 ½ Carats", "$1.00 ½ Gal."): a
+    measure follows, and the number is a price, or is too large for it ("75 ¾ Carats", "200 ½ Pts.")."""
+    measure = _MEASURE.match(text, fraction_end)
+    if not measure:
+        return False
+    before = text[max(0, number_end - 20):number_end]
+    if _WHOLE_PRICE.search(before):
+        return True
+    number = re.search(r"(?<![\d.,$])\d+\Z", before)
+    least = 20 if measure[0].lower().startswith(" carat") else 100 if measure[0].startswith(" Pt") else None
+    return bool(number and least and int(number[0]) >= least)
+
+
 def to_plain(text: str, strict: bool = False) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed.  *strict* (the newsprint profile and
     ``fix --plain``) also removes italics (``*word*``), ``***bold italic***``, ``__bold__``, ``$$...$$`` display
@@ -443,5 +463,6 @@ def to_plain(text: str, strict: bool = False) -> str:
     # Not tabs: a table's empty first cell keeps its column.
     text = _strip_markdown(text, strict)
     if strict:                                       # "811 ½": a fraction after its number is part of it
-        text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)", r"\1\2", text)
+        text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
+                      lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)
     return text.strip(" \n\r")
