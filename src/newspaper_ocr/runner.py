@@ -38,7 +38,7 @@ from pathlib import Path
 from newspaper_ocr import crops as A
 from newspaper_ocr.profiles import Profile
 
-_DETECTOR = None
+_DETECTOR = None                                           # (its settings, the detector)
 _MEASURE = None
 
 
@@ -273,11 +273,14 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
     src = source if isinstance(source, (PageRef, Image.Image)) else Path(source)
     try:
         if detector is None:
-            if _DETECTOR is None:
+            want = (profile.layout_model, profile.weak_boxes)
+            if _DETECTOR is None or _DETECTOR[0] != want:
                 from newspaper_ocr.detectors.as_yolo import AsYoloDetector
                 # on the CPU: the GPU is the OCR server's and docTR's (as-reocr's layout jobs ran on CPUs)
-                _DETECTOR = AsYoloDetector(skip_lines=True, providers=["CPUExecutionProvider"])
-            detector = _DETECTOR
+                _DETECTOR = want, AsYoloDetector(skip_lines=True, providers=["CPUExecutionProvider"],
+                                                 layout_model=profile.layout_model or None,
+                                                 weak_boxes=profile.weak_boxes)
+            detector = _DETECTOR[1]
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
         regions = A.layout(img, detector, span_headlines=profile.span_headlines, join_boxes=profile.join_boxes,
@@ -409,13 +412,18 @@ def _cut_crops(p, profile: Profile):
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "pad_frac", "mask_neighbours",
                    "span_headlines", "mask_nested", "furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads",
-                   "page_order")
+                   "layout_model", "weak_boxes", "page_order")
 #: What a layout setting added later meant for shards written before it existed.
 LAYOUT_BEFORE = {"pad_frac": None, "mask_neighbours": False, "span_headlines": False, "mask_nested": False,
                  "furniture": False, "join_boxes": False, "gaps_first": False, "mask_owned": False,
-                 "read_mastheads": False, "page_order": False}
+                 "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
+
+
+def _layout_settings(profile: Profile) -> dict:
+    """The profile's :data:`LAYOUT_SETTINGS` as a shard records them (a layout model by name and content)."""
+    return {k: getattr(profile, k) for k in LAYOUT_SETTINGS} | {"layout_model": profile.layout_model_id()}
 
 
 def _page_rel(source, input_root) -> str:
@@ -430,7 +438,7 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                 crop_images: bool = True, measure_workers: int = 2, stats: dict | None = None) -> Counter:
     """Layout, articles and crops of *sources* (the CPU half) into one parquet shard *dest*, one row per page:
     ``source`` (its path), ``rel`` (below *input_root*), ``width``, ``height``, ``layout_s``, ``error``,
-    ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region) and ``crops`` (article, box, kind, jpeg).
+    ``regions`` (JSON: per article, [label, x0, y0, x1, y1] per region, and "weak" after them for an unsure one) and ``crops`` (article, box, kind, jpeg).
     Written to a temporary file and renamed when complete; an existing *dest* is left alone; with more than
     *max_error_share* of its pages failed it isn't written (RuntimeError), so a rerun tries again.  Output names are
     checked over all of *sources* before sharding.  With ``crop_images=False`` only the regions are stored (under
@@ -460,7 +468,7 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
                         ("layout_s", pa.float32()), ("error", pa.string()), ("regions", pa.string()),
                         ("crops", pa.list_(crop_t)), ("image", pa.binary()), ("text_height", pa.float64())],
                        metadata={"profile": json.dumps({"name": profile.name, "version": profile.version,
-                                                        **{k: getattr(profile, k) for k in LAYOUT_SETTINGS}}),
+                                                        **_layout_settings(profile)}),
                                  "crops": "yes" if crop_images else "no",
                                  # how the pages' text heights were measured (scale "auto")
                                  "measure": json.dumps({k: getattr(profile, k) for k in MEASURE_SETTINGS})})
@@ -471,8 +479,8 @@ def write_crops(sources, dest, profile: Profile, *, input_root=None, shard=None,
         for p in _layout_pages(sources, profile, workers, detector, threading.Event(),
                                measure_workers=measure_workers, stats=stats):
             try:
-                regions = json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1] for g in a]
-                                      for a in p.articles])
+                regions = json.dumps([[[g.label, g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1]
+                                       + (["weak"] if g.source == "weak" else []) for g in a] for a in p.articles])
             except Exception as e:  # noqa: BLE001 - a malformed page is an error row, not the shard's end
                 regions, p.error, p.crops = "[]", p.error or f"regions: {type(e).__name__}: {e}", []
             rows.append(dict(source=str(p.source), rel=_page_rel(p.source, input_root), width=p.size[0],
@@ -512,8 +520,8 @@ def _shard_pages(paths, profile: Profile, input_root=None):
         how = json.loads((pf.schema_arrow.metadata or {}).get(b"measure", b"{}"))
         heights_ok = all(how.get(k) == getattr(profile, k) for k in MEASURE_SETTINGS)
         # a setting newer than the shard: what crops were cut with before it existed (not today's default)
-        diff = {k: (meta.get(k, LAYOUT_BEFORE.get(k)), getattr(profile, k)) for k in LAYOUT_SETTINGS
-                if meta.get(k, LAYOUT_BEFORE.get(k)) != getattr(profile, k)}
+        diff = {k: (meta.get(k, LAYOUT_BEFORE.get(k)), v) for k, v in _layout_settings(profile).items()
+                if meta.get(k, LAYOUT_BEFORE.get(k)) != v}
         if diff:
             raise ValueError(f"{path} was laid out with other settings: {diff} (shard, profile)")
         for batch in pf.iter_batches(batch_size=16):
@@ -522,7 +530,7 @@ def _shard_pages(paths, profile: Profile, input_root=None):
                     src = PageRef(r["rel"], r["image"])
                 else:
                     src = Path(input_root) / r["rel"] if input_root is not None else Path(r["source"])
-                arts = [[Region(bbox=BBox(*g[1:]), image=None, label=g[0]) for g in a] for a in json.loads(r["regions"])]
+                arts = [[Region(bbox=BBox(*g[1:5]), image=None, label=g[0], source="".join(g[5:])) for g in a] for a in json.loads(r["regions"])]
                 crops = [Crop(c["article"], c["box"], None, c["kind"], c["jpeg"]) for c in r["crops"] or []]
                 p = Prepared(src, (r["width"], r["height"]), arts, crops, r["layout_s"] or 0.0, r["error"],
                              rel=r["rel"], text_height=r.get("text_height") if heights_ok else None)
