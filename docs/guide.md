@@ -943,7 +943,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `layout_model`, `weak_boxes`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -988,6 +988,19 @@ own, for use together:
 
 They need only the boxes and the page image, never LoC's words. They change the articles and crops, so crop shards must
 be made with the same values. An output records those that are on.
+
+**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
+YOLO model that has American Stories' labels; a file with other labels is refused. A YOLO checkpoint becomes such a file
+with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop shards record the file's name and the start
+of its sha256, not its path, so the CPU and GPU halves can keep it in different places, but both need it.
+
+`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are those
+of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
+0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
+the boxes kept so far and it holds more than half of none of them. With `mask_owned`, a weak box gives way to a sure
+one whatever their sizes. Without `weak_boxes` the tuned model's boxes overlap far too much. The published model has
+other confidences, so don't use `weak_boxes` with it. With it on, a column over 70% of the page's height isn't looked
+at a second time, as in the trial that measured these values.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
