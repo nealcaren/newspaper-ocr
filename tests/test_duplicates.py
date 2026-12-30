@@ -1,4 +1,6 @@
 """Duplicate text through overlapping kept boxes (newspaper_ocr.duplicates)."""
+import dataclasses
+
 from newspaper_ocr.models import BBox, Region
 from newspaper_ocr import duplicates as D
 from newspaper_ocr.word_geometry import DetWord
@@ -67,3 +69,32 @@ def test_censuses():
     c = D.alto_census(alto, 600, 300)
     assert [(w.text, w.x0, w.y0, w.x1, w.y1) for w in c] == [("Hello", 30, 60, 180, 90)]
     assert D.strict_key("“Bridge,”") == "bridge" and D.strict_key("$1.40,") == "$1.40,"
+
+
+def test_one_misread_word_in_a_long_run():
+    """E15 1881-03-28: 61 words read twice, "Sumerset" in the column and "Somerset" in the box inside it."""
+    fish = ("Ten thousand brook-trout fry have been sent to stock the waters of Somerset county, and the 200 fish "
+            "now on hand will be distributed by the end").split()
+    lines = [fish[i:i + 8] for i in range(0, len(fish), 8)]
+    census = _line(LINE1, 70) + [w for k, ln in enumerate(lines) for w in _line(ln, 100 + 30 * k)]
+    big, small = _r("article", 10, 60, 700, 225), _r("article", 10, 95, 700, 225)
+
+    def runs(own, words=fish, census=census):
+        texts = {(0, 0): " ".join(LINE1 + own), (1, 0): " ".join(words)}
+        out, found = D.remove_duplicates([[big], [small]], texts, census)
+        assert out[(1, 0)] == texts[(1, 0)]                                  # the owner keeps its reading
+        return [(r["start"], r["end"]) for r in found["runs"]]
+
+    def misread(**kw):
+        return [kw.get(w, w) for w in fish]
+
+    whole = [(8, 8 + len(fish))]
+    assert runs(fish) == whole
+    assert runs(misread(Somerset="Sumerset")) == whole
+    assert runs(misread(Somerset="Sumerset", waters="watcrs")) == []         # two words
+    assert runs([w.replace("200", "260") for w in fish]) == []               # a number
+    assert runs(misread(Somerset="Hudson")) == []                            # another word
+    assert not D._same_words(["tho"] + LINE2[1:], LINE2, [""] * len(LINE2))  # a short run
+    loc = [dataclasses.replace(w, text="Sumereet" if w.text == "Somerset" else w.text) for w in census]
+    assert runs(misread(Somerset="Sumerset"), census=loc) == whole           # LoC's word is neither: the owner's stays
+    assert runs(fish, misread(Somerset="Sumerset")) == []                    # LoC reads it as the run does: both stay
