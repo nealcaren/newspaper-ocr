@@ -351,3 +351,21 @@ def test_stars_after_a_very_long_word_are_quick():
     to_plain("a" * 40_000 + "**B " + "x.***Mr. " * 2_000, strict=True)
     to_plain(("a" * 20 + "**B") * 4_000, strict=True)
     assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("raw", [
+    "2 Carats... $100 ½ Carats... $45", "1 Carat... 75 ¾ Carats... 60", "1 Gal. $1.00 ½ Gal. .60", "$6.00 ¼ Cord $3.50",
+    "1 mile 200.00 ½ mile 125.00", "Drum 200 ½ Pts.",
+])
+def test_a_fraction_that_starts_the_next_line_of_a_price_list(raw):
+    assert to_plain(raw, strict=True) == raw == to_plain(raw)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("$.22 ½ lb.", "$.22½ lb."), ("8.57 ½ cwt.", "8.57½ cwt."), ("$1.12 ½ yd.", "$1.12½ yd."), ("12 ½ c lb.", "12½ c lb."),
+    ("a 2 ½ Carat stone", "a 2½ Carat stone"), ("weighs 147 ¼ lbs.", "weighs 147¼ lbs."), ("5 ½ miles", "5½ miles"),
+    ("75 ½ cords of wood", "75½ cords of wood"), ("cotton 200 ½ pts. up", "cotton 200½ pts. up"),
+    ("Apply to 811 ½ West", "Apply to 811½ West"), ("$2 ½ million", "$2½ million"), ("$1.12 ½ lb.", "$1.12½ lb."),
+])
+def test_a_fraction_that_belongs_to_its_number(raw, want):
+    assert to_plain(raw, strict=True) == want
