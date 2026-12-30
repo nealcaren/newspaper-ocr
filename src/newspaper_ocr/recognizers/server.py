@@ -26,7 +26,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import re
 import threading
 import urllib.request
 from collections import deque
@@ -38,10 +37,9 @@ from PIL import Image
 from newspaper_ocr import repetition as rep
 from newspaper_ocr.chunking import chunk_spans, merge_chunk_texts
 from newspaper_ocr.crops import PAD, crop_jpeg, jpeg_bytes  # noqa: F401 - the first two re-exported
+from newspaper_ocr.markup import strip_code_fences, to_plain
 from newspaper_ocr.verdict import CROP_PAD, IMPLAUSIBLE_CHARS_PER_PX, implausible  # noqa: F401 - re-exported
 
-#: GLM-OCR wraps the read of an empty crop in a ```markdown fence.
-FENCE = re.compile(r"^```[a-z]*[ \t]*$\n?", re.M)
 MAX_TOKENS = 4096
 #: Characters searched first, by the strict rule, for the overlap of two bands (then more, where the text is dense).
 SEAM_WINDOW = 160
@@ -118,9 +116,8 @@ class CropReader:
         raise NotImplementedError
 
     def clean(self, text: str) -> str:
-        text = FENCE.sub("", text or "").strip()
+        text = strip_code_fences(text or "").strip()
         if self.plain:
-            from newspaper_ocr.markup import to_plain
             text = to_plain(text).strip()
         return text
 

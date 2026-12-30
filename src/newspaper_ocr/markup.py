@@ -21,18 +21,21 @@ GLM-OCR writes math as ``$...$`` instead (``$10\\frac{1}{2}$``), and fractions a
 LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commoner.
 
 *Markdown* pipe tables become one line per row with tab-separated cells, like
-HTML tables.  Hard breaks (two trailing spaces), ``#`` headings and ``**bold**``
-markers are removed.  Single-``*`` italics are left alone — newspapers use
-asterisks for footnotes and bylines.
+HTML tables.  Hard breaks (two trailing spaces), ``#`` headings, ``**bold**``,
+``***bold italic***``, ``__bold__`` and ``*italic*`` markers are removed.  The
+asterisks newspapers print stay: a footnote's or a timetable's ("*Daily"), a
+"* * *" divider, a lone one.
+
+There is one set of rules, for the page command, the profiles, ``ndnp`` and
+``fix --plain`` alike.
 
 *Code fences*: GLM-OCR (above all on an empty or picture-only crop) wraps its
 answer in ```` ```markdown ```` … ```` ``` ```` and answers an empty crop with
 nothing but the fence (issue #75).  A line that is only a fence (three
 backticks, optionally a language tag) is dropped, the content between fences
-kept; backticks inside a line of text are left alone.  This runs under
-``markup="raw"`` too, inside :class:`~newspaper_ocr.recognizers.openai_compat.
-OpenAiCompatRecognizer` and the GLM-OCR recognizer: a fence wraps the read, it
-isn't markup of anything printed.
+kept; backticks inside a line of text are left alone.  Every recognizer that asks
+a VLM does this itself (:func:`strip_code_fences`), so under ``markup="raw"``
+too: a fence wraps the read, it isn't markup of anything printed.
 """
 from __future__ import annotations
 
@@ -378,11 +381,8 @@ def _between(m: re.Match) -> str:
     return " " if _glued(word[-40:], m.string[m.end():m.end() + 2]) else m[0]
 
 
-def _strip_markdown(text: str, strict: bool = False) -> str:
+def _strip_markdown(text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
-    if not strict:
-        text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)  # headings
-        return _unwrap(r"\*\*(\S(?:.*?\S)?)\*\*", text)  # bold
     # headings, every marker at once ("# # News"); after one marker a "#" before a number is print ("# #1 TEAM",
     # "# # 12 Main St."), and so is a line of only "#"s
     text = re.sub(r"(?m)^(?:#{1,6}[ \t]+)+(?=[^#\s]|#[^#\s])",
@@ -435,10 +435,8 @@ def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
     return bool(number and least and int(number[0]) >= least)
 
 
-def to_plain(text: str, strict: bool = False) -> str:
-    """Return *text* with HTML, LaTeX and Markdown markup removed.  *strict* (the newsprint profile and
-    ``fix --plain``) also removes italics (``*word*``), ``***bold italic***``, ``__bold__``, ``$$...$$`` display
-    math and LaTeX text commands outside math (``\\textbf{X}``); the page command leaves those as they were."""
+def to_plain(text: str) -> str:
+    """Return *text* with HTML, LaTeX and Markdown markup removed (see the module docstring)."""
     if not text:
         return text
     text = strip_code_fences(text)
@@ -448,21 +446,20 @@ def to_plain(text: str, strict: bool = False) -> str:
         text = _AT.sub(_at, text)
     if "\\(" in text or "\\[" in text:
         text = _strip_latex(text)
-    if strict and "$" in text:                       # "$ \\frac{1}{2} $": math with spaces inside its dollars
+    if "$" in text:                                  # "$ \\frac{1}{2} $": math with spaces inside its dollars
         text = re.sub(r"\$[ \t]+([^$\n]{1,80}?)[ \t]+\$", lambda m: "$" + m[1] + "$" if _LATEXY.search(m[1]) else m[0],
                       text)
-    if strict and "$$" in text:                                  # display math: $$...$$ as one span
+    if "$$" in text:                                 # display math: $$...$$ as one span
         text = re.sub(r"\$\$(.+?)\$\$", lambda m: _flatten_math(m[1]) if _LATEXY.search(m[1]) else m[0], text,
                       flags=re.DOTALL)
     if "\\" in text or "^{" in text or "_{" in text:
         text = _strip_dollar_latex(text)
-        if strict:
-            text = _unwrap(_WRAPPER, text)               # \textbf{BOLD} outside math
+        text = _unwrap(_WRAPPER, text)               # \textbf{BOLD} outside math
     if "|" in text:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
-    text = _strip_markdown(text, strict)
-    if strict:                                       # "811 ½": a fraction after its number is part of it
-        text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
-                      lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)
+    text = _strip_markdown(text)
+    # "811 ½": a fraction after its number is part of it
+    text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
+                  lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)
     return text.strip(" \n\r")

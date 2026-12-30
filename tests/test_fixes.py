@@ -278,7 +278,7 @@ MARKED = "# BIG NEWS\n**Bold** heading and $\\frac{1}{2}$ cent\n| a | b |\n|---|
 
 def test_align_plain():
     from newspaper_ocr.markup import to_plain
-    toks, plain = MARKED.split(), to_plain(MARKED, strict=True).split()
+    toks, plain = MARKED.split(), to_plain(MARKED).split()
     m = F.align_plain(toks, plain)
     assert [x for _, p in m for x in p] == plain
     grouped = {k for g, _ in m for k in g}
@@ -321,7 +321,7 @@ def test_fixer_converts_markup(tmp_path):
 def test_align_plain_italics_and_bold_runs():
     from newspaper_ocr.markup import to_plain
     for text in ("an *italic phrase* here", "***Both*** and __under__ words", "# **HEAD** line"):
-        plain = to_plain(text, strict=True).split()
+        plain = to_plain(text).split()
         m = F.align_plain(text.split(), plain)
         assert m is not None and [x for _, p in m for x in p] == plain, text
 

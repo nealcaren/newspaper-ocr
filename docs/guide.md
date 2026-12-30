@@ -757,12 +757,14 @@ By default (`markup="plain"`) it is stripped to newspaper text:
 | `Made \(\$ 25,000\)in Three Months` | `Made $25,000 in Three Months` |
 | `a subscription of \(500 presented` (a `$` misread as math) | `a subscription of $500 presented` |
 | `the floor \(4^{12}\) hours`, `\(\frac{1}{2}\)` | `4½ hours`, `½` |
-| `Dennis Rash  ⏎Receive…`, `## Head`, `**Bold**` | hard break, heading and bold markers removed |
+| `Dennis Rash  ⏎Receive…`, `## Head`, `**Bold**`, `***Both***`, `__Bold__`, `*italic*` | hard break, heading, bold and italic markers removed |
 | GLM-OCR: `$10\frac{1}{2}$ o'clock`, `7:43\frac12`, `N^{1/2}`, `$10\frac{1}{16}$` | `10½ o'clock`, `7:43½`, `N½`, `10 1/16` |
 | GLM-OCR: `\| Bid. \| Asked \|` ⏎ `\| :--- \| :--- \|` ⏎ `\| N.C. 6's \| 137½ \|` | one line per row, cells tab-separated |
 
-Text without markup passes through unchanged (`<` in prose, `$2 fee`, single-`*`
-asterisks). A `$…$` span counts as math only if it holds a LaTeX command and no
+The rules are the same for the page command, the profiles, `ndnp` and `fix --plain`.
+Text without markup passes through unchanged (`<` in prose, `$2 fee`, a footnote's or a
+timetable's `*Daily`, a `* * *` divider), except that a fraction written apart from its
+number is closed up (`811 ½` → `811½`). A `$…$` span counts as math only if it holds a LaTeX command and no
 plain words, so prices stay prices (`$1.25 to $1.30`, `$1\frac12-$2` →
 `$1½-$2`); a `|` in running text or a bare `-----` divider isn't a table. Pass `markup="raw"` or `--markup raw` to keep the model's HTML,
 LaTeX and Markdown — e.g. to render tables. The repetition detector always
