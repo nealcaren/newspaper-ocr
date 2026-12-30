@@ -73,7 +73,7 @@ class _Token:
 
 
 def _attrs(tag: str) -> dict[str, str]:
-    return {k: unescape(v[1:-1], _ENT) for k, v in _ATTR.findall(tag)}
+    return {k: unescape(v[1:-1], _ENT) if "&" in v else v[1:-1] for k, v in _ATTR.findall(tag)}
 
 
 def _box(a: dict[str, str]) -> Box:
@@ -366,8 +366,8 @@ def _month(w: str) -> bool:
         "november", "december"} or len(w) <= 4)
 
 
-def suspect_lines(xml: str, issue_date: str | None = None, min_run: int = SUSPECT_RUN) -> list[dict]:
-    """Passages of an ALTO file that may not be on the page; the file is not changed.
+def suspect_lines(xml: str | list[_Block], issue_date: str | None = None, min_run: int = SUSPECT_RUN) -> list[dict]:
+    """Passages of an ALTO file (or its parsed blocks) that may not be on the page; the file is not changed.
 
     ``reason`` is one of
 
@@ -384,7 +384,7 @@ def suspect_lines(xml: str, issue_date: str | None = None, min_run: int = SUSPEC
     """
     issue = int(issue_date[:4]) if issue_date else None
     out = []
-    for b in parse_alto(xml):
+    for b in parse_alto(xml) if isinstance(xml, str) else xml:
         ws = [(w, ln.id) for ln in b.lines for w in ln.words]
 
         def record(reason, part):

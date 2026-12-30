@@ -1,4 +1,5 @@
 """Checking written trees (newspaper_ocr.verify, ``newspaper-ocr verify``)."""
+import io
 import json
 
 import pytest
@@ -9,7 +10,7 @@ from newspaper_ocr.cli import verify_tree
 from newspaper_ocr.models import BBox, Region
 from newspaper_ocr.outputs import page_outputs
 from newspaper_ocr.recognizers.server import Read
-from newspaper_ocr.verify import check_page, compare, verify
+from newspaper_ocr.verify import check_page, compare, verify, verify_jobs
 from newspaper_ocr.word_geometry import DetWord
 
 PAGE = "afro/1914/1914-03-21/page_01"
@@ -175,3 +176,13 @@ def test_words_json_emptied_of_its_words(tmp_path):
         r["lines"] = []
     p.write_text(json.dumps(d))
     assert "words.json has other words" in check_page(tmp_path, PAGE)["problems"][0]     # the ALTO shows docTR's
+
+
+def test_jobs_give_the_same_totals(tmp_path):
+    pages = [f"afro/1914/1914-03-21/page_{i:02d}" for i in range(52)]
+    for p in pages[:-1]:
+        _write(tmp_path, p)
+    rels, a, b = [p + ".jpg" for p in pages], io.StringIO(), io.StringIO()
+    one = verify(tmp_path, rels, report=a)
+    assert one["problems"] == 1 and verify_jobs(tmp_path, rels, report=b, jobs=2) == one
+    assert sorted(a.getvalue().splitlines()) == sorted(b.getvalue().splitlines())
