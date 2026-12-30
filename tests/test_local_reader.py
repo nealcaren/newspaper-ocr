@@ -100,6 +100,7 @@ def test_settings_come_from_the_profile():
     assert prof.settings()["changed"]["reader"] == "local" and "reader=local" in prof.alto_settings()
 
 
+@G.needs_wordfreq
 def test_a_run_with_the_local_reader(tmp_path, monkeypatch):
     from newspaper_ocr import crops
     G.write_source(tmp_path)

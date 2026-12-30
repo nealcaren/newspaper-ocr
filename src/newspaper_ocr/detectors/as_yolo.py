@@ -293,6 +293,53 @@ def _scored_boxes(
     return found
 
 
+def _grid(size: int) -> tuple[np.ndarray, np.ndarray]:
+    """What a YOLOv8 export has fixed in it for a square of *size*: its cells' middles (1, 2, n) and strides (1, n)."""
+    points, strides = [], []
+    for s in (8, 16, 32):
+        y, x = np.meshgrid(np.arange(size // s) + 0.5, np.arange(size // s) + 0.5, indexing="ij")
+        points.append(np.stack([x.ravel(), y.ravel()]))
+        strides.append(np.full(x.size, s))
+    return np.concatenate(points, 1)[None].astype(np.float32), np.concatenate(strides)[None].astype(np.float32)
+
+
+def _resized_model(path: str | Path, size: int, new: int) -> bytes:
+    """The YOLOv8 model at *path*, made for a square of *size*, for a square of *new*: the same weights, with the
+    grid and the shapes the export fixed in it redone.  ValueError if it isn't laid out that way."""
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(path))
+    graph = model.graph
+    (points, strides), (new_points, new_strides) = _grid(size), _grid(new)
+    n, new_n = strides.size, new_strides.size
+    tensors = list(graph.initializer) + [a.t for node in graph.node if node.op_type == "Constant"
+                                         for a in node.attribute if a.name == "value"]
+    done = {"points": 0, "strides": 0, "shapes": 0}
+    for t in tensors:
+        dims = tuple(t.dims)
+        if dims not in (points.shape, strides.shape) and not (t.data_type == onnx.TensorProto.INT64 and len(dims) == 1):
+            continue
+        old = numpy_helper.to_array(t)
+        if dims == points.shape and np.array_equal(old, points):
+            value, kind = new_points, "points"
+        elif dims == strides.shape and np.array_equal(old, strides):
+            value, kind = new_strides, "strides"
+        elif len(dims) == 1 and old.size > 1 and old[-1] == n:          # a Reshape's target
+            value, kind = np.append(old[:-1], new_n).astype(np.int64), "shapes"
+        else:
+            continue
+        t.CopyFrom(numpy_helper.from_array(value, t.name))
+        done[kind] += 1
+    if not all(done.values()):
+        raise ValueError(f"not a YOLOv8 export for a {size}-px square: found {done}")
+    for dim in graph.input[0].type.tensor_type.shape.dim[2:]:
+        dim.dim_value = new
+    graph.output[0].type.tensor_type.shape.dim[2].dim_value = new_n
+    del graph.value_info[:]
+    return model.SerializeToString()
+
+
 #: The model can't draw a box taller than 75% of its square (its edges are at most 15 cells of 32 px from the box's
 #: middle), so a longer column is cut.  Boxes from this share of the square on are looked at again...
 TALL = 0.70
@@ -332,8 +379,12 @@ def _run_layout_detection(
     input_name: str,
     ca_img: np.ndarray,
     size: int = LAYOUT_INPUT_SIZE,
+    small=None,
 ) -> list[tuple[str, tuple[int, int, int, int], Image.Image]]:
     """Detect layout regions on a full page image (BGR numpy).
+
+    *small*, if given, returns a session of the same model for a smaller square (a side in px), or None: a second look
+    then runs on that, not on the full square with a grey border, which takes twice as long.
 
     Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
     """
@@ -341,7 +392,10 @@ def _run_layout_detection(
     tall = TALL * max(size, *ca_img.shape[:2])             # in page px: a smaller page isn't enlarged
     if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
         inner = int(size * TALL_INNER) // 32 * 32
-        found = _lengthen(found, _layout_boxes(session, input_name, ca_img, size, inner), tall)
+        shrunk = small(inner) if small else None
+        again = (_layout_boxes(shrunk, input_name, ca_img, inner) if shrunk is not None
+                 else _layout_boxes(session, input_name, ca_img, size, inner))
+        found = _lengthen(found, again, tall)
 
     layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
     return [(label, box, layout_img.crop(box)) for label, box in found]
@@ -633,7 +687,8 @@ class AsYoloDetector(Detector):
             providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
                          if p in available] or None
 
-        def session(path):
+        def session(path, model=None, opts=opts):         # *model*: its bytes, when they aren't the file's
+            model = str(path) if model is None else model
             # CUDA listed by the build doesn't mean it starts (missing CUDA/cuDNN
             # libraries, no device); some of those failures are a native Fail
             # that skips ORT's own CPU fallback. When CUDA was our pick, not the
@@ -641,13 +696,13 @@ class AsYoloDetector(Detector):
             # broken model file is never retried (it would fail on CPU too and
             # hide the real error).
             try:
-                return ort.InferenceSession(str(path), sess_options=opts, providers=providers)
+                return ort.InferenceSession(model, sess_options=opts, providers=providers)
             except Exception as e:  # noqa: BLE001  (ORT's native errors share no base class)
                 if (not (auto and providers and providers[0] == "CUDAExecutionProvider")
                         or type(e).__name__ in _MODEL_ERRORS):
                     raise
                 try:
-                    cpu = ort.InferenceSession(str(path), sess_options=opts,
+                    cpu = ort.InferenceSession(model, sess_options=opts,
                                                providers=["CPUExecutionProvider"])
                 except Exception as e2:  # noqa: BLE001
                     raise e2 from e
@@ -667,6 +722,13 @@ class AsYoloDetector(Detector):
         self._layout_input_name, self._layout_input_size = _model_input_spec(
             self._layout_session, LAYOUT_INPUT_SIZE
         )
+        self._layout_path, self._session = layout_path, session
+        self._small_opts = ort.SessionOptions()
+        if threads is not None:
+            self._small_opts.intra_op_num_threads = threads
+            self._small_opts.inter_op_num_threads = 1
+        self._small_opts.enable_cpu_mem_arena = False      # ~0.2 GB less in each layout worker, and no slower
+        self._small_sessions: dict[int, ort.InferenceSession | None] = {}
 
         if not skip_lines:
             line_path = _resolve_model_path(
@@ -677,6 +739,20 @@ class AsYoloDetector(Detector):
             self._line_input_name, self._line_input_size = _model_input_spec(
                 self._line_session, LINE_INPUT_SIZE
             )
+
+    def _small_layout_session(self, size: int) -> ort.InferenceSession | None:
+        """The layout model for a square of *size*, made when first needed; None if it can't be (the second look at
+        tall columns then runs on the full square: slower, and its boxes can differ by a few px)."""
+        if size not in self._small_sessions:
+            try:
+                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, size),
+                                     self._small_opts)
+            except Exception as e:  # noqa: BLE001 - no onnx, another kind of model: the full square always works
+                logger.warning("AS-YOLO: no %d-px copy of %s (%s); tall columns take a full second look",
+                               size, Path(self._layout_path).name, e)
+                made = None
+            self._small_sessions[size] = made
+        return self._small_sessions[size]
 
     def detect(self, image: Image.Image) -> PageLayout:
         """Detect layout regions and text lines in a newspaper page image.
@@ -708,6 +784,7 @@ class AsYoloDetector(Detector):
                 self._layout_input_name,
                 img_array,
                 self._layout_input_size,
+                self._small_layout_session,
             )
         else:
             picked = self._weak_boxes.pick(_scored_boxes(

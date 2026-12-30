@@ -265,3 +265,30 @@ def test_an_at_inside_bold():
 def test_a_wrapper_outside_math_does_not_glue_words():
     assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
     assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("# # # NEWS OF THE WEEK", "NEWS OF THE WEEK"), ("## # Heading", "Heading"), ("# #1 TEAM", "#1 TEAM"),
+    ("# # #", "# # #"),                                                             # a divider is print
+    ("again**Hon.**John Smith", "again Hon. John Smith"), ("Received $58.00**Mr. Hill", "Received $58.00 Mr. Hill"),
+    ('"**Hello**" he said', '"Hello" he said'), ('He said "**Hello**" to all', 'He said "Hello" to all'),
+    ('"Come in."**Frank left', '"Come in." Frank left'), ("with us.***Miss Hill*** left", "with us. Miss Hill left"),
+    ("York.**Mrs. Dixon is visiting her sister this week. Who is that fellow?**Mr. B",
+     "York. Mrs. Dixon is visiting her sister this week. Who is that fellow? Mr. B"),
+    ("free. ***Warden Temple, No. 16, met with them.***Mrs. Nora came",
+     "free. Warden Temple, No. 16, met with them. Mrs. Nora came"), ("a ***B.***Sc. degree", "a B.Sc. degree"),
+    ("the **N**ew York", "the New York"), ("**Boy**s wanted", "Boys wanted"), ("**10**c a pound", "10c a pound"),
+])
+def test_strict_markdown_in_one_pass(raw, want):
+    assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("# # 12 Main St.", "# 12 Main St."), ("# # **12** Main St.", "# 12 Main St."),
+    ("**# 12 Main St.**", "# 12 Main St."), ("*Notice*\nSmith**", "Notice\nSmith**"),
+    ("*Daily* **Daily except Sunday.", "Daily **Daily except Sunday."),
+    ("8:30**Daily except Sunday.", "8:30**Daily except Sunday."),
+    ('"**Trade unions are here', '" Trade unions are here'),                         # as before
+])
+def test_strict_markdown_keeps_printed_marks(raw, want):
+    assert to_plain(raw, strict=True) == want

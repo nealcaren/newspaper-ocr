@@ -13,6 +13,7 @@ from newspaper_ocr.cli import main, run_profile
 from newspaper_ocr.formatters.alto import AltoFormatter
 from newspaper_ocr.profile_pipeline import ProfilePipeline
 from newspaper_ocr.recognizers.server import ServerFailing
+from newspaper_ocr.word_geometry import has_wordfreq
 
 
 def _pipe(output="text", **settings):
@@ -24,6 +25,8 @@ def _pipe(output="text", **settings):
 @pytest.fixture
 def run_out(tmp_path, monkeypatch):
     """The golden page as ``run`` writes it (this also puts the test's layout in place)."""
+    if not has_wordfreq():
+        pytest.skip("needs wordfreq")
     return G._read(tmp_path, monkeypatch)
 
 

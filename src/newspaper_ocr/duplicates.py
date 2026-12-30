@@ -6,8 +6,9 @@ words are placed on the census words inside it (an article box leaving out its o
 them); a census word claimed (anchor or gap) by two or more regions belongs to the smaller region it lies inside (else
 the smallest claimant).  A run of 3+ consecutive tokens of one region placed on 3+ distinct census words that one other
 region owns is removable only when, word for word, the owner's own token on the same census word is the same word
-(:func:`strict_key`: case and quotes aside; numbers keep all their punctuation), those owner tokens are one unbroken
-stretch in the same order, and none of them is removable itself.
+(:func:`strict_key`: case and quotes aside; numbers keep all their punctuation; one misread word is let through in a
+long run, see :func:`_same_words`), those owner tokens are one unbroken stretch in the same order, and none of them is
+removable itself.
 
 The census is LoC's ALTO words where a page has them (:func:`alto_census`) or docTR's detected words
 (:func:`detected_census`: with region scope, overlapping boxes each detect the same print, so two words overlapping
@@ -20,8 +21,13 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from difflib import SequenceMatcher
 
 HEADS = {"headline", "title", "author"}
+#: From this many words on, a run may differ from its owner's in one misread word...
+ONE_MISREAD = 15
+#: ...at least this much alike (difflib's ratio).
+ALIKE = 0.6
 _EDGE = "\"'“”‘’«»()[]{}.,;:!?…*"
 _QUOTES = "\"'“”‘’«»()[]{}"
 
@@ -32,6 +38,25 @@ def strict_key(t: str) -> str:
     differ)."""
     t = t.lower()
     return t.strip(_QUOTES) if any(c.isdigit() for c in t) else t.strip(_EDGE)
+
+
+def _same_words(run: list[str], owner: list[str], census: list[str]) -> bool:
+    """Whether the two readings agree word for word, or, in a run of :data:`ONE_MISREAD` words or more, but for one
+    word spelled a little differently ("Sumerset", "Somerset").  A word with a digit always has to be the same:
+    of "$300" and "$360" the copy that goes may be the right one.  Nor does a run go when its word looks like the
+    right one, because the *census* reads it so, or because it is in the dictionary and the owner's isn't ("ironer",
+    owner "troner"; needs wordfreq): only the misreading would be left."""
+    from newspaper_ocr.word_geometry import _zipf, has_wordfreq
+    differ = [(a, b, strict_key(c)) for a, b, c in
+              zip(map(strict_key, run), map(strict_key, owner), census) if a != b]
+    if not differ:
+        return True
+    a, b, c = differ[0]
+    if (len(differ) > 1 or len(run) < ONE_MISREAD or c == a or any(ch.isdigit() for ch in a + b)
+            or SequenceMatcher(None, a, b, autojunk=False).ratio() < ALIKE):
+        return False
+    known = [_zipf(re.sub(r"[^a-z]", "", w)) > 0 for w in (a, b)] if has_wordfreq() else [False, False]
+    return not (known[0] and not known[1])
 
 
 def _inside(b, r, pad=0):
@@ -121,7 +146,8 @@ def find_duplicates(regions: list[dict], census: list) -> dict:
                 reason = "fewer than 3 census words"
             elif any(o is None for o in otoks) or any(b_ != a_ + 1 for a_, b_ in zip(otoks, otoks[1:])):
                 reason = "owner's words not one unbroken stretch"
-            elif any(strict_key(toks_of[ri][t]) != strict_key(toks_of[own][o]) for t, o in zip(g, otoks)):
+            elif not _same_words([toks_of[ri][t] for t in g], [toks_of[own][o] for o in otoks],
+                                 [census[j].text for j in words]):
                 reason = "owner read different words"
             elif not any(c.isalnum() for t in g for c in toks_of[ri][t]):
                 reason = "no letters or digits"

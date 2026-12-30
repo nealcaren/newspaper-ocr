@@ -284,6 +284,8 @@ def find(toks: list) -> list[tuple[int, int]]:
     norm = [normalize(s).split() for s in text]
     ends = [bool(_STOP.search(t.words[-1].text)) for t in toks]
 
+    found: list[tuple[int, int]] = []
+
     def starts(i):
         return i == 0 or toks[i].line != toks[i - 1].line or ends[i - 1] or not norm[i - 1]
 
@@ -291,9 +293,14 @@ def find(toks: list) -> list[tuple[int, int]]:
         ws = [w for t in toks[i:j] for w in t.words if normalize(w.text)]
         return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
 
+    def again(i):                  # the description just before i, word for word: "[Image of a man] [Image of a man]"
+        a, z = found[-1] if found else (0, 0)
+        return z == i > a and text[i:i + z - a] == text[a:z]
+
     def pictured(i):               # where a bracketed picture description starting at i ends, or 0
         # after a heading or a name is fine, inside a sentence ("See the [Image of ...") is not
-        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper() and not text[i - 1][:1].islower()):
+        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper() and not text[i - 1][:1].islower()
+                                               or again(i)):
             return 0
         j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
         if j is None or not _PICTURE_NOTE.fullmatch(" ".join(text[i:j + 1])) or not unsure(i, j + 1):
@@ -301,7 +308,7 @@ def find(toks: list) -> list[tuple[int, int]]:
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
 
-    found, i = [], 0
+    i = 0
     while i < len(toks):
         hit = pictured(i)
         # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence
