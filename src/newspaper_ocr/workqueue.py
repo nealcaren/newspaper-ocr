@@ -104,10 +104,9 @@ def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, li
     best split there is, and with few or very uneven shards a rough one, but no site is left without a shard while there
     are enough.  Shards of one size are spread over the whole list."""
     from fractions import Fraction
+    if not all(0 < w <= 1e9 for w in sites.values()):      # (weights near a float's limit add up to infinity)
+        raise ValueError("a site's share must be a number above 0, and at most a billion")
     total = sum(sites.values())
-    if total == float("inf"):                              # enormous weights
-        sites = {s: w / max(sites.values()) for s, w in sites.items()}
-        total = sum(sites.values())
     share = {s: w / total for s, w in sites.items()}
     whole = sum(map(Fraction, sites.values()))
     want = {s: Fraction(w) / whole * sum(shards.values()) for s, w in sites.items()}       # exact, to compare by
@@ -183,12 +182,12 @@ def create(path, shards: dict[str, list[str]], *, settings: list[str], profile: 
         raise ValueError(f"{path} exists and isn't empty")
     if max_tries < 1 or not shards or not all(shards.values()):
         raise ValueError("a queue needs shards with pages, and at least one try")
-    path.mkdir(parents=True, exist_ok=True)
-    check_storage(path)
     parts = split_sites({n: len(ps) for n, ps in shards.items()}, sites) if sites else {"": list(shards)}
     empty = [s for s, ns in parts.items() if not ns]
     if empty:
         raise ValueError(f"no shards left for {', '.join(empty)}: use smaller shards")
+    path.mkdir(parents=True, exist_ok=True)
+    check_storage(path)
     out = []
     for site, names in parts.items():
         q = path / site

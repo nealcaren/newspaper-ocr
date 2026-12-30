@@ -342,7 +342,7 @@ def test_sites_share_uneven_shards(tmp_path):
     ([2000, 2000, 3000, 3000, 2000] + [1] * 54, [2, 1], [8036, 4018]),
     ([53328] * 3 + [66660] + [1] * 19996, [2, 1], [164427, 82213]),       # took 40 s, moving the small ones singly
     ([54043195528445952, 4, 1], [1, 1, 1], [54043195528445952, 4, 1]),    # swapped two for ever: a float's rounding
-    ([5] * 9, [1.2e308, 6e307], [30, 15])])
+    ([5] * 9, [1e9, 5e8], [30, 15])])
 def test_sites_get_the_pages_they_should(sizes, weights, pages):
     size = {f"s{i}": n for i, n in enumerate(sizes)}
     got = W.split_sites(size, dict(enumerate(weights)))
@@ -386,6 +386,13 @@ def test_split_is_never_worse_than_by_number_at_random():
     for _ in range(1500):
         weights = [rng.choice([rng.randint(1, 10), rng.uniform(.1, 10)]) for _ in range(rng.randint(2, 6))]
         _never_worse([rng.choice([1, 2, 3, 5, 10, 20, 3000]) for _ in range(rng.randint(1, 40))], weights)
+
+
+@pytest.mark.parametrize("weight", [0, -1, 1.1e9, 1.2e308, float("inf"), float("nan")])
+def test_a_senseless_share_is_refused_before_anything_is_made(tmp_path, weight):
+    with pytest.raises(ValueError, match="share"):
+        W.create(tmp_path / "q", dict(a=["1"], b=["2"]), settings=[], profile=PROFILE, sites=dict(x=weight, y=1))
+    assert not (tmp_path / "q").exists()
 
 
 def test_split_of_absurd_sizes_and_many_sites():
