@@ -93,11 +93,20 @@ def _glued(left: str, right: str) -> bool:
     return not word[-1].isupper() or follows
 
 
-def _unwrap(rx: re.Pattern | str, text: str) -> str:
-    """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words."""
+def _next_item(left: str, right: str) -> bool:
+    """Whether *right* starts a new sentence after *left*'s end ("us.***Miss", not the "***B.***Sc." of a degree)."""
+    return bool(re.search(r"(?<![\W_][A-Za-z])[.,;:!?][\"”’)]*\Z", " " + left) and re.match(r"[A-Z][a-z]", right))
+
+
+def _unwrap(rx: re.Pattern | str, text: str, items: bool = False) -> str:
+    """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words (*items*:
+    or two sentences)."""
+    def joins(left, right):
+        return " " if _glued(left[-40:], right) or items and _next_item(left[-40:], right) else ""
+
     def rep(m):
         before, after = m.string[:m.start()].rstrip("*_}"), m.string[m.end():]
-        return (" " if _glued(before[-40:], m[1]) else "") + m[1] + (" " if _glued(m[1][-40:], after[:2]) else "")
+        return joins(before, m[1]) + m[1] + joins(m[1], after[:2])
     return re.sub(rx, rep, text)
 
 
@@ -336,20 +345,36 @@ def _strip_md_tables(text: str) -> str:
     return "\n".join(out)
 
 
+def _between(m: re.Match) -> str:
+    """A space for an unpaired "**" that keeps two words, or a price and a word, apart; else the mark as it is."""
+    word = re.search(r"\S*\Z", m.string[:m.start()])[0]
+    if word[-1:].isdigit() and not re.fullmatch(r"\$[\d.,]+", word):
+        return m[0]
+    return " " if _glued(word[-40:], m.string[m.end():m.end() + 2]) else m[0]
+
+
 def _strip_markdown(text: str, strict: bool = False) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
-    text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)      # headings
     if not strict:
+        text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)  # headings
         return _unwrap(r"\*\*(\S(?:.*?\S)?)\*\*", text)  # bold
+    # headings, every marker at once ("# # News"); after one marker a "#" before a number is print ("# #1 TEAM",
+    # "# # 12 Main St."), and so is a line of only "#"s
+    text = re.sub(r"(?m)^(?:#{1,6}[ \t]+)+(?=[^#\s]|#[^#\s])",
+                  lambda m: "# " if len(m[0].split()) > 1 and m.string[m.end():].lstrip("*_")[:1].isdigit() else "", text)
+    # '"**Hello**" he said': bold just inside a quotation, before its closing "**" is taken for the next opening one
+    text = re.sub(r"""(?m)((?:^|(?<=[\s(]))")\*\*([^\s*"](?:[^*"\n]*[^\s*"])?)\*\*(?=["\s.,;:!?]|$)""", r"\1\2", text)
     # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
     # bold pairing doesn't take two separators for the ends of a bold run)
     text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])", " ", text)
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
-    text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text)
+    text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text, items=True)
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
     # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
     # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
     if not re.search(r"(?<!\*)\*(?!\*)", text):
+        # between two words ("again**Hon. John", "$58.00**Mr."), not a timetable's mark ("8:30**Daily")
+        text = re.sub(r"(?:(?<=[A-Za-z])|(?<=\d))\*\*(?=[A-Z])", _between, text)
         text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
     text = re.sub(r"(?<!\w)__([^\s_](?:.*?[^\s_])?)__(?!\w)", r"\1", text)   # bold, underscores (not a form's ____)
     # italic: *word* or *a phrase* on one line (a lone "*" before a space, a footnote mark, stays)

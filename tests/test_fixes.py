@@ -587,3 +587,51 @@ def test_plain_keeps_two_words_apart_in_all_three_files():
     assert doc["regions"][0]["text"] == want and not any(c.get("skipped") for c in changes)
     assert " ".join(w[4] for ln in words["regions"][0]["lines"] for w in ln) == want
     assert " ".join(re.findall(r'CONTENT="([^"]*)"', alto)) == want
+
+
+def test_messages_found_in_one_run(tmp_path):
+    # 2. a message that only starts a line once the one before it is cut (pittsburgh-courier 1923-11-03 p4 r27)
+    two = "THE NEWS " + MSG + " " + MSG
+    d, _ = _page_with(tmp_path, [BODY, two], _words(BODY, 105, 105) + _words("THE NEWS", 105, 225)
+                      + _words("y " * 22, 300, 225))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert "blurry" not in (d / "page_01.xml").read_text()
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == "THE NEWS"
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_a_message_written_twice_goes_in_one_run(tmp_path):
+    """pittsburgh-courier 1923-11-03 p4 r27: one run took the first of the two, and only a second run the other."""
+    twice = "[Image of a man's face] [Image of a man's face]"
+    d, _ = _page_with(tmp_path, [BODY, twice], _words(BODY, 105, 105))
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] >= 1
+    r = json.loads((d / "page_01.json").read_text())["regions"][1]
+    assert r["text"] == "" and r["status"] == "message" and r["fixes"] == ["message"]
+    assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_messages_beside_hyphenated_words_go_in_one_run():
+    text, det = _hyphen_page()
+    lines = text.split("\n")
+    text = "\n".join(lines[:2] + ["[Image of a man's face] [Image of a man's face]"] + lines[3:])
+    out = _hyphen_out(text, det)
+    assert out["alto"].count("HypPart1") == 2
+    doc, words, alto, _ = F.fix_page(out["json"], out["words"], out["alto"], trim=False, messages=True)
+    assert doc["regions"][0]["text"] == "\n".join(lines[:2] + lines[3:]) and doc["regions"][0]["fixes"] == ["message"]
+    assert "man's" not in alto and "man's" not in json.dumps(words) and alto.count("HypPart1") == 2
+    assert F.fix_page(doc, words, alto, trim=False, messages=True)[3] == []
+
+
+def test_prose_between_picture_notes_stays(tmp_path):
+    note = "[Image of a man]"
+    d, _ = _page_with(tmp_path, [BODY, f"{note} There are no jobs. {note} {note} {note}"], _words(BODY, 105, 105))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == "There are no jobs."
+
+
+def test_a_printed_notice_after_a_picture_note_stays(tmp_path):
+    text = "NEWS [Image of a man] [picture of the late Bishop appears on page 4]"
+    d, _ = _page_with(tmp_path, [BODY, text], _words(BODY, 105, 105) + _words("Bishop", 400, 225))
+    F.fix_tree(tmp_path / "site", trim=False, messages=True)
+    assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == \
+        "NEWS [picture of the late Bishop appears on page 4]"
