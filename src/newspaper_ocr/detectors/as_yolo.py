@@ -7,6 +7,8 @@ layout regions and text lines in newspaper page images.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from functools import lru_cache
 from math import ceil, floor
 from pathlib import Path
 
@@ -183,6 +185,56 @@ def _nms_yolov8(
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class WeakBoxes:
+    """Which of a layout model's boxes to keep when it is unsure of many: the sure ones, then unsure ones where little
+    is covered yet, so that a column the model half saw is read and a doubtful box over a good one is not.
+
+    The values are those fixed for the YOLOv8m tuned on agent-corrected American Stories boxes, on 25 development and
+    38 coverage pages, before any page of its tests was laid out.  They mean nothing for another model."""
+
+    #: Confidence from which a box of each label is sure...
+    article: float = 0.52
+    cartoon_or_advertisement: float = 0.42
+    headline: float = 0.14
+    #: ...and of any other label.
+    other: float = 0.28
+    #: Of two boxes that share more than this of their union, whatever their labels, the less confident goes.
+    overlap: float = 0.7
+    #: An unsure box is looked at from this confidence on...
+    lowest: float = 0.03
+    #: ...and kept if at most this share of it is inside boxes already kept...
+    taken: float = 0.25
+    #: ...none of which has more than this share of itself inside it.
+    holds: float = 0.5
+
+    def cutoff(self, label: str) -> float:
+        return getattr(self, label) if label in ("article", "cartoon_or_advertisement", "headline") else self.other
+
+    def pick(self, found: list) -> list:
+        """*found* (label, box, confidence), the most confident first -> (label, box, whether it is weak): the sure
+        boxes, then the weak ones kept."""
+        kept = [(label, box, False) for label, box, conf in found if conf >= self.cutoff(label)]
+        for label, box, conf in found:
+            if conf >= self.cutoff(label):
+                continue
+            if conf < self.lowest:
+                break
+            inside = [(_inter(box, b), _area(b)) for _, b, _ in kept]
+            if (sum(i for i, _ in inside) <= self.taken * _area(box)
+                    and all(i <= self.holds * a for i, a in inside)):
+                kept.append((label, box, True))
+        return kept
+
+
+def _area(b) -> int:
+    return (b[2] - b[0]) * (b[3] - b[1])
+
+
+def _inter(a, b) -> int:
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
 def _layout_boxes(
     session: ort.InferenceSession,
     input_name: str,
@@ -190,7 +242,20 @@ def _layout_boxes(
     size: int,
     inner: int | None = None,
 ) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """The model's regions, as (class label, box in *ca_img*'s px).  With *inner* the page is drawn that big in the
+    """The model's regions, as (class label, box in *ca_img*'s px)."""
+    return [(label, box) for label, box, _ in _scored_boxes(session, input_name, ca_img, size, inner)]
+
+
+def _scored_boxes(
+    session: ort.InferenceSession,
+    input_name: str,
+    ca_img: np.ndarray,
+    size: int,
+    inner: int | None = None,
+    overlap: float = 0.1,
+) -> list[tuple[str, tuple[int, int, int, int], float]]:
+    """The model's regions, as (class label, box in *ca_img*'s px, confidence), the most confident first; of two that
+    share more than *overlap* of their union the less confident goes.  With *inner* the page is drawn that big in the
     middle of the model's square of *size*, instead of filling it."""
     inner = inner or size
     im = _letterbox(ca_img, (inner, inner))[0]
@@ -203,7 +268,7 @@ def _layout_boxes(
     predictions = session.run(None, {input_name: im})
     predictions = torch.from_numpy(predictions[0])
     predictions = _nms_yolov8(
-        predictions, conf_thres=0.01, iou_thres=0.1, max_det=2000, agnostic=True
+        predictions, conf_thres=0.01, iou_thres=overlap, max_det=2000, agnostic=True
     )[0]
 
     im_height, im_width = ca_img.shape[:2]
@@ -212,7 +277,7 @@ def _layout_boxes(
     w_trans, h_trans = w_trans + edge, h_trans + edge
 
     found = []
-    for bbox, pred_class in zip(predictions[:, :4], predictions[:, -1]):
+    for bbox, conf, pred_class in zip(predictions[:, :4], predictions[:, 4], predictions[:, -1]):
         x0, y0, x1, y1 = torch.round(bbox)
         x0 = int(floor((x0.item() - w_trans) * im_width / w_ratio))
         y0 = int(floor((y0.item() - h_trans) * im_height / h_ratio))
@@ -224,8 +289,55 @@ def _layout_boxes(
 
         if x1 <= x0 or y1 <= y0:
             continue
-        found.append((LAYOUT_CLASSES.get(int(pred_class.item()), "unknown"), (x0, y0, x1, y1)))
+        found.append((LAYOUT_CLASSES.get(int(pred_class.item()), "unknown"), (x0, y0, x1, y1), conf.item()))
     return found
+
+
+def _grid(size: int) -> tuple[np.ndarray, np.ndarray]:
+    """What a YOLOv8 export has fixed in it for a square of *size*: its cells' middles (1, 2, n) and strides (1, n)."""
+    points, strides = [], []
+    for s in (8, 16, 32):
+        y, x = np.meshgrid(np.arange(size // s) + 0.5, np.arange(size // s) + 0.5, indexing="ij")
+        points.append(np.stack([x.ravel(), y.ravel()]))
+        strides.append(np.full(x.size, s))
+    return np.concatenate(points, 1)[None].astype(np.float32), np.concatenate(strides)[None].astype(np.float32)
+
+
+def _resized_model(path: str | Path, size: int, new: int) -> bytes:
+    """The YOLOv8 model at *path*, made for a square of *size*, for a square of *new*: the same weights, with the
+    grid and the shapes the export fixed in it redone.  ValueError if it isn't laid out that way."""
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(path))
+    graph = model.graph
+    (points, strides), (new_points, new_strides) = _grid(size), _grid(new)
+    n, new_n = strides.size, new_strides.size
+    tensors = list(graph.initializer) + [a.t for node in graph.node if node.op_type == "Constant"
+                                         for a in node.attribute if a.name == "value"]
+    done = {"points": 0, "strides": 0, "shapes": 0}
+    for t in tensors:
+        dims = tuple(t.dims)
+        if dims not in (points.shape, strides.shape) and not (t.data_type == onnx.TensorProto.INT64 and len(dims) == 1):
+            continue
+        old = numpy_helper.to_array(t)
+        if dims == points.shape and np.array_equal(old, points):
+            value, kind = new_points, "points"
+        elif dims == strides.shape and np.array_equal(old, strides):
+            value, kind = new_strides, "strides"
+        elif len(dims) == 1 and old.size > 1 and old[-1] == n:          # a Reshape's target
+            value, kind = np.append(old[:-1], new_n).astype(np.int64), "shapes"
+        else:
+            continue
+        t.CopyFrom(numpy_helper.from_array(value, t.name))
+        done[kind] += 1
+    if not all(done.values()):
+        raise ValueError(f"not a YOLOv8 export for a {size}-px square: found {done}")
+    for dim in graph.input[0].type.tensor_type.shape.dim[2:]:
+        dim.dim_value = new
+    graph.output[0].type.tensor_type.shape.dim[2].dim_value = new_n
+    del graph.value_info[:]
+    return model.SerializeToString()
 
 
 #: The model can't draw a box taller than 75% of its square (its edges are at most 15 cells of 32 px from the box's
@@ -267,8 +379,12 @@ def _run_layout_detection(
     input_name: str,
     ca_img: np.ndarray,
     size: int = LAYOUT_INPUT_SIZE,
+    small=None,
 ) -> list[tuple[str, tuple[int, int, int, int], Image.Image]]:
     """Detect layout regions on a full page image (BGR numpy).
+
+    *small*, if given, returns a session of the same model for a smaller square (a side in px), or None: a second look
+    then runs on that, not on the full square with a grey border, which takes twice as long.
 
     Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
     """
@@ -276,7 +392,10 @@ def _run_layout_detection(
     tall = TALL * max(size, *ca_img.shape[:2])             # in page px: a smaller page isn't enlarged
     if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
         inner = int(size * TALL_INNER) // 32 * 32
-        found = _lengthen(found, _layout_boxes(session, input_name, ca_img, size, inner), tall)
+        shrunk = small(inner) if small else None
+        again = (_layout_boxes(shrunk, input_name, ca_img, inner) if shrunk is not None
+                 else _layout_boxes(session, input_name, ca_img, size, inner))
+        found = _lengthen(found, again, tall)
 
     layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
     return [(label, box, layout_img.crop(box)) for label, box in found]
@@ -466,6 +585,36 @@ def _resolve_model_path(
     )
 
 
+@lru_cache(maxsize=None)
+def layout_model_id(path: str) -> str:
+    """A layout model file by its name and content (``name.onnx@`` and the first 12 of its sha256): what outputs
+    record, the same on every machine."""
+    import hashlib
+
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"Model file not found: {p}")
+    if p.suffix != ".onnx":
+        raise ValueError(f"{p.name}: a layout model is an ONNX file (from a YOLO checkpoint: yolo export format=onnx imgsz=1280)")
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return f"{p.name}@{h.hexdigest()[:12]}"
+
+
+def _check_labels(session, path) -> None:
+    """Refuse a layout model whose own list of labels (which a YOLO export carries) isn't American Stories'."""
+    import ast
+
+    try:
+        names = ast.literal_eval(session.get_modelmeta().custom_metadata_map["names"])
+    except (AttributeError, KeyError, SyntaxError, ValueError):
+        return                                             # a file without one: nothing to check
+    if dict(names) != LAYOUT_CLASSES:
+        raise ValueError(f"{Path(path).name} has other labels than American Stories' layout model: {names}")
+
+
 #: ONNX Runtime errors that mean the model file itself is bad: retrying the
 #: session on another provider can't help. Not exhaustive: an unsupported IR
 #: version raises a plain Fail, which is retried on CPU and fails there too.
@@ -501,6 +650,12 @@ class AsYoloDetector(Detector):
         ONNX Runtime build has it (``onnxruntime-gpu``), then CPU; if the CUDA
         session fails to start, the detector logs why and uses CPU.  A list
         given here is used as is.
+    weak_boxes : WeakBoxes or bool, optional
+        For a layout model that gives many unsure boxes (the YOLOv8m tuned on corrected boxes, given as
+        *layout_model*): keep the sure ones, and unsure ones only where little is covered
+        (:class:`WeakBoxes`; True for its values).  Default off: every box from confidence 0.01, as the
+        American Stories model needs.  With it a tall column isn't looked at a second time, as in the trial that
+        measured it.  Unsure regions carry ``source="weak"``.
     """
 
     # AS's boxes are already the units (articles, headlines, bylines, ads).
@@ -518,7 +673,9 @@ class AsYoloDetector(Detector):
         skip_lines: bool = False,
         threads: int | None = 1,
         providers: list[str] | None = None,
+        weak_boxes: WeakBoxes | bool | None = None,
     ):
+        self._weak_boxes = WeakBoxes() if weak_boxes is True else weak_boxes or None
         self._skip_lines = skip_lines
         opts = ort.SessionOptions()
         if threads is not None:
@@ -530,7 +687,8 @@ class AsYoloDetector(Detector):
             providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
                          if p in available] or None
 
-        def session(path):
+        def session(path, model=None, opts=opts):         # *model*: its bytes, when they aren't the file's
+            model = str(path) if model is None else model
             # CUDA listed by the build doesn't mean it starts (missing CUDA/cuDNN
             # libraries, no device); some of those failures are a native Fail
             # that skips ORT's own CPU fallback. When CUDA was our pick, not the
@@ -538,13 +696,13 @@ class AsYoloDetector(Detector):
             # broken model file is never retried (it would fail on CPU too and
             # hide the real error).
             try:
-                return ort.InferenceSession(str(path), sess_options=opts, providers=providers)
+                return ort.InferenceSession(model, sess_options=opts, providers=providers)
             except Exception as e:  # noqa: BLE001  (ORT's native errors share no base class)
                 if (not (auto and providers and providers[0] == "CUDAExecutionProvider")
                         or type(e).__name__ in _MODEL_ERRORS):
                     raise
                 try:
-                    cpu = ort.InferenceSession(str(path), sess_options=opts,
+                    cpu = ort.InferenceSession(model, sess_options=opts,
                                                providers=["CPUExecutionProvider"])
                 except Exception as e2:  # noqa: BLE001
                     raise e2 from e
@@ -559,9 +717,18 @@ class AsYoloDetector(Detector):
 
         logger.info("Loading layout model from %s", layout_path)
         self._layout_session = session(layout_path)
+        if layout_model is not None:
+            _check_labels(self._layout_session, layout_path)
         self._layout_input_name, self._layout_input_size = _model_input_spec(
             self._layout_session, LAYOUT_INPUT_SIZE
         )
+        self._layout_path, self._session = layout_path, session
+        self._small_opts = ort.SessionOptions()
+        if threads is not None:
+            self._small_opts.intra_op_num_threads = threads
+            self._small_opts.inter_op_num_threads = 1
+        self._small_opts.enable_cpu_mem_arena = False      # ~0.2 GB less in each layout worker, and no slower
+        self._small_sessions: dict[int, ort.InferenceSession | None] = {}
 
         if not skip_lines:
             line_path = _resolve_model_path(
@@ -572,6 +739,20 @@ class AsYoloDetector(Detector):
             self._line_input_name, self._line_input_size = _model_input_spec(
                 self._line_session, LINE_INPUT_SIZE
             )
+
+    def _small_layout_session(self, size: int) -> ort.InferenceSession | None:
+        """The layout model for a square of *size*, made when first needed; None if it can't be (the second look at
+        tall columns then runs on the full square: slower, and its boxes can differ by a few px)."""
+        if size not in self._small_sessions:
+            try:
+                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, size),
+                                     self._small_opts)
+            except Exception as e:  # noqa: BLE001 - no onnx, another kind of model: the full square always works
+                logger.warning("AS-YOLO: no %d-px copy of %s (%s); tall columns take a full second look",
+                               size, Path(self._layout_path).name, e)
+                made = None
+            self._small_sessions[size] = made
+        return self._small_sessions[size]
 
     def detect(self, image: Image.Image) -> PageLayout:
         """Detect layout regions and text lines in a newspaper page image.
@@ -596,12 +777,22 @@ class AsYoloDetector(Detector):
             img_array = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
 
         # Layout detection
-        layout_crops = _run_layout_detection(
-            self._layout_session,
-            self._layout_input_name,
-            img_array,
-            self._layout_input_size,
-        )
+        weak: set[int] = set()
+        if self._weak_boxes is None:
+            layout_crops = _run_layout_detection(
+                self._layout_session,
+                self._layout_input_name,
+                img_array,
+                self._layout_input_size,
+                self._small_layout_session,
+            )
+        else:
+            picked = self._weak_boxes.pick(_scored_boxes(
+                self._layout_session, self._layout_input_name, img_array, self._layout_input_size,
+                overlap=self._weak_boxes.overlap))
+            page = Image.fromarray(cv2.cvtColor(img_array, cv2.COLOR_BGR2RGB))
+            layout_crops = [(label, box, page.crop(box)) for label, box, _ in picked]
+            weak = {i for i, (_, _, w) in enumerate(picked) if w}
         logger.info("Detected %d layout regions", len(layout_crops))
 
         # Line detection (skip for region-mode recognizers on CPU)
@@ -639,6 +830,7 @@ class AsYoloDetector(Detector):
                     label=class_label,
                     lines=lines,
                     confidence=1.0,  # Already passed NMS threshold
+                    source="weak" if layout_idx in weak else "",
                 )
             )
 

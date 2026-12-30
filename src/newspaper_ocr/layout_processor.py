@@ -426,6 +426,96 @@ def headline_spans(regions: list[Region]) -> dict[int, list[int]]:
     return out
 
 
+#: :func:`heading_rows`: a row of the page's heading may be this tall at most (share of the text's height on the page)...
+HEADING_ROW = 0.05
+#: ...and may dip this share of its own height into the text below it (a page scanned a little askew).
+HEADING_DIP = 0.5
+#: Labels that show a row at the top of the page to be its heading and not a story's.
+HEADING_LABELS = frozenset({"abandon", "header", "newspaper_header", "page_number", "number", "masthead"})
+#: How far under a row the columns it stands over may start (share of the text's height).
+HEADING_REACH = 0.1
+
+
+def _over_columns(r: Region, below: list[Region], reach: float) -> bool:
+    """Whether *r* stands over two columns: two boxes side by side that start within *reach* under it."""
+    under = [b for b in below if b.bbox.y0 - r.bbox.y1 <= reach and _x_overlaps(r, b)]
+    return any(not _x_overlaps(a, b) for k, a in enumerate(under) for b in under[k + 1:])
+
+
+def heading_rows(regions: list[Region]) -> list[list[int]]:
+    """The rows of the page's heading (its number, name and date line), top first, each left to right, as indices into
+    *regions*.
+
+    Detectors box a heading in pieces, and each piece, being above some column, is read just before that column: in the
+    middle of the text.  A row belongs to the heading when nothing on the page is beside it or above it but the rows
+    already taken, it is low, and either all its boxes have a heading's label (:data:`HEADING_LABELS`; the first row
+    only) or one of its boxes stands over two columns and the row has a heading's label or follows a heading row (the
+    date line under the paper's name).  The first row that isn't one ends the heading, so headlines at the tops of
+    columns stay with their columns.
+    """
+    left = sorted(range(len(regions)), key=lambda i: (regions[i].bbox.y0, regions[i].bbox.x0))
+    if len(left) < 2:
+        return []
+    tall = max(r.bbox.y1 for r in regions) - min(r.bbox.y0 for r in regions)
+    rows: list[list[int]] = []
+    while left:
+        row = [left[0]]
+        rest = left[1:]
+        # what stands beside the row, down to the first blank line across the page
+        while True:
+            foot = max(regions[i].bbox.y1 for i in row)
+            more = [i for i in rest
+                    if regions[i].bbox.y0 < foot - HEADING_DIP * min(regions[j].bbox.height for j in row)]
+            if not more:
+                break
+            row += more
+            rest = [i for i in rest if i not in more]
+            if max(regions[i].bbox.height for i in more) > HEADING_ROW * tall:
+                return rows
+        if not rest or max(regions[i].bbox.height for i in row) > HEADING_ROW * tall:
+            break
+        named = [regions[i].label in HEADING_LABELS for i in row]
+        across = any(_over_columns(regions[i], [regions[j] for j in rest], HEADING_REACH * tall) for i in row)
+        if not (all(named) if not rows and not across else across and (rows or any(named))):
+            break
+        rows.append(sorted(row, key=lambda i: regions[i].bbox.x0))
+        left = rest
+    return rows
+
+
+#: :func:`photo_captions`: a caption is at most this wide, as a share of its picture, plus...
+CAPTION_WIDER = 1.1
+#: ...at most this tall, as a share of its picture's height, and starts within this many of its own heights under it.
+CAPTION_TALL, CAPTION_NEAR = 0.25, 1.5
+
+
+def photo_captions(regions: list[Region]) -> list[int]:
+    """Boxes of running text that are captions by their place, as indices into *regions*: right under a picture, no
+    wider than it, a few lines tall, and wider than a column of text.
+
+    Such a box, with a label of running text, looks like a banner to the reading order: it closes every column the
+    picture stands in, so the columns that go on below the picture are read after ones further right.  A box a column
+    wide closes nothing, and may be the column going on: it is left alone.
+    """
+    body = [r.bbox.width for r in regions if role(r.label) == BODY]
+    if not body:
+        return []
+    column = float(np.median(body))
+    pictures = [r.bbox for r in regions if r.label in FLOAT_LABELS and r.label not in CAPTION_LABELS]
+    out = []
+    for i, r in enumerate(regions):
+        b = r.bbox
+        if role(r.label) != BODY or b.width < 1.4 * column:
+            continue
+        for p in pictures:
+            slack = (CAPTION_WIDER - 1) / 2 * p.width
+            if (b.x0 >= p.x0 - slack and b.x1 <= p.x1 + slack and b.height <= CAPTION_TALL * p.height
+                    and -0.5 * b.height <= b.y0 - p.y1 <= CAPTION_NEAR * b.height):
+                out.append(i)
+                break
+    return out
+
+
 def reading_order(boxes: np.ndarray, floats: np.ndarray | None = None,
                   captions: np.ndarray | None = None) -> list[int]:
     """Reading order of page regions, as indices into *boxes* (x0, y0, x1, y1).
@@ -611,9 +701,10 @@ class LayoutProcessor:
 
     #: As ``overlaps``: off for a LayoutProcessor pickled before it existed.
     span_headlines = False
+    page_order = False
 
     def __init__(self, enabled: bool = True, confidence_thresh: float = 0.5,
-                 overlaps: str = "merge", span_headlines: bool = False) -> None:
+                 overlaps: str = "merge", span_headlines: bool = False, page_order: bool = False) -> None:
         if overlaps not in ("merge", "keep"):
             raise ValueError(f'overlaps must be "merge" or "keep"; got {overlaps!r}')
         self.enabled = enabled
@@ -626,13 +717,17 @@ class LayoutProcessor:
         #: A headline closes the section above every column that starts right
         #: below it, even one it covers little of (:func:`headline_spans`).
         self.span_headlines = span_headlines
+        #: The page's own heading is read first, a row at a time (:func:`heading_rows`), and a wide caption under a
+        #: picture doesn't break the columns around it (:func:`photo_captions`).
+        self.page_order = page_order
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
-    def process(self, layout: PageLayout) -> PageLayout:
-        """Run the full post-processing pipeline and return the (mutated) layout."""
+    def process(self, layout: PageLayout, gaps: list[Region] | None = None) -> PageLayout:
+        """Run the full post-processing pipeline and return the (mutated) layout.  With *gaps* (and ``overlaps="keep"``),
+        these regions fill the columns' gaps, and none are looked for."""
         if not self.enabled:
             return layout
 
@@ -647,8 +742,9 @@ class LayoutProcessor:
             # for finding columns, but not as covering a gap, so one that step
             # 7 will drop can't hide the text under it.
             kept = {id(r) for r in self._drop_empty_overlaps(regions, layout.lines_detected)}
-            regions = self._fill_column_gaps(regions, layout.width, layout.height, layout.image,
-                                             not_covering={id(r) for r in regions} - kept)
+            regions = (regions + gaps if gaps is not None else
+                       self._fill_column_gaps(regions, layout.width, layout.height, layout.image,
+                                              not_covering={id(r) for r in regions} - kept))
         else:
             regions = self._deduplicate(regions)
             regions = self._fill_column_gaps(regions, layout.width, layout.height,
@@ -960,6 +1056,17 @@ class LayoutProcessor:
         boxes = np.asarray([_bbox_tuple(r) for r in regions], dtype=float)
         floats = np.asarray([r.label in FLOAT_LABELS for r in regions])
         captions = np.asarray([r.label in CAPTION_LABELS for r in regions])
+        if self.page_order:
+            under = photo_captions(regions)
+            floats[under] = captions[under] = True
+            first = [i for row in heading_rows(regions) for i in row]
+            if first:
+                rest = [i for i in range(len(regions)) if i not in set(first)]
+                return [regions[i] for i in first] + self._sorted([regions[i] for i in rest], boxes[rest],
+                                                                  floats[rest], captions[rest])
+        return self._sorted(regions, boxes, floats, captions)
+
+    def _sorted(self, regions, boxes, floats, captions) -> list[Region]:
         if self.span_headlines:                 # each headline as wide as the columns under it, and above them all
             for h, under in headline_spans(regions).items():
                 boxes[h, 0] = min(boxes[h, 0], boxes[under, 0].min())

@@ -861,7 +861,7 @@ newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ --ser
 ```
 
 Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
-`--concurrency`). **Scale.** The profile reads crops at 1×. Low-resolution collections like Dangerous Press (pages about 2,100 px wide, body type about 15 px tall) should use `--scale 2` (+2.6 type F1 on DP), or `--scale auto` once its measurement is fast enough. `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR detection alone (word boxes at least 1.5× as wide as tall; no recognizer) on windows of up to 1024 px square of the page's 3 largest article regions (ads and display blocks read larger type), once per issue folder (`measure_per`), in `--measure-workers` processes of their own (2). Layout workers are single-threaded at about 1.6 GB each, and `--layout-only` warns when workers × memory exceeds the Slurm job's limit. It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
+`--concurrency`). **Scale.** The profile reads crops at 1×. Low-resolution collections like Dangerous Press (pages about 2,100 px wide, body type about 15 px tall) should use `--scale 2` (+2.6 type F1 on DP), or `--scale auto` once its measurement is fast enough. `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR detection alone (word boxes at least 1.5× as wide as tall; no recognizer) on windows of up to 1024 px square of the page's 3 largest article regions (ads and display blocks read larger type), once per issue folder (`measure_per`), in `--measure-workers` processes of their own (2). Layout workers are single-threaded at about 2.3 GB each, and `--layout-only` warns when workers × memory exceeds the Slurm job's limit. It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
 pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs less 4). Pages stream:
 - each page's crops go to the server as soon as its layout is done
 - up to `--pages-in-flight` pages (64) are on their way at once, with 384 requests in flight
@@ -943,7 +943,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`, `furniture`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -969,6 +969,39 @@ back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
 crops, so crop shards must be made with the same value.
 
+**Print in two boxes** (`join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`; all off until tested on more
+newspapers): the layout keeps every box as detected, so print inside two of them is read twice. Four settings, each its
+own, for use together:
+
+- `join_boxes` (`--join-boxes`): of two article, ad, table or caption boxes, the smaller goes when 70% of it is inside
+  the larger, which grows to take in what stuck out (not over the next column, nor over a third box). The smaller of
+  two heading boxes goes when 80% of it is inside the larger.
+- `gaps_first` (`--gaps-first`): the gaps the layout fills in columns are found from the boxes as detected. Without it, a
+  box that `join_boxes` takes out can be the one that showed how wide a column is, and the gap under it is then filled
+  too narrow and cuts off the lines. It does nothing without `join_boxes`.
+- `mask_owned` (`--mask-owned`): print that two regions still share is whited out of one's crop, where the cut runs
+  through blank paper (elsewhere both keep it). A filled gap gives way to a detected box, a body to a heading, and a
+  larger box to a smaller one; a region with under 4% of its ink left goes. It does what `mask_nested` does, by its own
+  test of the edges, so `mask_nested` adds nothing to it.
+- `read_mastheads` (`--read-mastheads`): mastheads and running headers are read, each an article of its own; page numbers
+  aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
+
+They need only the boxes and the page image, never LoC's words. They change the articles and crops, so crop shards must
+be made with the same values. An output records those that are on.
+
+**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
+YOLO model that has American Stories' labels; a file with other labels is refused. A YOLO checkpoint becomes such a file
+with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop shards record the file's name and the start
+of its sha256, not its path, so the CPU and GPU halves can keep it in different places, but both need it.
+
+`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are those
+of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
+0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
+the boxes kept so far and it holds more than half of none of them. With `mask_owned`, a weak box gives way to a sure
+one whatever their sizes. Without `weak_boxes` the tuned model's boxes overlap far too much. The published model has
+other confidences, so don't use `weak_boxes` with it. With it on, a column over 70% of the page's height isn't looked
+at a second time, as in the trial that measured these values.
+
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
 half of. A centred headline over three columns can cover the middle one and a fifth of the others, so on a page of
@@ -982,6 +1015,16 @@ headline: it then joins as before). A byline or centred deck that stands alone b
 headings side by side there are the columns' own. A headline that moves to another article this way is still whited out
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
+
+**The page's heading first** (`page_order`, off until tested on more pages; `--page-order`, `Pipeline(page_order=True)`):
+the detectors box a page's heading (its name, date line and number) in pieces, and the reading order put each piece just
+before the column under it, so it was read in the middle of the text. With this on, the low rows at the very top of the page come
+first, each left to right, when they carry a heading's label or stand over two columns; the first row that doesn't ends the
+heading, so headlines at the tops of columns stay with them. It also takes a box of running text right under a picture,
+wider than a column and no wider than the picture, for its caption, so it no longer closes the columns the picture
+stands in. On 137 pages not used to design it (90 Chronicling America, 47 Dangerous Press; two detectors) it changed 70
+layouts; a blind AI check of the scans preferred the new order in 53, the old in 2, and found no difference in 15,
+mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from newspaper_ocr import repetition
@@ -265,3 +267,105 @@ def test_an_at_inside_bold():
 def test_a_wrapper_outside_math_does_not_glue_words():
     assert to_plain("\\textbf{Sunday}Rev. J", strict=True) == "Sunday Rev. J"
     assert to_plain("\\textbf{Sunday}\\textbf{Rev.} J", strict=True) == "Sunday Rev. J"
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("# # # NEWS OF THE WEEK", "NEWS OF THE WEEK"), ("## # Heading", "Heading"), ("# #1 TEAM", "#1 TEAM"),
+    ("# # #", "# # #"),                                                             # a divider is print
+    ("again**Hon.**John Smith", "again Hon. John Smith"), ("Received $58.00**Mr. Hill", "Received $58.00 Mr. Hill"),
+    ('"**Hello**" he said', '"Hello" he said'), ('He said "**Hello**" to all', 'He said "Hello" to all'),
+    ('"Come in."**Frank left', '"Come in." Frank left'), ("with us.***Miss Hill*** left", "with us. Miss Hill left"),
+    ("York.**Mrs. Dixon is visiting her sister this week. Who is that fellow?**Mr. B",
+     "York. Mrs. Dixon is visiting her sister this week. Who is that fellow? Mr. B"),
+    ("free. ***Warden Temple, No. 16, met with them.***Mrs. Nora came",
+     "free. Warden Temple, No. 16, met with them. Mrs. Nora came"), ("a ***B.***Sc. degree", "a B.Sc. degree"),
+    ("the **N**ew York", "the New York"), ("**Boy**s wanted", "Boys wanted"), ("**10**c a pound", "10c a pound"),
+])
+def test_strict_markdown_in_one_pass(raw, want):
+    assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("# # 12 Main St.", "# 12 Main St."), ("# # **12** Main St.", "# 12 Main St."),
+    ("**# 12 Main St.**", "# 12 Main St."), ("*Notice*\nSmith**", "Notice\nSmith**"),
+    ("*Daily* **Daily except Sunday.", "Daily **Daily except Sunday."),
+    ("8:30**Daily except Sunday.", "8:30**Daily except Sunday."),
+    ('"**Trade unions are here', '" Trade unions are here'),                         # as before
+])
+def test_strict_markdown_keeps_printed_marks(raw, want):
+    assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("left, right, space", [
+    ("Trenton, N. J.", "Mrs. Hill", True), ("at 8 p. m.", "Messrs. Lee", True), ("saw Mr. Alexander.", "I heard", True),
+    ("new robes.", "A meeting", True), ("ill in bed.", "M. Samuel", True), ("at the carnival.", "L. H. Hill", True),
+    ("stood there.", "'Mr. Hill", True), ("the game.", '"Penrod" is', True), ("at the church.", "11 a. m.", True),
+    ("of Tamaqua.", "spending a week", True),
+    ("Lee, B.", "Sc. of", False), ("Lee, D.", "D. of", False), ("cost 3.", "50 each", False), ("Hill.", "'s", False),
+    ("J", "ohn went", False),
+])
+def test_three_stars_between_items(left, right, space):
+    want = left + " " * space + right
+    for raw in (f"***{left}***{right}", f"{left}***{right}***"):                     # either side of a pair
+        assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+
+
+def test_bold_inside_a_word_stays_one_word():
+    for raw, want in (("the **Sun**day paper", "the Sunday paper"), ("**Wash**ington", "Washington"),
+                      ("Shame **you**; no", "Shame you; no")):
+        assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Palmyra, N. J.***Mrs. Amos Brown is ill.** Mr. Lee", "Palmyra, N. J. Mrs. Amos Brown is ill. Mr. Lee"),
+    ("moving slowly.****Mr. and Mrs. Lee", "moving slowly. Mr. and Mrs. Lee"),
+    ("**Slowly.****Mr. Lee**", "Slowly. Mr. Lee"),
+    ("'over there.'**Mr. and Mrs. Lee", "'over there.' Mr. and Mrs. Lee"),
+    ("Mr. Hill of Tamaqua.**spending several weeks", "Mr. Hill of Tamaqua. spending several weeks"),
+    ("ill at 12 Main street.*Mr. Anthony* is", "ill at 12 Main street. Mr. Anthony is"),
+    ("Rev. J. Jordan,*D.D.*", "Rev. J. Jordan, D.D."),
+    ("'**Hello**' he said", "'Hello' he said"), ("at 8 **p.**m. today", "at 8 p.m. today"),       # not split
+    ('he said "*Hello*" and (*sic*).', 'he said "Hello" and (sic).'), ("a B.***Sc. degree", "a B.***Sc. degree"),
+])
+def test_stars_of_other_lengths_between_items(raw, want):
+    assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("These***lands***the state board", "These lands the state board"),
+    ("from their eyes***neither shall*** he", "from their eyes neither shall he"),
+    ('"***and God shall wipe tears from their eyes***neither shall', '"and God shall wipe tears from their eyes neither shall'),
+    ("an LL.***D.*** degree", "an LL.D. degree"), ("Lee, M.***Ed.***", "Lee, M.Ed."), ("e.***g.*** this", "e.g. this"),
+    ("the ***Sun***day paper", "the Sunday paper"), ("a B.***Sc***. degree", "a B.Sc. degree"),
+    ("a Ph.***D.*** degree", "a Ph.D. degree"), ("at 8 p.*m.* today", "at 8 p.m. today"),
+    ("8:30 a.m.***Boston\n***Daily except Sunday.", "8:30 a.m.***Boston\n***Daily except Sunday."),
+    ("8:30 a.m.****Boston\n****Daily except Sunday.", "8:30 a.m.****Boston\n****Daily except Sunday."),
+    ("Arr.**daily\n*Sunday only. **daily except Sunday.", "Arr.**daily\n*Sunday only. **daily except Sunday."),
+])
+def test_stars_inside_words_degrees_and_timetables(raw, want):
+    assert to_plain(raw, strict=True) == want
+
+
+def test_stars_after_a_very_long_word_are_quick():
+    start = time.monotonic()
+    to_plain("a" * 40_000 + "**B " + "x.***Mr. " * 2_000, strict=True)
+    to_plain(("a" * 20 + "**B") * 4_000, strict=True)
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("raw", [
+    "2 Carats... $100 ½ Carats... $45", "1 Carat... 75 ¾ Carats... 60", "1 Gal. $1.00 ½ Gal. .60", "$6.00 ¼ Cord $3.50",
+    "1 mile 200.00 ½ mile 125.00", "Drum 200 ½ Pts.",
+])
+def test_a_fraction_that_starts_the_next_line_of_a_price_list(raw):
+    assert to_plain(raw, strict=True) == raw == to_plain(raw)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("$.22 ½ lb.", "$.22½ lb."), ("8.57 ½ cwt.", "8.57½ cwt."), ("$1.12 ½ yd.", "$1.12½ yd."), ("12 ½ c lb.", "12½ c lb."),
+    ("a 2 ½ Carat stone", "a 2½ Carat stone"), ("weighs 147 ¼ lbs.", "weighs 147¼ lbs."), ("5 ½ miles", "5½ miles"),
+    ("75 ½ cords of wood", "75½ cords of wood"), ("cotton 200 ½ pts. up", "cotton 200½ pts. up"),
+    ("Apply to 811 ½ West", "Apply to 811½ West"), ("$2 ½ million", "$2½ million"), ("$1.12 ½ lb.", "$1.12½ lb."),
+])
+def test_a_fraction_that_belongs_to_its_number(raw, want):
+    assert to_plain(raw, strict=True) == want

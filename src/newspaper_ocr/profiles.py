@@ -18,6 +18,10 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 #: Settings that mean nothing without a server (not recorded with ``reader="local"``).
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
+#: Settings recorded only where they are on, or changed.
+ADDED = ("furniture", "page_order", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model",
+         "weak_boxes")
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -67,6 +71,15 @@ class Profile:
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
+    page_order: bool = False                    # the page's heading first; a wide caption doesn't break the columns
+    # against reading print twice (newspaper_ocr.print_once); each recorded only where it is set
+    join_boxes: bool = False                    # boxes on the same print put together before the layout is made
+    gaps_first: bool = False                    # with join_boxes: columns' gaps found from the boxes as detected
+    mask_owned: bool = False                    # print two regions show whited out of one's crop (covers mask_nested)
+    read_mastheads: bool = False                # mastheads and running headers read, not page numbers
+    # another layout model with American Stories' labels; each recorded only where it is set
+    layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
+    weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -107,23 +120,33 @@ class Profile:
             raise ValueError(f"unknown profile settings {sorted(bad)}")
         return replace(self, **kw)
 
+    def layout_model_id(self) -> str:
+        """*layout_model* by name and content, or "" for the American Stories one."""
+        if not self.layout_model:
+            return ""
+        from newspaper_ocr.detectors.as_yolo import layout_model_id
+        return layout_model_id(self.layout_model)
+
     def settings(self) -> dict:
         """Every value, and which differ from the named profile's."""
         base = PROFILES.get(self.name)
         changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
         out = dict(asdict(self), changed=changed)
+        if self.layout_model:                              # not where it lies on this machine
+            out["layout_model"] = changed["layout_model"] = self.layout_model_id()
         # "reader" as it was before there was another; a server's own settings only where there is one
         for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
             del out[k]
             changed.pop(k, None)
-        if not self.furniture and "furniture" not in changed:      # nor this: every output would change
-            del out["furniture"]
+        for k in ADDED:                                    # nor these where they are off: every output would change
+            if not out[k] and k not in changed:
+                del out[k]
         return out
 
     def pipeline(self) -> dict:
         """The ``pipeline`` block of the site JSON."""
         return dict(profile=self.name, version=self.version,
-                    layout_model="American Stories YOLO (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
+                    layout_model=(self.layout_model_id() or "American Stories YOLO") + " (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
                     word_model=f"docTR {self.det_arch} + {self.reco_arch.split('@')[0].removeprefix('hf:')}",
                     settings=self.settings())
 
@@ -173,10 +196,17 @@ PROFILES = {
     # blanked regions had real words), and taking bold out no longer glues two words ("**Sunday**Rev.", 58 of 10,487).
     # 2026-12-30k: the "@" between two prices, which GLM reads as \textcircled ("$4.80@7.10", not "$4.807.10"); one more message of the model's.
     # 2026-12-30l: no "@" in lines of futures or beside "9 11-16"; more of the real ones ("63% @ 64%").
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30l"),
+    # 2026-12-30m: nested heading marks ("# # News") go at once; "again**Hon.**John" and "us.***Miss" keep a space (704
+    # joins on DP); a picture note the model wrote twice in a row goes whole.
+    # 2026-12-30n: the second look at tall columns runs on a 896-px copy of the layout model, in half the time (boxes
+    # move by a few px); a passage of 15+ words read twice goes though one word, not a number, was misread.
+    # 2026-12-30o: a space also where "***" stood after an initial or before a one-letter word, an initial, a number or
+    # a small letter ("N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").
+    # 2026-12-30p: a price and the fraction that starts the next line stay apart ("$100 ½ Carats", not "$100½ Carats").
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30p"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30l", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30p", furniture=True),
 }
 
 

@@ -15,6 +15,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 from newspaper_ocr import verdict
 from newspaper_ocr.verdict import (HEADINGS, PICTURES, norm_word, drop_tokens, find_spills, foreign_fixes,  # noqa: F401
@@ -27,6 +28,70 @@ def _words_of(words_doc: dict, i: int):
         if r.get("i") == i:
             return r
     return None
+
+
+def _tokens(parts: list) -> list[tuple[list[int], str]]:
+    """The text's tokens that a region's words are placed as, in order: (their indices, the token).  *parts* are the
+    words as (as printed, which half of a word hyphenated across lines or None, that whole word); the two halves of one,
+    side by side, are one token, as :func:`~newspaper_ocr.page_checks.parse_alto` has it."""
+    out, k = [], 0
+    while k < len(parts):
+        printed, half, whole = parts[k]
+        n = 2 if half == 1 and k + 1 < len(parts) and parts[k + 1][1:] == (2, whole) else 1
+        out.append((list(range(k, k + n)), whole if n == 2 else printed))
+        k += n
+    return out
+
+
+def _word_tokens(ws: list) -> list[tuple[list[int], str]]:
+    """:func:`_tokens` of words.json words, which give the whole word on both halves and not which half each is."""
+    parts, half = [], 0
+    for w in ws:
+        whole = w[6] if len(w) > 6 else None
+        half = 0 if whole is None else 2 if half == 1 and whole == parts[-1][2] else 1
+        parts.append((w[4], half or None, whole))
+    return _tokens(parts)
+
+
+def _string_tokens(strings: list) -> list[tuple[list[int], str]]:
+    """:func:`_tokens` of a TextBlock's Strings (:func:`_alto_blocks`)."""
+    return _tokens([(c, {"HypPart1": 1, "HypPart2": 2}.get(st), whole) for _, c, st, _, whole in strings])
+
+
+def _two_words(tokens: list, printed: list, plain: list) -> dict:
+    """Pairs of halves that aren't one hyphenated word but two words with bold marks between them, cut at a line's end
+    ("night" / ".***The", read as "night.***The"): {index of the first half: (what its box holds, what the second's
+    does)}, each a list of (word, which half of a hyphenated word or None, that whole word).  The cut stays where it
+    was: "Cha" / "pel.**The" is "Cha" / "pel." "The", with "Chapel." still hyphenated.  *tokens* are
+    :func:`_word_tokens` or :func:`_string_tokens`, *printed* the words as printed (a stored whole word can lack its
+    last punctuation mark)."""
+    from newspaper_ocr.formatters.alto import _pair_cut
+    count = lambda t: sum(c.isalnum() for c in t)
+    joined = ["".join(printed[k] for k in ks) for ks, _ in tokens]
+    out = {}
+    for g, p in align_plain(joined, plain) or []:
+        ks = tokens[g[0]][0]
+        if len(g) != 1 or len(ks) != 2 or len(p) != 2 or not re.search(r"\*\*|__", joined[g[0]]):
+            continue
+        a, b, one, two = count(printed[ks[0]]), count(printed[ks[1]]), count(p[0]), count(p[1])
+        if not a or not b or a + b != one + two:
+            continue
+        if a == one:
+            out[ks[0]] = [(p[0], None, None)], [(p[1], None, None)]
+        elif a < one:                                # the first word is the one cut
+            x, y, _ = _pair_cut(p[0], SimpleNamespace(text="x" * a))
+            out[ks[0]] = [(x, 1, p[0])], [(y, 2, p[0]), (p[1], None, None)]
+        else:                                        # the second is
+            x, y, _ = _pair_cut(p[1], SimpleNamespace(text="x" * (a - one)))
+            out[ks[0]] = [(p[0], None, None), (x, 1, p[1])], [(y, 2, p[1])]
+    return out
+
+
+def _word_cut(w: list, parts: list) -> list:
+    """A words.json word made one word per part (:func:`_two_words`), its box cut across."""
+    boxes = _split_box(w[:4], [t for t, *_ in parts]) if len(parts) > 1 else [w[:4]]
+    return [list(bx) + [t] + w[5:6] + ([re.sub(r"^\W+|\W+$", "", whole)] if half else [])
+            for bx, (t, half, whole) in zip(boxes, parts)]
 
 
 def _tail_words(wreg, k: int):
@@ -158,6 +223,25 @@ def _set_contents(alto: str, new: dict) -> str:
     return alto
 
 
+def _string_cut(alto: str, sid: str, parts: list) -> str:
+    """The ALTO with String *sid*, half of a hyphenated word, made one String per part (:func:`_two_words`).  The HYP
+    after it stays only if its last part is still a first half."""
+    from xml.sax.saxutils import quoteattr
+    hyp = "" if parts[-1][1] == 1 else r"(?:\s*<HYP\b[^>]*/>)?"
+    alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*/>)%s' % (re.escape(sid), hyp),
+                  lambda m: re.sub(r'\s+SUBS_(?:TYPE|CONTENT)=(?:"[^"]*"|\'[^\']*\')', "", m[1]), alto, count=1)
+    ids = [sid]
+    if len(parts) > 1:
+        alto, ids = _split_string(alto, sid, [t for t, *_ in parts]), [f"{sid}.{n + 1}" for n in range(len(parts))]
+    else:
+        alto = _set_contents(alto, {sid: parts[0][0]})
+    for x, (_, half, whole) in zip(ids, parts):
+        if half:
+            alto = re.sub(r'<String\b(?=[^>]*\bID=(["\'])%s\1)' % re.escape(x), lambda m: m[0]
+                          + f' SUBS_TYPE="HypPart{half}" SUBS_CONTENT={quoteattr(whole)}', alto, count=1)
+    return alto
+
+
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
@@ -206,7 +290,20 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                     text=text))
                 continue
             plain = new.split()
-            flat = [(li, wi) for li, ln in enumerate((wreg or {}).get("lines", [])) for wi in range(len(ln))]
+            # two words cut at a line's end as if they were one hyphenated word: made two first, on copies
+            lines = [list(ln) for ln in (wreg or {}).get("lines", [])]
+            two = _two_words(_word_tokens(ws), [w[4] for w in ws], plain)
+            at = [(ln, wi) for ln in lines for wi in range(len(ln))]
+            for k in sorted((k + n for k in two for n in (0, 1)), reverse=True):
+                ln, wi = at[k]
+                ln[wi:wi + 1] = _word_cut(ln[wi], two[k][0] if k in two else two[k - 1][1])
+            ws, cut = [w for ln in lines for w in ln], alto
+            for k, parts in _two_words(_string_tokens(strings), [c for _, c, *_ in strings], plain).items():
+                for x, part in zip(strings[k:k + 2], parts):
+                    cut = _string_cut(cut, x[0], part)
+            if cut is not alto:
+                strings = _alto_blocks(cut)[block_of[i]]
+            flat = [(li, wi) for li, ln in enumerate(lines) for wi in range(len(ln))]
             wmap = align_plain([w[4] for w in ws], plain) if ws else []
             smap = align_plain([c for _, c, *_ in strings], plain) if strings else []
             kinds = markup_kinds(text)
@@ -238,7 +335,9 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 continue
             changes.append(dict(region=i, kind="plain", kinds=kinds, text=new, was=text))
             _record_fix(r, "plain")
-            r["text"] = new
+            r["text"], alto = new, cut
+            if wreg is not None:
+                wreg["lines"] = lines
             if not new:                              # nothing but markup: the region goes, its block number kept
                 r["blanked_after"] = True
                 words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
@@ -299,9 +398,12 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
         toks = [norm_word(t) for t in r["text"].split()]
         strings = blocks.get(block_of.get(i))
+        have = [w[4] for w in ws], [c for _, c, *_ in strings or []]
+        if kind == "message":                        # a word hyphenated across lines is one of the text's
+            have = [t for _, t in _word_tokens(ws)], [t for _, t in _string_tokens(strings or [])]
         # either file may have lost the region already (a run interrupted before the page JSON was written)
-        if (wreg is not None and [norm_word(w[4]) for w in ws] != toks) or \
-                (strings is not None and [norm_word(c) for _, c, *_ in strings] != toks):
+        if (wreg is not None and [norm_word(t) for t in have[0]] != toks) or \
+                (strings is not None and [norm_word(t) for t in have[1]] != toks):
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match"))
             return
         changes.append(dict(region=i, kind=kind, text=r["text"]))
@@ -364,7 +466,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
         region_of = {b: i for i, b in block_of.items()}
         found = verdict.message_spans(alto)
-        for bid, (n, spans, hyph) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
+        for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
             if i is None:
                 continue
@@ -373,12 +475,14 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
                 blank(i, r, "message", "message")
                 continue
-            # part of it: the tokens go from all three files, if they are the same tokens in each
+            # part of it: the tokens go from all three files, if they are the same tokens in each (a word hyphenated
+            # across lines is one of them, both its halves)
             wreg = _words_of(words_doc, i)
             ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
             strings = blocks.get(bid) or []
             toks = [norm_word(t) for t in (r.get("text") or "").split()]
-            if hyph or [norm_word(w[4]) for w in ws] != toks or [norm_word(c) for _, c, *_ in strings] != toks:
+            wtoks, stoks = _word_tokens(ws), _string_tokens(strings)
+            if [norm_word(t) for _, t in wtoks] != toks or [norm_word(t) for _, t in stoks] != toks:
                 changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
                 continue
             gone = {k for a, z in spans for k in range(a, z)}
@@ -386,11 +490,11 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             _record_fix(r, "message")
             r["text"] = verdict.drop_tokens(r["text"], gone)
             flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
-            drop = {flat[k] for k in gone}
+            drop = {flat[x] for k in gone for x in wtoks[k][0]}
             wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
                              for li, ln in enumerate(wreg["lines"])]
             wreg["lines"] = [ln for ln in wreg["lines"] if ln]
-            alto = _refit(_drop_strings(alto, [strings[k][0] for k in sorted(gone)]), bid)
+            alto = _refit(_drop_strings(alto, [strings[x][0] for k in sorted(gone) for x in stoks[k][0]]), bid)
     return doc, words_doc, alto, changes
 
 

@@ -22,6 +22,8 @@ SKIP = {"abandon", "figure", "masthead", "newspaper_header", "page_number", "pho
 AD = "cartoon_or_advertisement"
 #: The page's furniture, of those: read when asked for, each an article of its own.
 FURNITURE = {"masthead", "newspaper_header", "page_number"}
+#: The part of it with words worth reading: the layout model puts real headings and notices in these too.
+MASTHEADS = {"masthead", "newspaper_header"}
 #: Labels whose crops are headlines (the article's ``headline`` text).
 OPENS = {"title", "headline"}
 #: Labels that join the article box below them.
@@ -29,12 +31,13 @@ HEADS = {"headline", "title", "author"}
 
 
 def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False,
-             furniture: bool = False) -> list[list]:
+             furniture: bool = False, mastheads: bool = False) -> list[list]:
     """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
     joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
     in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
     deck with no box below stands together.  Tables, captions and (with *ads*) ads are articles of their own;
-    pictures aren't read, nor (without *furniture*) mastheads, running headers and page numbers.  Each article lists its headlines (top first, a byline after a
+    pictures aren't read, nor (without *furniture*) mastheads, running headers and page numbers; *mastheads* reads the
+    first two and not page numbers.  Each article lists its headlines (top first, a byline after a
     headline at the same height) and then its box.
 
     With *span_headlines*, a headline over several columns that start right below it
@@ -47,6 +50,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
         w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
         return w / max(1, min(a.bbox.x1 - a.bbox.x0, b.bbox.x1 - b.bbox.x0))
 
+    read = FURNITURE if furniture else MASTHEADS if mastheads else ()
     bodies = [g for g in regions if g.label == "article"]
     heads = sorted((g for g in regions if g.label in HEADS), key=lambda g: -g.bbox.y1)   # bottom first
     first = {}                     # headline -> the first of the columns it stands over
@@ -74,7 +78,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             owner[id(h)] = owner[id(best[1])] or best[1]
     arts = []
     for g in regions:                                   # reading order of the article boxes and loose items
-        if g.label in SKIP and not (ads and g.label == AD) and not (furniture and g.label in FURNITURE):
+        if g.label in SKIP and not (ads and g.label == AD) and g.label not in read:
             continue
         if g.label in HEADS and owner.get(id(g)) is not None:
             continue
@@ -83,17 +87,29 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     return arts
 
 
-def layout(image, detector=None, processor=None, span_headlines: bool = False):
+def layout(image, detector=None, processor=None, span_headlines: bool = False, join_boxes: bool = False,
+           gaps_first: bool = False, page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
-    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* is the
-    default processor's."""
+    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
+    *page_order* are the default processor's.  With *join_boxes*, boxes on the same print are put together first
+    (:func:`~newspaper_ocr.print_once.join_boxes`); with *gaps_first* too, the gaps in columns are those of the boxes as
+    detected, so that taking a box out can't make a gap narrower, shorter, or lose it."""
     if detector is None:
         from newspaper_ocr.detectors.as_yolo import AsYoloDetector
         detector = AsYoloDetector(skip_lines=True)
     if processor is None:
         from newspaper_ocr.layout_processor import LayoutProcessor
-        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines)
-    return processor.process(detector.detect(image)).regions
+        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines, page_order=page_order)
+    found = detector.detect(image)
+    if not join_boxes:
+        return processor.process(found).regions
+    from dataclasses import replace
+    from newspaper_ocr.print_once import join_boxes as join
+    joined = replace(found, regions=join(found.regions, found.width, found.height, found.image))
+    if not gaps_first:
+        return processor.process(joined).regions
+    gaps = [g for g in processor.process(replace(found, regions=list(found.regions))).regions if g.source == "gap"]
+    return processor.process(joined, gaps=gaps).regions
 
 
 def kind(label: str) -> str:
@@ -213,7 +229,7 @@ def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
 
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_frac: float | None = None,
           mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150,
-          mask_nested: bool = False) -> list[Crop]:
+          mask_nested: bool = False, owned: dict | None = None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     *pad_frac* limits the pad above and below to that share of each box's height (see :func:`crop_jpeg`).
@@ -222,7 +238,9 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
     With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
     (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there.
     With *mask_nested*, a headline or byline of another article that lies inside an article or ad box is whited out of
-    that box's crop too (:func:`nested_headings`), so it is read once, from its own crop."""
+    that box's crop too (:func:`nested_headings`), so it is read once, from its own crop.
+    With *owned* (:func:`~newspaper_ocr.print_once.owned_print`), what it gives each region is whited out of its crop
+    instead: those headings and any other print that another region reads."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
     if span_headlines and mask:
@@ -239,7 +257,9 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True, pad_fra
             if g.label == "article":
                 heads += [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in moved.get(id(g), ())
                           if not any(h is x for x in art)]
-            if mask_nested or g.label in FURNITURE:
+            if owned is not None:
+                heads += owned.get(id(g), [])
+            elif mask_nested or g.label in FURNITURE:
                 heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
