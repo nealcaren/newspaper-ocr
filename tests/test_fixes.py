@@ -635,3 +635,63 @@ def test_a_printed_notice_after_a_picture_note_stays(tmp_path):
     F.fix_tree(tmp_path / "site", trim=False, messages=True)
     assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == \
         "NEWS [picture of the late Bishop appears on page 4]"
+
+
+def _split_marks():
+    """Sentences with a printed "**" between them, the two words around it cut over a line's end as if they were one
+    hyphenated word: in the first word (Philadelphia Tribune, "Cha-/pel.**The"), between them (St. Louis Argus
+    1922-11-17 p8 r40) and in the second ("White.**Be-/ware").  And two words that are hyphenated, one of them before a
+    full stop, which words.json leaves out of the whole word."""
+    raw = ("Services were held on Sunday at the Bethel Chapel.**The Junior League met here on Sunday night.**Mrs. Hill "
+           "was with us and so was Mr. White.**Beware of the dog and be glad to imitate him at the Holy Communion. All "
+           "are welcome")
+    det = (_words("Services were held on Sunday at the Bethel Cha-", 105, 105)
+           + _words("pel.The Junior League met here on Sunday night", 105, 130)
+           + _words("Mrs. Hill was with us and so was Mr. White.Be-", 105, 155)
+           + _words("ware of the dog and be glad to imi-", 105, 180)
+           + _words("tate him at the Holy Com-", 105, 205) + _words("munion. All are welcome", 105, 230))
+    return raw, _hyphen_out(raw, det)
+
+
+def test_plain_with_marks_split_over_two_lines():
+    from newspaper_ocr.page_checks import parse_alto
+    raw, out = _split_marks()
+    was = json.loads(json.dumps(out["words"]))["regions"][0]["lines"]
+    assert [ln[-1][4] for ln in was] == ["Cha", "night", "White.**Be", "imi", "Com", "welcome"]
+    assert out["alto"].count("HypPart1") == 5
+    before = json.dumps(out["json"]), json.dumps(out["words"]), out["alto"]
+    doc, words, alto, changes = F.fix_page(out["json"], out["words"], out["alto"], trim=False, markup=True)
+    want = raw.replace("**", " ")
+    assert doc["regions"][0]["text"] == want and not any("skipped" in c for c in changes)
+    lines = words["regions"][0]["lines"]
+    assert [[w[4] for w in ln[-2:]] for ln in lines[:3]] == [["Bethel", "Cha"], ["Sunday", "night."], ["White.", "Be"]]
+    assert [[w[4] for w in ln[:2]] for ln in lines[1:4]] == [["pel.", "The"], ["Mrs.", "Hill"], ["ware", "of"]]
+    assert [w[6] for ln in lines for w in ln if len(w) > 6] == \
+        [x for x in ("Chapel", "Beware", "imitate", "Communion") for _ in range(2)]
+    # the boxes: as they were, or cut across where one now holds two words
+    assert lines[1][0][0] == was[1][0][0] and lines[1][1][2] == was[1][0][2] and lines[1][0][2] < lines[1][1][0]
+    assert lines[1][2:-1] == was[1][1:-1] and lines[1][-1][:4] == was[1][-1][:4]
+    assert re.findall(r'<String\b[^>]*? CONTENT="([^"]*)"', alto) == [w[4] for ln in lines for w in ln]
+    assert alto.count("HypPart1") == alto.count("HypPart2") == alto.count("<HYP") == 4 and "**" not in alto
+    assert re.findall(r'SUBS_CONTENT="([^"]*)"', alto)[::2] == ["Chapel.", "Beware", "imitate", "Communion."]
+    [block] = parse_alto(alto)
+    assert [t.words[0].full or t.words[0].text for t in block.tokens] == want.split()
+    # again: nothing; and a run stopped between files is finished
+    assert F.fix_page(doc, words, alto, trim=False, markup=True)[3] == []
+    for a in (before[2], alto):
+        again = F.fix_page(json.loads(before[0]), json.loads(json.dumps(words)), a, trim=False, markup=True)
+        assert (again[0]["regions"][0]["text"], again[1], again[2]) == (want, words, alto)
+
+
+def test_plain_with_marks_that_do_not_fit_is_left_alone():
+    _, out = _split_marks()
+    out["words"]["regions"][0]["lines"][1][1][4] = "Senior"
+    before = json.dumps([out["json"], out["words"], out["alto"]])
+    *files, changes = F.fix_page(out["json"], out["words"], out["alto"], trim=False, markup=True)
+    assert json.dumps(files) == before and changes[0]["skipped"] == "tokens don't align"
+
+
+def test_plain_keeps_the_halves_of_a_word_the_text_has_in_two():
+    # "dis-" and "grace" in the text, one hyphenated word in words.json (Baltimore Afro-American 1921-06-17 p9 r57)
+    assert F._two_words([([0, 1], "disgrace"), ([2], "**Hon.**")], ["dis", "grace", "**Hon.**"],
+                        ["dis-", "grace", "Hon."]) == {}
