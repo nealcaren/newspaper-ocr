@@ -10,12 +10,9 @@ region owns is removable only when, word for word, the owner's own token on the 
 long run, see :func:`_same_words`), those owner tokens are one unbroken stretch in the same order, and none of them is
 removable itself.
 
-The census is LoC's ALTO words where a page has them (:func:`alto_census`) or docTR's detected words
-(:func:`detected_census`: with region scope, overlapping boxes each detect the same print, so two words overlapping
-by IoU 0.5+ count once).  On 317 production pages with LoC ALTO, the LoC census gave exactly as-reocr's QA v6 runs;
-the docTR one found 62% of LoC's runs but only 37% of its own were LoC's (568 runs against 340), so it is
-**experimental: not for removing text** until its extra runs are checked on the images (same print detected twice
-through differently cut crops is the suspect).
+The census is LoC's ALTO words, where a page has them (:func:`alto_census`).  On 317 production pages with LoC ALTO it
+gave exactly as-reocr's QA v6 runs.  docTR's detected words did not do as a census: they found 62% of LoC's runs, but
+only 37% of their own were LoC's (568 runs against 340).
 """
 from __future__ import annotations
 
@@ -234,28 +231,3 @@ def alto_census(alto: bytes | str, width: float, height: float) -> list:
                 continue
             out.append(DetWord(x, y, x + w, y + h, float(s.get("WC") or 1.0), s.get("CONTENT") or "", li))
     return out
-
-
-def detected_census(words: list, iou: float = 0.5) -> list:
-    """Detected words with the same print detected twice (IoU >= *iou*, through overlapping region crops) kept
-    once (the higher score)."""
-    def overlap(a, b):
-        w = min(a.x1, b.x1) - max(a.x0, b.x0)
-        h = min(a.y1, b.y1) - max(a.y0, b.y0)
-        if w <= 0 or h <= 0:
-            return 0.0
-        inter = w * h
-        return inter / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter)
-    cell = 64.0
-    grid = defaultdict(list)                                         # kept words by the grid cells they touch
-    cells = lambda d: [(cx, cy) for cx in range(int(d.x0 // cell), int(d.x1 // cell) + 1)
-                       for cy in range(int(d.y0 // cell), int(d.y1 // cell) + 1)]
-    kept = []
-    for d in sorted(words, key=lambda d: -d.score):
-        cs = cells(d)
-        if any(overlap(d, k) >= iou for c in cs for k in grid[c]):
-            continue
-        kept.append(d)
-        for c in cs:
-            grid[c].append(d)
-    return sorted(kept, key=lambda d: (d.y0, d.x0))

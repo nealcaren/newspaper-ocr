@@ -29,6 +29,7 @@ import json
 import re
 import threading
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -62,6 +63,26 @@ class Read:
     @property
     def failed(self) -> bool:
         return any(f.startswith("error:") for f in self.flags)
+
+
+class RecentReads:
+    """The last 500 regions' reads, failed or not: how ``run`` and ``--profile`` tell a server that is down from a few
+    bad crops.  *share* is the reader's ``max_error_share``."""
+
+    def __init__(self, share: float):
+        self.share, self._failed = share, deque(maxlen=500)
+
+    def add(self, failed: bool) -> bool:
+        """One more region's read; whether the reads are now failing: over *share* of them, from 20 on."""
+        self._failed.append(failed)
+        return len(self._failed) >= 20 and self.failed > self.share * len(self._failed)
+
+    @property
+    def failed(self) -> int:
+        return sum(self._failed)
+
+    def __len__(self) -> int:
+        return len(self._failed)
 
 
 class CropReader:

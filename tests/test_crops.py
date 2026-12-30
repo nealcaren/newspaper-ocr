@@ -71,16 +71,6 @@ def test_layout_uses_the_given_detector_and_keep():
     assert LayoutProcessor(overlaps="keep")
 
 
-def test_proportional_vertical_pad():
-    page = Image.new("RGB", (700, 400), "white")
-    head = _r("headline", 100, 100, 400, 116)                       # a 16-px one-line heading
-    flat = Image.open(io.BytesIO(A.crops(page, [[head]])[0].jpeg))
-    prop = Image.open(io.BytesIO(A.crops(page, [[head]], pad_frac=0.5)[0].jpeg))
-    assert flat.size == (324, 40) and prop.size == (324, 32)         # 12 px above and below -> 8; sides stay 12
-    big = _r("article", 100, 100, 400, 300)
-    assert Image.open(io.BytesIO(A.crops(page, [[big]], pad_frac=0.5)[0].jpeg)).size == (324, 224)   # tall: 12 px
-
-
 def test_mask_neighbours_only_in_the_pad():
     page = Image.new("RGB", (700, 400), "black")
     head = _r("headline", 100, 100, 400, 116)                        # a thin heading
@@ -240,18 +230,15 @@ def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed()
 
 
 def test_the_profile_keeps_a_dateline_printed_past_its_box():
-    """pad_frac 0.5 cut Chicago Defender datelines mid-line and GLM finished them with invented years ("March 21,
-    2014"): the profile's crop must hold all of a line whose box was drawn 10 px short."""
+    """A tighter pad (pad_frac, since removed) cut Chicago Defender datelines mid-line and GLM finished them with
+    invented years ("March 21, 2014"): the profile's crop must hold all of a line whose box was drawn 10 px short."""
     from newspaper_ocr import profiles as P
     page = Image.new("RGB", (600, 200), "white")
     page.paste("black", (40, 80, 400, 106))                    # the printed line; its box ends 10 px above its foot
     line = [[Region(bbox=BBox(30, 80, 420, 96), image=None, label="author")]]
 
-    def ink_rows(pad_frac):
-        crop = Image.open(io.BytesIO(A.crops(page, line, pad=prof.pad, pad_frac=pad_frac)[0].jpeg)).convert("L")
-        return sum(crop.getpixel((100, y)) < 128 for y in range(crop.height))
-    prof = P.get("newsprint-2026")
-    assert ink_rows(prof.pad_frac) == 26 and ink_rows(0.5) == 24
+    crop = Image.open(io.BytesIO(A.crops(page, line, pad=P.get("newsprint-2026").pad)[0].jpeg)).convert("L")
+    assert sum(crop.getpixel((100, y)) < 128 for y in range(crop.height)) == 26
 
 
 def test_a_mastheads_crop_leaves_out_the_page_number_in_it():

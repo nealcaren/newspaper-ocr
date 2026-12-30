@@ -7,7 +7,6 @@ process, and comes out as a :class:`~newspaper_ocr.models.PageLayout` for any of
 from __future__ import annotations
 
 import logging
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -39,10 +38,10 @@ class ProfilePipeline(Pipeline):
         self.formatter = FORMATTERS.get(output)() if isinstance(output, str) else output
         self.detector = self.words = self.reader = None
         self._made = set()                                 # which of them load() made
-        self._recent = deque(maxlen=500)                   # the last regions' reads: failed or not
+        self._recent = None                                # the last regions' reads (RecentReads)
 
     def __getstate__(self):                                # loaded models stay here: a copy loads its own
-        return {**self.__dict__, **dict.fromkeys(self._made), "_made": set(), "_recent": deque(maxlen=500)}
+        return {**self.__dict__, **dict.fromkeys(self._made), "_made": set(), "_recent": None}
 
     def __setstate__(self, state):
         self.__dict__.update(state)
@@ -93,28 +92,26 @@ class ProfilePipeline(Pipeline):
 
     def _read(self, p, name: str) -> list:
         from newspaper_ocr import runner
-        from newspaper_ocr.recognizers.server import ServerFailing
+        from newspaper_ocr.recognizers.server import RecentReads, ServerFailing
         auto = self.profile.scale == "auto"
-        p.scale = self.profile.scale
-        if auto:                                           # as run does: measured, or else from the page's words
+        if auto:
             runner._measure_here(p, self.profile, {})
-            if p.text_height is None:
-                boxes = [g.bbox.to_tuple() for a in p.articles for g in a]
-                p.words = (self.words(runner.load_page(p.source, self.profile), regions=boxes, outside=False)
-                           if boxes else [])
-                p.scale = self.profile.scale_for([d.y1 - d.y0 for d in p.words if len(d.text) >= 3])
-            else:
-                h = p.text_height
-                p.scale = self.profile.scale_for([] if h != h else [h])
+        if not runner.set_scale(p, self.profile):
+            p.words = runner.detect_words(p, self.profile, self.words)
+            runner.set_scale(p, self.profile)
         with ThreadPoolExecutor(max(1, self.reader.concurrency)) as ex:
             reads = self.reader.read_all([c.jpeg for c in p.crops], ex, [p.scale] * len(p.crops) if auto else None,
                                          max_error_share=1.0)
         failed, share = sum(r.failed for r in reads), self.reader.max_error_share
-        self._recent.extend(r.failed for r in reads)
+        if self._recent is None:
+            self._recent = RecentReads(share)
+        failing = False
+        for r in reads:                                    # judged once the page is in
+            failing = self._recent.add(r.failed)
         up = f": is the server at {self.server} up?" if self.server else ""
-        if len(self._recent) >= 20 and sum(self._recent) > share * len(self._recent):
-            n, bad = len(self._recent), sum(self._recent)
-            self._recent.clear()                           # a later try, with the server back, starts afresh
+        if failing:
+            n, bad = len(self._recent), self._recent.failed
+            self._recent = None                            # a later try, with the server back, starts afresh
             raise ServerFailing(f"{bad} of the last {n} regions could not be read{up}")
         if failed == len(reads) or failed > max(1, share * len(reads)):
             if failed:

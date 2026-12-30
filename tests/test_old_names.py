@@ -32,7 +32,7 @@ def test_old_imports_in_a_fresh_process():
 
 def test_names_that_scripts_import():
     _fresh("from newspaper_ocr.scheme.reader import CROP_PAD, PAD, Read, ServerReader, crop_jpeg; "
-           "from newspaper_ocr.scheme.duplicates import alto_census, detected_census, remove_duplicates; "
+           "from newspaper_ocr.scheme.duplicates import alto_census, remove_duplicates; "
            "from newspaper_ocr.scheme.fixes import PICTURES, find_spills, is_description; "
            "from newspaper_ocr.scheme.profile import PROFILES; from newspaper_ocr.scheme import runner, articles; "
            "from newspaper_ocr.cli import scheme, scheme_fix")
