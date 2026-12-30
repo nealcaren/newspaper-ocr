@@ -172,10 +172,11 @@ PROFILES = {
     # 2026-12-30j: a mostly foreign region with 5 or more different Latin-script words keeps them (on DP, 34 of 2,650
     # blanked regions had real words), and taking bold out no longer glues two words ("**Sunday**Rev.", 58 of 10,487).
     # 2026-12-30k: the "@" between two prices, which GLM reads as \textcircled ("$4.80@7.10", not "$4.807.10"); one more message of the model's.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30k"),
+    # 2026-12-30l: no "@" in lines of futures or beside "9 11-16"; more of the real ones ("63% @ 64%").
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30l"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30k", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30l", furniture=True),
 }
 
 

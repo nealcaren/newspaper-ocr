@@ -221,11 +221,24 @@ def test_taking_bold_out_does_not_glue_words(raw, plain):
 @pytest.mark.parametrize("raw, plain", [                               # GLM-OCR on market reports; the "@" is on the scans
     (r"$4.80$\textcircled{7.10}$; prime, $2.60$\textcircled{6.75}$;", "$4.80@7.10; prime, $2.60@6.75;"),
     (r"$4.75$\textcircled{5}$; city", "$4.75@5; city"),
-    (r"15$\textcircled{6}$ 16c.", "15@16c."), (r"25 $\textcircled{6}$ 26a.", "25@26a."), (r"12$\textcircled{7}$13c", "12@13c"),
+    (r"15$\textcircled{6}$ 16c.", "15@16c."), (r"25 $\textcircled{6}$ 26a.", "25 @ 26a."), (r"12$\textcircled{7}$13c", "12@13c"),
     (r"$4.00$\textcircled{5}$ 5.50", "$4.00@5.50"), (r"$4.75$\textcircled{5}$ 200 hogs", "$4.75@5 200 hogs"),
     (r"$4.80$\textcircled{7.10}$$2.60$\textcircled{6.75}$", "$4.80@7.10 $2.60@6.75"),
     (r"$4.75$\textcircled{5}$ $2.60$\textcircled{6.75}$", "$4.75@5 $2.60@6.75"),
-    (r"73$\textcircled{2}$ 74$\textcircled{2}$ 75", "73@74@75"), (r"\$4.80$\textcircled{7.10}$", "$4.80@7.10"),
+    (r"73$\textcircled{2}$ 74$\textcircled{2}$ 75", "73@74@75"),
+    # State Ledger and Wichita Searchlight, 1900: market tables, "@" on the scan...
+    (r"WHEAT—No. 2 hard. 63% $\textcircled{2}$ 64%", "WHEAT—No. 2 hard. 63% @ 64%"),
+    (r"HOGS..... $ 4 80 $\textcircled{2}$ $ 4 85", "HOGS..... $ 4 80 @ $ 4 85"),
+    (r"July... 161 head sold... 4 50 $\textcircled{2}$ 4 80", "July... 161 head sold... 4 50 @ 4 80"),
+    # ...and none there: columns
+    (r"New York. 9 11-16 $\textcircled{2}$ 9 11-16c", "New York. 9 11-16 2 9 11-16c"),
+    (r"Nov. 21½ $\textcircled{2}$ 21½ $\textcircled{2}$ 21½ $\textcircled{2}$ 21½", "Nov. 21½ 2 21½ 2 21½ 2 21½"),
+    (r"New York. 9 11-16$\textcircled{2}$ 9 11-16c", "New York. 9 11-16 2 9 11-16c"),
+    (r"Dec. 1.05% $\textcircled{2}$ 1.06", "Dec. 1.05% 2 1.06"), (r"it may 4 50 $\textcircled{2}$ 4 80", "it may 4 50 @ 4 80"),
+    (r"choice-$4.80$\textcircled{7.10}$", "choice-$4.80@7.10"),
+    ("Nov. 21½ " + r"$\textcircled{2}$" + " 21½\tSpot 15 " + r"$\textcircled{6}$" + " 16c", "Nov. 21½ 2 21½\tSpot 15 @ 16c"),
+    ("Spot 15 " + r"$\textcircled{6}$" + " 16c\tNov. 21½ " + r"$\textcircled{2}$" + " 21½", "Spot 15 @ 16c\tNov. 21½ 2 21½"),
+    (r"Wheat: December. 77 $\textcircled{2}$ 78 $\textcircled{2}$", "Wheat: December. 77 2 78 2"), (r"\$4.80$\textcircled{7.10}$", "$4.80@7.10"),
     (r"$4.80$\textcircled{7.10}$ \text{to}$ 5.00", None), (r"in 1914 $\textcircled{1}$ 3 persons", "in 1914 1 3 persons"),
     ("15" + r"$\textcircled{6}$" + "\t16c", "15 6\t16c"),                       # two cells of a table
     (r"15$\textcircled{6}$c.", "15 6c."), (r"in 1914$\textcircled{1}$ The", "in 1914 1 The"),
