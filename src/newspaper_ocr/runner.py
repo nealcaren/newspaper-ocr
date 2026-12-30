@@ -265,10 +265,10 @@ def _measure_here(p, profile: Profile, per_issue: dict):
     return p
 
 
-def detect_words(p, profile: Profile, words, image=None) -> list:
-    """A page's words inside its regions, found by *words* (on *image*, or the page as loaded)."""
+def detect_words(p, profile: Profile, words) -> list:
+    """A page's words inside its regions, found by *words*."""
     boxes = [(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1) for a in p.articles for g in a]
-    return words(load_page(p.source, profile) if image is None else image, regions=boxes, outside=False) if boxes else []
+    return words(load_page(p.source, profile), regions=boxes, outside=False) if boxes else []
 
 
 def set_scale(p, profile: Profile) -> bool:
