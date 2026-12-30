@@ -160,12 +160,13 @@ _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{
 # mark right after the first price, holding either the second one ("$4.80$\textcircled{7.10}$") or a digit that is the
 # "@" itself, the second price after it ("15$\textcircled{6}$ 16c").
 # "@" in 132 of the 144 marks on ten Dangerous Press pages, 1900-1921, checked on the scans.
-_AT = re.compile(r"(?<![\d.,-])\\?(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞%]|[ac]\.?)?)( ?)"     # not "9 11-16"
+_AT = re.compile(r"(?<![\d.,])\\?(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞%]|[ac]\.?)?)( ?)"
                  r"\$ *\\textcircled *\{ *(\d[\d,]*(?:\.\d+)?) *\} *\$"
                  r"( ?(?=(?:\$ ?)?\d))?")
 # A line of futures: one price per column, a stray mark between ("Nov. 21½ $\textcircled{2}$ 21½ $\textcircled{2}$ 21½").
-_FUTURES = re.compile(r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?"
-                      r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b[ .:]*[\d ½¼¾⅛⅜⅝⅞]+[ $]*\Z", re.I)
+_FUTURES = re.compile(r"\b(?-i:(?=[A-Z]))(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?"
+                      r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b"
+                      r"(?:[\d .:%½¼¾⅛⅜⅝⅞]|\$ ?\\textcircled ?\{\d\} ?\$)*\Z", re.I)
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
 # "N^{1/2}", "_{1/4}", "\frac12": fraction forms GLM-OCR writes inline.
 _SUPER_SLASH = re.compile(r"[\^_]\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
@@ -185,7 +186,8 @@ def _at(m: re.Match) -> str:
     priced, first = first.startswith("$"), first.replace("$", "\\$")       # escaped: it opens no math
     line = text.rfind("\n", 0, m.start()) + 1
     if not (re.fullmatch(r"1[5-9]\d\d", first)                              # "in 1914 (1) 3 persons": a footnote
-            or _FUTURES.search(text[line:text.index("\\textcircled", line)])):
+            or not priced and re.search(r"\d-\Z", text[line:m.start()])       # "9 11-16"
+            or _FUTURES.search(text[line:m.start(2)])):
         second = re.match(r"\$|\d*\.\d", after) and not _AT.match(after)     # not the next pair's first price
         if gap is not None and len(inside) == 1 and (second or not priced):
             return f"{first}{space}@{space}"                                # "15@16c": the digit was the "@"
