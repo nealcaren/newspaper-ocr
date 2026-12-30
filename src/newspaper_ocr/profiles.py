@@ -202,10 +202,11 @@ PROFILES = {
     # move by a few px); a passage of 15+ words read twice goes though one word, not a number, was misread.
     # 2026-12-30o: a space also where "***" stood after an initial or before a one-letter word, an initial, a number or
     # a small letter ("N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30o"),
+    # 2026-12-30p: a price and the fraction that starts the next line stay apart ("$100 ½ Carats", not "$100½ Carats").
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30p"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30o", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30p", furniture=True),
 }
 
 
