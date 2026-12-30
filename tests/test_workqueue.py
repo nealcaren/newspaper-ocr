@@ -303,6 +303,18 @@ def test_sites_share_by_weight(tmp_path):
         == sorted((tmp_path / "q/pages.txt").read_text().split())
 
 
+def test_sites_share_pages_not_shards():
+    """Parquet shards come in their own sizes: 2 to 1 is of pages, wherever in the list the large ones are."""
+    from itertools import combinations
+    names, sites = [f"s{i}" for i in range(9)], dict(longleaf=2, azure=1)
+    for large in combinations(names, 3):
+        size = {n: 2000 if n in large else 1000 for n in names}
+        got = W.split_sites(size, sites)
+        assert sorted(got["longleaf"] + got["azure"]) == names
+        assert [sum(size[n] for n in got[s]) for s in sites] == [8000, 4000]
+    assert W.split_sites(dict.fromkeys(names, 5), sites)["azure"] == ["s1", "s4", "s7"]       # spread, as they come
+
+
 def test_object_store_mounts_are_refused(tmp_path):
     m = tmp_path / "mounts"
     m.write_text(f"/dev/sda / ext4 rw 0 0\nblobfuse2 {tmp_path} fuse.blobfuse2 rw 0 0\n")

@@ -1141,7 +1141,7 @@ large shards lose little.
 - *The OCR server dies, or three different shards in a row fail in one worker.* That worker stops.
 
 **Two sites.** Machines that share no storage need a queue each. `queue init Q --site longleaf=2 --site azure=1 ...`
-splits the shards by those shares into `Q/longleaf` and `Q/azure`; copy the second to its site. Both refuse to run with
+splits the shards into `Q/longleaf` and `Q/azure` so that their pages come to those shares; copy the second to its site. Both refuse to run with
 another profile version or layout model than the queue was made with, so the two halves are read alike. Afterwards, bring
 the page files together and check them all: `newspaper-ocr verify out/ --expected Q/pages.txt`.
 

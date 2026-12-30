@@ -99,14 +99,16 @@ def check_storage(path, mounts="/proc/mounts") -> None:
                          "same shard. Keep the queue on a local disk or an NFS share; the page files can stay there.")
 
 
-def split_sites(names: list[str], sites: dict[str, float]) -> dict[str, list[str]]:
-    """*names* shared out by weight, spread over the whole list rather than in blocks."""
-    out = {s: [] for s in sites}
-    total = sum(sites.values())
-    for i, n in enumerate(names, 1):
-        site = max(sites, key=lambda s: sites[s] / total * i - len(out[s]))
-        out[site].append(n)
-    return out
+def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, list[str]]:
+    """*shards* (name: its pages) shared out so that each site's pages, not its shards, come to its weight: the
+    largest first, each to the site furthest behind its share.  Shards of one size are spread over the whole list."""
+    got, given = {s: 0 for s in sites}, {}
+    total, out = sum(sites.values()), 0
+    for n in sorted(shards, key=lambda n: -shards[n]):     # equal ones stay in the list's order
+        out += shards[n]
+        site = given[n] = max(sites, key=lambda s: sites[s] / total * out - got[s])
+        got[site] += shards[n]
+    return {s: [n for n in shards if given[n] == s] for s in sites}
 
 
 def create(path, shards: dict[str, list[str]], *, settings: list[str], profile: dict, max_tries: int = 3,
@@ -120,7 +122,7 @@ def create(path, shards: dict[str, list[str]], *, settings: list[str], profile: 
         raise ValueError("a queue needs shards with pages, and at least one try")
     path.mkdir(parents=True, exist_ok=True)
     check_storage(path)
-    parts = split_sites(list(shards), sites) if sites else {"": list(shards)}
+    parts = split_sites({n: len(ps) for n, ps in shards.items()}, sites) if sites else {"": list(shards)}
     empty = [s for s, ns in parts.items() if not ns]
     if empty:
         raise ValueError(f"no shards left for {', '.join(empty)}: use smaller shards")
