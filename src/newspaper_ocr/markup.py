@@ -159,9 +159,13 @@ _WRAPPER = re.compile(r"\\(?:mathrm|text|textbf|mathbf|operatorname|mathit)\s*\{
 # GLM-OCR's reading of the "@" between two prices ("$4.80@7.10", "15@16c", Richmond Planet 1910 and 1912): a circled
 # mark right after the first price, holding either the second one ("$4.80$\textcircled{7.10}$") or a digit that is the
 # "@" itself, the second price after it ("15$\textcircled{6}$ 16c").
-_AT = re.compile(r"(?<![\d.,])\\?(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞]|[ac]\.?)?) ?"
+# "@" in 132 of the 144 marks on ten Dangerous Press pages, 1900-1921, checked on the scans.
+_AT = re.compile(r"(?<![\d.,-])\\?(\$?\d[\d,]*(?:\.\d+)?(?:[½¼¾⅛⅜⅝⅞%]|[ac]\.?)?)( ?)"     # not "9 11-16"
                  r"\$ *\\textcircled *\{ *(\d[\d,]*(?:\.\d+)?) *\} *\$"
-                 r"( ?(?=\$?\d))?")
+                 r"( ?(?=(?:\$ ?)?\d))?")
+# A line of futures: one price per column, a stray mark between ("Nov. 21½ $\textcircled{2}$ 21½ $\textcircled{2}$ 21½").
+_FUTURES = re.compile(r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?"
+                      r"|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b[ .:]*[\d ½¼¾⅛⅜⅝⅞]+[ $]*\Z", re.I)
 _SUPER_PAIR = re.compile(r"\^(?:\{\s*(\d)\s*(\d)\s*\}|(\d)(\d)(?![\d}]))")
 # "N^{1/2}", "_{1/4}", "\frac12": fraction forms GLM-OCR writes inline.
 _SUPER_SLASH = re.compile(r"[\^_]\s*\{\s*(\d)\s*/\s*(\d+)\s*\}")
@@ -176,15 +180,17 @@ _LATEXY = re.compile(r"\\[a-zA-Z]|[\^_]\s*\{")
 
 def _at(m: re.Match) -> str:
     """"@" where a circled mark stands for it (see _AT); a space where it can't be told, so no two numbers become one."""
-    first, inside, gap = m.groups()
-    after = m.string[m.end():]
+    first, space, inside, gap = m.groups()
+    text, after = m.string, m.string[m.end():]
     priced, first = first.startswith("$"), first.replace("$", "\\$")       # escaped: it opens no math
-    year = re.fullmatch(r"1[5-9]\d\d", first)                              # "in 1914 (1) 3 persons": a footnote
-    second = re.match(r"\$|\d*\.\d", after) and not _AT.match(after)         # not the next pair's first price
-    if gap is not None and not year and len(inside) == 1 and (second or not priced):
-        return f"{first}@"                              # "15@16c": the digit was the "@"
-    if priced and not after[:1].isalpha():
-        return f"{first}@{inside}{' ' if gap is not None else ''}"
+    line = text.rfind("\n", 0, m.start()) + 1
+    if not (re.fullmatch(r"1[5-9]\d\d", first)                              # "in 1914 (1) 3 persons": a footnote
+            or _FUTURES.search(text[line:text.index("\\textcircled", line)])):
+        second = re.match(r"\$|\d*\.\d", after) and not _AT.match(after)     # not the next pair's first price
+        if gap is not None and len(inside) == 1 and (second or not priced):
+            return f"{first}{space}@{space}"                                # "15@16c": the digit was the "@"
+        if priced and not after[:1].isalpha():
+            return f"{first}{space}@{space}{inside}{' ' if gap is not None else ''}"
     return f"{first} {inside}{' ' if gap is not None else ''}"
 
 
