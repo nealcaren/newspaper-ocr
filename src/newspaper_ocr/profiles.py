@@ -204,7 +204,7 @@ PROFILES = {
     # 2026-12-30r: the model's line "I will not disclose the identity of the person ..." goes where docTR didn't see it.
     # 2026-12-30s: only the second look leaves the grey out; the first takes the full square again (more print was read
     # twice on pages of small ads).
-    # 2026-12-30t: printed stars all stay where the model escaped them ("\\*") or read an asterism as "*,*".
+    # 2026-12-30t: printed stars all stay where the model escaped them ("\*") or read an asterism as "*,*".
     "newsprint-2026": Profile("newsprint-2026", "2026-12-30t"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
