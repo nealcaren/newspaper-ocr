@@ -93,20 +93,32 @@ def _glued(left: str, right: str) -> bool:
     return not word[-1].isupper() or follows
 
 
+#: What follows an initial in a degree or a name written closed up ("B.Sc.", "D.D.", "J.B. Hill").
+_AFTER_INITIAL = re.compile(r"(?:Sc|Litt|[A-Z])\.")
+
+
 def _next_item(left: str, right: str) -> bool:
-    """Whether *right* starts a new sentence after *left*'s end ("us.***Miss", not the "***B.***Sc." of a degree)."""
-    return bool(re.search(r"(?<![\W_][A-Za-z])[.,;:!?][\"”’)]*\Z", " " + left) and re.match(r"[A-Z][a-z]", right))
+    """Whether "***" between *left* and *right* stood between two items, as papers print it: after a sentence's end
+    ("us.***Miss", "N. J.***Mrs.", "Alexander.***I", "church.***11 a. m."), or between two whole words
+    ("These***lands").  Not in a degree ("B.***Sc.") or a number ("3.***50")."""
+    if re.search(r"[^\W\d_]{3}\Z", left) and re.match(r"[^\W\d_]{3}", right):
+        return True
+    end = re.search(r"(\w?)[.,;:!?][\"”’)]*\Z", left)
+    new = re.match(r"(?:[\"“‘(]?([^\W_])|'[A-Z])", right)
+    if not end or not new or (new[1] or "").isdigit() and not end[1].isalpha():
+        return False
+    return not (re.search(r"(?<!\w)[A-Z]\.\Z", left) and _AFTER_INITIAL.match(right))
 
 
 def _unwrap(rx: re.Pattern | str, text: str, items: bool = False) -> str:
     """*text* with each match of *rx* replaced by its group 1, and a space where that would glue two words (*items*:
-    or two sentences)."""
+    or two items, :func:`_next_item`)."""
     def joins(left, right):
         return " " if _glued(left[-40:], right) or items and _next_item(left[-40:], right) else ""
 
     def rep(m):
         before, after = m.string[:m.start()].rstrip("*_}"), m.string[m.end():]
-        return joins(before, m[1]) + m[1] + joins(m[1], after[:2])
+        return joins(before, m[1]) + m[1] + joins(m[1], after[:8])
     return re.sub(rx, rep, text)
 
 

@@ -175,10 +175,12 @@ PROFILES = {
     # 2026-12-30l: no "@" in lines of futures or beside "9 11-16"; more of the real ones ("63% @ 64%").
     # 2026-12-30m: nested heading marks ("# # News") go at once; "again**Hon.**John" and "us.***Miss" keep a space (704
     # joins on DP); a picture note the model wrote twice in a row goes whole.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30m"),
+    # 2026-12-30n: a space also where "***" stood after an initial or before a one-letter word, an initial, a number or
+    # a small letter ("N. J.***Mrs.", "Alexander.***I", "church.***11 a. m.").
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30n"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30m", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30n", furniture=True),
 }
 
 

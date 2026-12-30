@@ -292,3 +292,23 @@ def test_strict_markdown_in_one_pass(raw, want):
 ])
 def test_strict_markdown_keeps_printed_marks(raw, want):
     assert to_plain(raw, strict=True) == want
+
+
+@pytest.mark.parametrize("left, right, space", [
+    ("Trenton, N. J.", "Mrs. Hill", True), ("at 8 p. m.", "Messrs. Lee", True), ("saw Mr. Alexander.", "I heard", True),
+    ("new robes.", "A meeting", True), ("ill in bed.", "M. Samuel", True), ("at the carnival.", "L. H. Hill", True),
+    ("stood there.", "'Mr. Hill", True), ("the game.", '"Penrod" is', True), ("at the church.", "11 a. m.", True),
+    ("of Tamaqua.", "spending a week", True), ("These", "lands", True), ("their eyes", "neither", True),
+    ("Lee, B.", "Sc. of", False), ("Lee, D.", "D. of", False), ("cost 3.", "50 each", False), ("Hill.", "'s", False),
+    ("J", "ohn went", False),
+])
+def test_three_stars_between_items(left, right, space):
+    want = left + " " * space + right
+    for raw in (f"***{left}***{right}", f"{left}***{right}***"):                     # either side of a pair
+        assert to_plain(raw, strict=True) == want == to_plain(want, strict=True)
+
+
+def test_bold_inside_a_word_stays_one_word():
+    for raw, want in (("the **Sun**day paper", "the Sunday paper"), ("**Wash**ington", "Washington"),
+                      ("Shame **you**; no", "Shame you; no")):
+        assert to_plain(raw, strict=True) == want
