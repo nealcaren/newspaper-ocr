@@ -650,7 +650,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
                    "tokens can't be aligned to the plain text are reported, not rewritten")
 @click.option("--foreign-scripts", "foreign", is_flag=True,
               help="Blank regions mostly in a non-Latin script on a Latin-script page (status 'foreign_script'); "
-                   "stray foreign characters are taken out of the others; a region whose words don't match its text is reported, not rewritten")
+                   "regions with a few stray characters are reported, not rewritten")
 @click.option("--dry-run", is_flag=True, help="Count and report, write nothing")
 @click.option("--report", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per change")
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based): shards can run at once, "

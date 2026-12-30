@@ -293,10 +293,14 @@ def find(toks: list) -> list[tuple[int, int]]:
         ws = [w for t in toks[i:j] for w in t.words if normalize(w.text)]
         return sum(w.wc >= 0.995 for w in ws) <= 0.2 * len(ws)
 
+    def again(i):                  # the description just before i, word for word: "[Image of a man] [Image of a man]"
+        a, z = found[-1] if found else (0, 0)
+        return z == i > a and text[i:i + z - a] == text[a:z]
+
     def pictured(i):               # where a bracketed picture description starting at i ends, or 0
         # after a heading or a name is fine, inside a sentence ("See the [Image of ...") is not
-        after = found and found[-1][1] == i           # right after another ("[Image of a man] [Image of a man]")
-        if not text[i].startswith("[") or not (starts(i) or after or text[i][1:2].isupper() and not text[i - 1][:1].islower()):
+        if not text[i].startswith("[") or not (starts(i) or text[i][1:2].isupper() and not text[i - 1][:1].islower()
+                                               or again(i)):
             return 0
         j = next((j for j in range(i, len(toks)) if "]" in text[j]), None)
         if j is None or not _PICTURE_NOTE.fullmatch(" ".join(text[i:j + 1])) or not unsure(i, j + 1):

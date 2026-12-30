@@ -178,23 +178,18 @@ def _split_string(alto: str, sid: str, words: list) -> str:
 
 
 def _set_contents(alto: str, new: dict) -> str:
-    """The ALTO with these Strings' CONTENT replaced ({String ID: text}), whatever the attributes' order."""
+    """The ALTO with these Strings' CONTENT replaced ({String ID: text})."""
     from xml.sax.saxutils import quoteattr
-    rest = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""         # a ">" inside a quoted value doesn't end the tag
     for sid, text in new.items():
-        m = re.search(r"<String\b(?=%s?\sID=([\"'])%s\1)%s>" % (rest, re.escape(sid), rest), alto)
-        if not m:
-            continue
-        tag = re.sub(r"""(\sCONTENT=)(?:"[^"]*"|'[^']*')""", lambda c: c[1] + quoteattr(text), m.group(), count=1)
-        alto = alto[:m.start()] + tag + alto[m.end():]
+        alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*?\bCONTENT=)(["\'])(?:(?!\3).)*\3' % re.escape(sid),
+                      lambda m: m.group(1) + quoteattr(text), alto, count=1)
     return alto
 
 
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
-    if fix not in r.get("fixes", []):                # a rule named once, however many cuts it made
-        r["fixes"] = r.get("fixes", []) + [fix]
+    r["fixes"] = r.get("fixes", []) + [fix]
 
 
 def _trimmed_before(r: dict) -> bool:
@@ -348,47 +343,14 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         if strings:
             alto = _drop_block(alto, block_of[i])
 
-    if foreign:                                      # a region mostly in a foreign script goes
-        fx = verdict.foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})
+    if foreign:                                      # a region mostly in a foreign script (a few stray characters
+        fx = verdict.foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})   # are only reported)
         for i, (new, kind) in sorted(fx.items()):
             if kind == "foreign_script":
                 blank(i, regions[i], "foreign_script", "foreign_script")
-                continue
-            # stray foreign characters: each token loses them (one gone altogether goes), in all three files
-            r, was = regions[i], regions[i]["text"].split()
-            to = [verdict.strip_token(t) for t in was]
-            wreg = _words_of(words_doc, i)
-            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
-            strings = blocks.get(block_of.get(i)) or []
-            left = [t for t in to if t]
-            # the same tokens in each file, to the character; words.json and the ALTO may have lost them already (a
-            # run interrupted before the page JSON was written)
-            have = [w[4] for w in ws], [c for _, c, *_ in strings]
-            why = None
-            if None in to:
-                why = "taking the characters out would join what they stand between"
-            elif left != new.split() or any(h not in (was, left) for h in have) \
-                    or have[0] == was and any(len(w) > 6 for w, t, n in zip(ws, was, to) if t != n) \
-                    or have[1] == was and any(x[2] for x, t, n in zip(strings, was, to) if t != n):
-                why = "words or ALTO don't match"
-            if why:
-                changes.append(dict(region=i, kind="foreign_strip", skipped=why, text=r["text"]))
-                continue
-            changes.append(dict(region=i, kind="foreign_strip", text=r["text"]))
-            _record_fix(r, "foreign_strip")
-            r["text"] = new
-            if have[0] == was:
-                it = iter(to)
-                wreg["lines"] = [[w[:4] + [n] + w[5:] for w in ln if (n := next(it))] for ln in wreg["lines"]]
-                wreg["lines"] = [ln for ln in wreg["lines"] if ln]
-            if have[1] == was:
-                alto = _set_contents(alto, {x[0]: n for x, t, n in zip(strings, was, to) if n and n != t})
-                alto = _refit(_drop_strings(alto, [x[0] for x, n in zip(strings, to) if not n]), block_of[i])
-            got = [w[4] for ln in wreg["lines"] for w in ln], [c for _, c, *_ in _alto_blocks(alto)[block_of[i]]]
-            if got != (left, left):                  # never seen: the page is left as it was, and reported
-                return doc, words_doc, alto, [dict(kind="page", skipped=f"foreign_strip: region {i}'s words or "
-                                                                        f"ALTO strings aren't its text")]
-        blocks = _alto_blocks(alto)
+            else:
+                changes.append(dict(region=i, kind="foreign_strip", skipped="stray characters: not rewritten",
+                                    text=regions[i]["text"]))
     if trim:
         for i, k in sorted(verdict.find_spills(regions).items()):
             r = regions[i]
