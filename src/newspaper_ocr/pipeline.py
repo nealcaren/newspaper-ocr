@@ -58,6 +58,7 @@ class Pipeline:
         word_geometry: str | bool | Callable | None = None,
         text_census: bool | str = "auto",
         layout_overlaps: str = "auto",
+        page_order: bool = False,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -187,7 +188,7 @@ class Pipeline:
         if layout_overlaps == "auto":
             layout_overlaps = getattr(self.detector, "layout_overlaps", "merge")
         self.layout_processor = LayoutProcessor(enabled=layout_processing,
-                                                overlaps=layout_overlaps)
+                                                overlaps=layout_overlaps, page_order=page_order)
 
         # Text cleaning (dehyphenation + line joining)
         from newspaper_ocr.text_cleaner import TextCleaner

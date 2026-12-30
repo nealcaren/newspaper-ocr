@@ -158,10 +158,10 @@ def test_layout_overlaps_follow_the_detector():
         Pipeline(detector=Units(), layout_overlaps="trim", **kw)
 
 
-def test_layout_overlaps_is_last_so_positional_calls_keep_working():
+def test_later_settings_are_last_so_positional_calls_keep_working():
     import inspect
     params = list(inspect.signature(Pipeline.__init__).parameters)
-    assert params[-1] == "layout_overlaps"
+    assert params[-2:] == ["layout_overlaps", "page_order"]          # added later, in this order
     assert params[params.index("layout_processing") + 1] == "text_cleaning"
 
 

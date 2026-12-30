@@ -67,6 +67,7 @@ class Profile:
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
+    page_order: bool = False                    # the page's heading first; a wide caption doesn't break the columns
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):

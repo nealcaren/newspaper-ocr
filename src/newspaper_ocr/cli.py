@@ -486,6 +486,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--mask-nested/--no-mask-nested", default=None,
               help="White out a headline or byline that lies inside another article's or ad's box from that box's "
                    "crop, so it is read once (overrides the profile)")
+@click.option("--page-order/--no-page-order", default=None,
+              help="Read the page's heading (name, date, page number) before its columns, not between two of them "
+                   "(overrides the profile)")
 @click.option("--pad-frac", default=None,
               help="Pad above and below a box at most this share of its height (keeps a one-line heading's crop off the "
                    "body line under it, but cut datelines get invented years: off in newsprint-2026); 'none' for "
@@ -534,7 +537,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
 def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
-           pad_frac, input_root, files_from, shard,
+           page_order, pad_frac, input_root, files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
@@ -553,7 +556,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
     over = {k: v for k, v in dict(reader=reader, scale=scale, duplicates=duplicates, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
-                                  mask_nested=mask_nested).items() if v is not None}
+                                  mask_nested=mask_nested, page_order=page_order).items() if v is not None}
     if pad_frac is not None:
         if pad_frac.lower() in ("none", "flat"):
             over["pad_frac"] = None

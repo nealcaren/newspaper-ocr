@@ -83,16 +83,16 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     return arts
 
 
-def layout(image, detector=None, processor=None, span_headlines: bool = False):
+def layout(image, detector=None, processor=None, span_headlines: bool = False, page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
-    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* is the
-    default processor's."""
+    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
+    *page_order* are the default processor's."""
     if detector is None:
         from newspaper_ocr.detectors.as_yolo import AsYoloDetector
         detector = AsYoloDetector(skip_lines=True)
     if processor is None:
         from newspaper_ocr.layout_processor import LayoutProcessor
-        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines)
+        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines, page_order=page_order)
     return processor.process(detector.detect(image)).regions
 
 
