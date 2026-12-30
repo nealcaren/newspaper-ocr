@@ -324,9 +324,10 @@ def test_three_stars_between_items(left, right, space):
 
 
 @pytest.mark.parametrize("raw, want", [
-    (r"no matter what. \*\*\*\*\*He is a proof", "no matter what. *****He is a proof"),     # the model wrote them as print
-    (r"\* See page 2 and **bold**", "* See page 2 and bold"), ("Virginia. *,* Price $1 75", "Virginia. *,* Price $1 75"),
-    ("The *Imparcial* to-day", "The Imparcial to-day"),
+    (r"no matter what. \*\*\*\*\*He is a proof", r"no matter what. \*\*\*\*\*He is a proof"),     # as print: kept, escaped
+    (r"\* See page 2 and **bold**", r"\* See page 2 and bold"), ("Virginia. *,* Price $1 75", "Virginia. *,* Price $1 75"),
+    ("The *Imparcial* to-day", "The Imparcial to-day"), (r"The \*Imparcial\* to-day", r"The \*Imparcial\* to-day"),
+    (r"\*Daily. **Daily except Sunday.", r"\*Daily. **Daily except Sunday."), (r"Smith\* and Jones**", r"Smith\* and Jones**"),
 ])
 def test_escaped_stars_and_asterisms_stay(raw, want):
     assert to_plain(raw) == want == to_plain(want)

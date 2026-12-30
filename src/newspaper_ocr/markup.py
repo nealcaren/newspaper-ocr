@@ -24,7 +24,7 @@ LaTeX command or a ``^{``/``_{`` group, since printed dollar signs are far commo
 HTML tables.  Hard breaks (two trailing spaces), ``#`` headings, ``**bold**``,
 ``***bold italic***``, ``__bold__`` and ``*italic*`` markers are removed.  The
 asterisks newspapers print stay: a footnote's or a timetable's ("*Daily"), a
-"* * *" divider, a lone one, a "*,*", and any the model wrote as print (``\\*``).  The
+"* * *" divider, a lone one, a "*,*", and any the model escaped as print (``\\*``, kept so).  The
 exception is "**" or "***" run between two news items: the model writes bold the
 same way, so those go, and a space keeps the items apart.
 
@@ -34,7 +34,7 @@ There is one set of rules, for the page command, the profiles, ``ndnp`` and
 *Code fences*: GLM-OCR (above all on an empty or picture-only crop) wraps its
 answer in ```` ```markdown ```` … ```` ``` ```` and answers an empty crop with
 nothing but the fence (issue #75).  A line that is only a fence (three
-backticks, optionally a language tag) is dropped, the content between fences
+or more backticks, optionally a language tag) is dropped, the content between fences
 kept; backticks inside a line of text are left alone.  The recognizers that read
 with GLM-OCR or a server do this themselves (:func:`strip_code_fences`), so under
 ``markup="raw"`` too: a fence wraps the read, it isn't markup of anything printed.
@@ -49,7 +49,7 @@ MODES = ("plain", "raw")
 # A line that is only a Markdown code fence: three or more backticks plus an
 # optional language tag written right after them ("```markdown", or "``` markdown").
 # "``` NEWS" (a space, then another word) isn't a fence line; a trailing "\r" (CRLF text) is.
-_FENCE_LINE = re.compile(r"^[ \t]*`{3,}(?:[A-Za-z0-9_+.-]*|[ \t]+(?:markdown|md|text|html|latex))[ \t\r]*$")
+_FENCE_LINE = re.compile(r"^[ \t]*`{3,}(?:[A-Za-z0-9_+.-]*|[ \t]+(?:markdown|md|text|html|latex))[ \t\r]*$", re.I)
 
 
 def strip_code_fences(text: str) -> str:
@@ -382,6 +382,10 @@ def _between(m: re.Match) -> str:
     return " " if _glued(word[-40:], m.string[m.end():m.end() + 2]) else m[0]
 
 
+#: Stands for an escaped star ("\\*") while the markdown goes: a private-use character no read has.
+_STAR = "\ue02a"
+
+
 def _strip_markdown(text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)            # hard breaks / trailing space
     # headings, every marker at once ("# # News"); after one marker a "#" before a number is print ("# #1 TEAM",
@@ -394,7 +398,7 @@ def _strip_markdown(text: str) -> str:
     # bold pairing doesn't take two separators for the ends of a bold run)
     # (four stars, a closing single quote and a small letter too: "slowly.****Mr.", "there.'**Mr.", "Tamaqua.**spending")
     # (beside a timetable's legend only that form, as those marks are print)
-    legend = _LEGEND.search(text)
+    legend = _LEGEND.search(text.replace(_STAR, "*"))
     text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])" if legend else
                   r"(?:(?<=[.,;:!?\"”’)])|(?<=[.,;:!?]'))(?<!\*)(?:\*\*){1,2}(?=[\"“‘(A-Z])"
                   r"|(?<=[^\W\d_]{3}[.,;:!?])\*\*(?=[a-z]{3})", " ", text)
@@ -407,7 +411,7 @@ def _strip_markdown(text: str) -> str:
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)
     # an unpaired "**" GLM writes between items ("her.**Frank", ". **Mrs. Walker"); not where the text also has
     # single "*" marks, a timetable's or a table's footnotes ("*Daily. **Daily except Sunday.")
-    if not re.search(r"(?<!\*)\*(?!\*)", text):
+    if not re.search(r"(?<!\*)\*(?!\*)", text.replace(_STAR, "*")):
         # between two words ("again**Hon. John", "$58.00**Mr."), not a timetable's mark ("8:30**Daily")
         text = re.sub(r"(?:(?<=[A-Za-z])|(?<=\d))\*\*(?=[A-Z])", _between, text)
         text = re.sub(r"(?<![*\w])\*\*(?=[\"“‘(A-Za-z])|(?<=[A-Za-z.,;:!?])\*\*(?![*\w])", "", text)
@@ -437,10 +441,6 @@ def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
     return bool(number and least and int(number[0]) >= least)
 
 
-#: Stands for an escaped star ("\\*") while the markdown goes: a private-use character no read has.
-_STAR = "\ue02a"
-
-
 def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed (see the module docstring)."""
     if not text:
@@ -465,7 +465,7 @@ def to_plain(text: str) -> str:
         text = _strip_md_tables(text)
     # Not tabs: a table's empty first cell keeps its column.
     text = text.replace("\\*", _STAR)                # an escaped star is print: out of the rules' sight
-    text = _strip_markdown(text).replace(_STAR, "*")
+    text = _strip_markdown(text).replace(_STAR, "\\*")   # still escaped, so a second pass keeps it too
     # "811 ½": a fraction after its number is part of it
     text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
                   lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)
