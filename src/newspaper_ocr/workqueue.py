@@ -99,14 +99,78 @@ def check_storage(path, mounts="/proc/mounts") -> None:
                          "same shard. Keep the queue on a local disk or an NFS share; the page files can stay there.")
 
 
-def split_sites(names: list[str], sites: dict[str, float]) -> dict[str, list[str]]:
-    """*names* shared out by weight, spread over the whole list rather than in blocks."""
-    out = {s: [] for s in sites}
+def split_sites(shards: dict[str, int], sites: dict[str, float]) -> dict[str, list[str]]:
+    """*shards* (name: its pages) shared out whole, aiming at pages in proportion to the sites' weights.  Not always the
+    best split there is, and with few or very uneven shards a rough one, but no site is left without a shard while there
+    are enough.  Shards of one size are spread over the whole list."""
+    from fractions import Fraction
+    if not all(0 < w <= 1e9 for w in sites.values()):      # (weights near a float's limit add up to infinity)
+        raise ValueError("a site's share must be a number above 0, and at most a billion")
     total = sum(sites.values())
-    for i, n in enumerate(names, 1):
-        site = max(sites, key=lambda s: sites[s] / total * i - len(out[s]))
-        out[site].append(n)
-    return out
+    share = {s: w / total for s, w in sites.items()}
+    whole = sum(map(Fraction, sites.values()))
+    want = {s: Fraction(w) / whole * sum(shards.values()) for s, w in sites.items()}       # exact, to compare by
+    tries = []
+    for size, order in ((dict.fromkeys(shards, 1), list(shards)), (shards, sorted(shards, key=lambda n: -shards[n]))):
+        given = _deal(order, size, share)
+        tries.append(given)
+        given = {s: list(ns) for s, ns in given.items()}
+        _even_out(given, shards, want)
+        tries.append(given)
+    # the first of equals: shards by number, as they came
+    given = min(tries, key=lambda g: sum((sum(shards[n] for n in ns) - want[s]) ** 2 for s, ns in g.items()))
+    where = {n: s for s, ns in given.items() for n in ns}
+    return {s: [n for n in shards if where[n] == s] for s in sites}
+
+
+def _deal(order: list[str], size: dict[str, int], share: dict[str, float]) -> dict[str, list[str]]:
+    """Each shard in turn to the site furthest behind its share; the last are kept for the sites that have none."""
+    given, got, dealt, without = {s: [] for s in share}, dict.fromkeys(share, 0), 0, list(share)
+    for i, n in enumerate(order):
+        dealt += size[n]
+        site = max(without if len(order) - i <= len(without) else share, key=lambda s: share[s] * dealt - got[s])
+        if not given[site]:
+            without.remove(site)
+        given[site].append(n)
+        got[site] += size[n]
+    return given
+
+
+def _even_out(given: dict[str, list[str]], size: dict[str, int], want: dict, looks: int = 300) -> None:
+    """Move shards of one size from a site to another, or swap two shards, while that brings the two nearer the pages
+    they should have; at most *looks* pairs of sites are looked at.  Never takes a site's last shard."""
+    from bisect import bisect_left
+    over = {s: float(sum(size[n] for n in ns) - want[s]) for s, ns in given.items()}
+    again = True
+    while again:
+        again = False
+        order = sorted(given, key=over.get)
+        for a, b in ((a, b) for a in reversed(order) for b in order if over[a] > over[b]):     # the furthest over first
+            if not looks:
+                return
+            looks -= 1
+            best = (over[a] - over[b]) / 2                 # pages that should go from a to b, exactly
+            theirs = sorted(given[b], key=size.get)
+            sizes = [size[n] for n in theirs]
+            miss, mine, back = best, None, None            # how far from that, if nothing goes
+            for x in given[a]:
+                if len(given[a]) > 1 and abs(size[x] - best) < miss:
+                    miss, mine, back = abs(size[x] - best), x, None
+                k = bisect_left(sizes, size[x] - best)     # the shards nearest the size that should come back
+                for y in range(max(0, k - 1), min(len(sizes), k + 1)):
+                    if abs(size[x] - sizes[y] - best) < miss:
+                        miss, mine, back = abs(size[x] - sizes[y] - best), x, theirs[y]
+            if mine is None or best - miss < 1e-6 * max(1, best):                  # no more than rounding
+                continue
+            go = {mine}
+            if back is None:                               # as many of that size as fit
+                alike = [n for n in given[a] if size[n] == size[mine]]
+                go = set(alike[:max(1, min(int(best / size[mine]), len(given[a]) - 1))])
+            given[a] = [n for n in given[a] if n not in go] + ([back] if back is not None else [])
+            given[b] = [n for n in given[b] if n != back] + sorted(go)
+            gone = sum(size[n] for n in go) - (size[back] if back is not None else 0)
+            over[a], over[b], again = over[a] - gone, over[b] + gone, True
+            break
 
 
 def create(path, shards: dict[str, list[str]], *, settings: list[str], profile: dict, max_tries: int = 3,
@@ -118,12 +182,12 @@ def create(path, shards: dict[str, list[str]], *, settings: list[str], profile: 
         raise ValueError(f"{path} exists and isn't empty")
     if max_tries < 1 or not shards or not all(shards.values()):
         raise ValueError("a queue needs shards with pages, and at least one try")
-    path.mkdir(parents=True, exist_ok=True)
-    check_storage(path)
-    parts = split_sites(list(shards), sites) if sites else {"": list(shards)}
+    parts = split_sites({n: len(ps) for n, ps in shards.items()}, sites) if sites else {"": list(shards)}
     empty = [s for s, ns in parts.items() if not ns]
     if empty:
         raise ValueError(f"no shards left for {', '.join(empty)}: use smaller shards")
+    path.mkdir(parents=True, exist_ok=True)
+    check_storage(path)
     out = []
     for site, names in parts.items():
         q = path / site
