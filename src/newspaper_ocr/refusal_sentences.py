@@ -966,4 +966,6 @@ REFUSALS = (
     '[The text is cut off at the end of the image.]',
     '[The following is a transcription of the text from the image:]',
     '[Image content missing]',
+    # GLM-OCR, Dangerous Press (Chicago Defender 1916-02-26 p. 8)
+    'If you have a clearer image, please provide it so I can assist you further.',
 )
