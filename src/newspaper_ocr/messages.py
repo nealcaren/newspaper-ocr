@@ -234,14 +234,17 @@ def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
     sentences that remain (a table's tabs)."""
     if not text:
         return text, 0
-    whole, out, cut = text, [], 0
+    whole, out, cut, told = text, [], 0, 0
     lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
     if exercises := [span for items, _ in _exercise(text.split(), lines) for span in items]:
         text = drop_tokens(text, {k for i, j in exercises for k in range(i, j)})
         cut = len(exercises)
     for line in text.split("\n"):
-        if _IMAGE_LINE.match(line) or label in PICTURE_LABELS and describes_image(line):
+        if _IMAGE_LINE.match(line):
             cut += 1
+            continue
+        if label in PICTURE_LABELS and describes_image(line):
+            told += 1
             continue
         parts = _sentences(line)
         kept = [(p, g) for p, g in parts if not is_refusal(p)]
@@ -251,14 +254,14 @@ def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
             if not line.strip():
                 continue
         out.append(line)
-    if not cut:
+    if not cut + told:
         return whole, 0
     rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
     # an exercise can leave its rules and its own number behind; two different numbers can be a printed list
-    if _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
+    if cut and _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
             {t for t in rest.split() if _NUMBER.fullmatch(t)}) <= 1:
         rest = ""
-    return rest, cut
+    return rest, cut + told
 
 
 # --- with the word detector's support ----------------------------------------------------------------------------
@@ -348,17 +351,18 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
 
-    def described(i):              # where a description starting at i ("The image shows ...") ends, or 0
-        if not _IMAGE_SHOWS.match(" ".join(w for n in norm[i:i + 3] for w in n)):
+    def described(i):              # where a line that starts at i with "The image shows" stops being a description, or 0
+        if i and lines[i] == lines[i - 1] or not _IMAGE_SHOWS.match(" ".join(w for n in norm[i:i + 3] for w in n)):
             return 0
         end, stop = i, next((j for j in range(i, len(toks)) if lines[j] != lines[i]), len(toks))
         while end < stop:          # sentence by sentence, as far as nothing says it is print
-            j = next((j for j in range(end, stop) if ends[j]), stop - 1) + 1
+            j = next((j for j in range(end, stop) if ends[j] and not _ABBREV.search(text[j])), stop - 1) + 1
             if not unsure(end, j) or _figures(" ".join(text[end:j])):
                 break
             end = j
         return end if end >= i + 5 else 0
 
+    told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
     i = 0
     while i < len(toks):
         hit = pictured(i)
@@ -376,11 +380,14 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
                 last = j + 1 == len(toks) or toks[j + 1].line != toks[j].line and not text[j + 1][:1].islower()
                 if (ends[j] or last) and (" ".join(words), text[j].endswith(":")) in known["keys"] and unsure(i, j + 1):
                     hit = j + 1
-            hit = hit or lines and described(i)
+        if not hit and lines and (end := described(i)):
+            told.append((i, end))
+            i = end
+            continue
         if hit:
             found.append((i, hit))
         i = hit or i + 1
-    taken = {k for i, j in found for k in range(i, j)}
+    taken = {k for i, j in found + told for k in range(i, j)}
     for items, cut in _exercise(text):
         gone: list[int] = []
         for i, j in items:                           # up to the first one the detector read on the page
@@ -392,10 +399,11 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
                 found[-1] = (found[-1][0], k + 1)
             else:
                 found.append((k, k + 1))
-    if not found:
-        return []
+    if not found:                                    # a rule is all that can be left of a description, not a number
+        rules = all(k in taken or not re.search(r"\w", s) and _LEFT.fullmatch(s) for k, s in enumerate(text))
+        return [(0, len(toks))] if told and rules else told
     # the sentences around a message that go on about the image
-    taken = {k for i, j in found for k in range(i, j)}
+    taken = {k for i, j in found + told for k in range(i, j)}
     i = 0
     while i < len(toks):
         if i in taken or not norm[i] or not starts(i) or text[i].lstrip("*([\"'“")[:1].islower():
@@ -419,4 +427,4 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
     if all(i in taken or _LEFT.fullmatch(text[i]) and toks[i].words[0].wc < 0.995
            for i in range(len(toks))):
         return [(0, len(toks))]
-    return sorted(found)
+    return sorted(found + told)

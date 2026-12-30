@@ -288,3 +288,21 @@ def test_a_digit_near_the_upper_bands_edge_is_the_lower_bands():
 ])
 def test_other_numbers_keep_both(a, b):
     assert _join(a, b) == a + "\n" + b
+
+
+_LOT = ("Lot 1{}, a brick dwelling of six rooms on Oak Street, with a garden, stable and carriage house, to be sold on "
+        "Monday at the Court House door.")
+
+
+@pytest.mark.parametrize("before, after", [("SALE.\n", "\nTerms cash."), ("SALE. ", " Terms cash."), ("SALE.\n", "")])
+def test_two_whole_entries_with_one_digit_apart_are_both_kept(before, after):
+    a, b = _LOT.format(2), _LOT.format(3)
+    assert len(a) >= chunking.SEAM_DIGIT_CHARS
+    assert _join(before + a, b + after) == before + a + "\n" + b + after
+
+
+def test_a_digit_on_the_upper_bands_cut_line_is_the_lower_bands():
+    s = ("rms of sale.\nPrice ${} per dozen for these fine linen handkerchiefs, embroidered by hand and packed in handsome "
+         "boxes ready for delivery")
+    a, b = "SALE\nTe" + s.format(3), s.format(5) + " to any address.\nORDER NOW"
+    assert _join(a, b) == "SALE\nTe" + b

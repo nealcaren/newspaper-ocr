@@ -80,13 +80,25 @@ def _one_digit_apart(a: str, b: str) -> bool:
 
 def _digit_read_whole(upper: str, lower: str) -> str:
     """*lower*, which starts with the print *upper* is the first read of, with the digit they read two ways as the band
-    that saw its line whole has it: the upper band in the first half of the overlap, where the lower one's edge cuts."""
-    if not _one_digit_apart(upper, lower[:len(upper)]):
+    that saw its line whole has it: the lower band on the line the upper one's edge cuts (its last), the upper band on
+    the lower one's first, and with nothing to tell by, the upper band in the first half of the overlap."""
+    n = len(upper)
+    if not _one_digit_apart(upper, lower[:n]):
         return lower
-    was = [c for c in upper if c.isdecimal()]
-    at = [i for i, c in enumerate(lower[:len(upper)]) if c.isdecimal()]
-    i, c = next((i, c) for i, c in zip(at, was) if lower[i] != c)
-    return lower[:i] + c + lower[i + 1:] if i < len(upper) / 2 else lower
+    pairs = zip((i for i, c in enumerate(upper) if c.isdecimal()), (i for i, c in enumerate(lower[:n]) if c.isdecimal()))
+    u, w = next((u, w) for u, w in pairs if upper[u] != lower[w])
+    cut_above, cut_below = "\n" in upper[u:], "\n" in lower[:w]      # whole in the upper band, whole in the lower one
+    whole = u < n / 2 if cut_above == cut_below else cut_above
+    return lower[:w] + upper[u] + lower[w + 1:] if whole else lower
+
+
+def _whole_entry(prev: str, cut: int, nxt: str) -> bool:
+    """Whether ``prev[cut:]`` starts and ends as an entry does, and so does the start of *nxt* it was matched with: two
+    lots of a sale can differ in their number only, and nothing is cut short to show that this is one read twice."""
+    n = len(prev) - cut
+    before = prev[:cut].rstrip(" ")
+    return ((not before or before[-1] in "\n.!?:;") and
+            (not nxt[n:].strip(" ") or nxt[n] == "\n" or nxt[:n].rstrip()[-1:] in tuple(".!?")))
 
 
 def _agree(a: str, b: str, digit: bool = False) -> bool:
@@ -136,7 +148,7 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False
     ``SEAM_LOOSE_CHARS``), and of starts within ``SEAM_SLACK`` of each other
     the one whose first characters match furthest is taken, at least
     ``SEAM_LOOSE_START`` of them. One digit may differ in a long overlap
-    (``SEAM_DIGIT_CHARS``).
+    (``SEAM_DIGIT_CHARS``) that isn't an entry of its own (:func:`_whole_entry`).
     """
     import difflib
     first = max(lo, len(prev) - window)
@@ -161,7 +173,8 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False
             if cut <= lo or span < 12:
                 continue
             if not (_agree(tail[start:], head[:span])
-                    or loose and span >= SEAM_LOOSE_CHARS and _agree(a[start:], b[:span], digit=True)):
+                    or loose and span >= SEAM_LOOSE_CHARS and _agree(
+                        a[start:], b[:span], digit=not _whole_entry(prev, cut, nxt))):
                 continue
         same = len(os.path.commonprefix([a[start:], b]))
         if loose and same < SEAM_LOOSE_START:
