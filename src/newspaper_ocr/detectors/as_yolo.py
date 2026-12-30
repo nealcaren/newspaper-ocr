@@ -241,9 +241,10 @@ def _layout_boxes(
     ca_img: np.ndarray,
     size: int,
     inner: int | None = None,
+    shape: tuple[int, int] | None = None,
 ) -> list[tuple[str, tuple[int, int, int, int]]]:
     """The model's regions, as (class label, box in *ca_img*'s px)."""
-    return [(label, box) for label, box, _ in _scored_boxes(session, input_name, ca_img, size, inner)]
+    return [(label, box) for label, box, _ in _scored_boxes(session, input_name, ca_img, size, inner, shape=shape)]
 
 
 def _scored_boxes(
@@ -253,12 +254,14 @@ def _scored_boxes(
     size: int,
     inner: int | None = None,
     overlap: float = 0.1,
+    shape: tuple[int, int] | None = None,
 ) -> list[tuple[str, tuple[int, int, int, int], float]]:
     """The model's regions, as (class label, box in *ca_img*'s px, confidence), the most confident first; of two that
     share more than *overlap* of their union the less confident goes.  With *inner* the page is drawn that big in the
-    middle of the model's square of *size*, instead of filling it."""
+    middle of the model's square of *size*, instead of filling it.  *shape* (height, width) is the model's input where
+    it is that square with some of its grey border left off (:func:`_shape_for`)."""
     inner = inner or size
-    im = _letterbox(ca_img, (inner, inner))[0]
+    im = _letterbox(ca_img, shape or (inner, inner))[0]
     edge = (size - inner) // 2
     if edge:
         im = cv2.copyMakeBorder(im, edge, edge, edge, edge, cv2.BORDER_CONSTANT, value=(114, 114, 114))
@@ -275,6 +278,8 @@ def _scored_boxes(
     # Compute rescaling from the letterboxed square back to the original
     w_ratio, h_ratio, w_trans, h_trans = _letterboxed(im_width, im_height, inner)
     w_trans, h_trans = w_trans + edge, h_trans + edge
+    if shape:
+        w_trans, h_trans = w_trans - (size - shape[1]) / 2, h_trans - (size - shape[0]) / 2
 
     found = []
     for bbox, conf, pred_class in zip(predictions[:, :4], predictions[:, 4], predictions[:, -1]):
@@ -293,25 +298,42 @@ def _scored_boxes(
     return found
 
 
-def _grid(size: int) -> tuple[np.ndarray, np.ndarray]:
-    """What a YOLOv8 export has fixed in it for a square of *size*: its cells' middles (1, 2, n) and strides (1, n)."""
+#: Most pages are far from square, and the grey beside them in the model's square is a quarter of its work.  For a
+#: square of this many px, what its short side can be cut to: a page that leaves...
+SHORT_SIDE = {1280: 1024, 896: 768}
+#: ...this much grey on either side there is looked at in that shape.
+SHAPE_EDGE = 16
+
+
+def _shape_for(width: int, height: int, size: int) -> tuple[int, int]:
+    """The input (height, width) for a *width* x *height* page at the size a square of *size* draws it: the square,
+    or with a shorter side where the page leaves room."""
+    r, short = min(size / width, size / height, 1.0), SHORT_SIDE.get(size, size)
+    if round(min(width, height) * r) + 2 * SHAPE_EDGE > short:
+        return size, size
+    return (size, short) if height >= width else (short, size)
+
+
+def _grid(height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """What a YOLOv8 export has fixed in it for an input this big: its cells' middles (1, 2, n) and strides (1, n)."""
     points, strides = [], []
     for s in (8, 16, 32):
-        y, x = np.meshgrid(np.arange(size // s) + 0.5, np.arange(size // s) + 0.5, indexing="ij")
+        y, x = np.meshgrid(np.arange(height // s) + 0.5, np.arange(width // s) + 0.5, indexing="ij")
         points.append(np.stack([x.ravel(), y.ravel()]))
         strides.append(np.full(x.size, s))
     return np.concatenate(points, 1)[None].astype(np.float32), np.concatenate(strides)[None].astype(np.float32)
 
 
-def _resized_model(path: str | Path, size: int, new: int) -> bytes:
-    """The YOLOv8 model at *path*, made for a square of *size*, for a square of *new*: the same weights, with the
+def _resized_model(path: str | Path, size: int, new: tuple[int, int]) -> bytes:
+    """The YOLOv8 model at *path*, made for a square of *size*, for an input of *new* (height, width): the same
+    weights, with the
     grid and the shapes the export fixed in it redone.  ValueError if it isn't laid out that way."""
     import onnx
     from onnx import numpy_helper
 
     model = onnx.load(str(path))
     graph = model.graph
-    (points, strides), (new_points, new_strides) = _grid(size), _grid(new)
+    (points, strides), (new_points, new_strides) = _grid(size, size), _grid(*new)
     n, new_n = strides.size, new_strides.size
     tensors = list(graph.initializer) + [a.t for node in graph.node if node.op_type == "Constant"
                                          for a in node.attribute if a.name == "value"]
@@ -333,8 +355,8 @@ def _resized_model(path: str | Path, size: int, new: int) -> bytes:
         done[kind] += 1
     if not all(done.values()):
         raise ValueError(f"not a YOLOv8 export for a {size}-px square: found {done}")
-    for dim in graph.input[0].type.tensor_type.shape.dim[2:]:
-        dim.dim_value = new
+    for dim, value in zip(graph.input[0].type.tensor_type.shape.dim[2:], new):
+        dim.dim_value = value
     graph.output[0].type.tensor_type.shape.dim[2].dim_value = new_n
     del graph.value_info[:]
     return model.SerializeToString()
@@ -379,26 +401,28 @@ def _run_layout_detection(
     input_name: str,
     ca_img: np.ndarray,
     size: int = LAYOUT_INPUT_SIZE,
-    small=None,
-) -> list[tuple[str, tuple[int, int, int, int], Image.Image]]:
-    """Detect layout regions on a full page image (BGR numpy).
+    shaped=None,
+) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Detect layout regions on a full page image (BGR numpy): a list of (class_label, (x0, y0, x1, y1)).
 
-    *small*, if given, returns a session of the same model for a smaller square (a side in px), or None: a second look
-    then runs on that, not on the full square with a grey border, which takes twice as long.
-
-    Returns list of (class_label, (x0, y0, x1, y1), pil_crop).
+    *shaped*, if given, returns a session of the same model for another input (its height and width), or None.  The
+    page is then looked at without most of the grey beside it, and a second time, for tall columns, without the grey
+    around it; otherwise both looks take the full square, which gives nearly the same boxes, more slowly.
     """
-    found = _layout_boxes(session, input_name, ca_img, size)
-    tall = TALL * max(size, *ca_img.shape[:2])             # in page px: a smaller page isn't enlarged
-    if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
-        inner = int(size * TALL_INNER) // 32 * 32
-        shrunk = small(inner) if small else None
-        again = (_layout_boxes(shrunk, input_name, ca_img, inner) if shrunk is not None
-                 else _layout_boxes(session, input_name, ca_img, size, inner))
-        found = _lengthen(found, again, tall)
+    height, width = ca_img.shape[:2]
 
-    layout_img = Image.fromarray(cv2.cvtColor(ca_img, cv2.COLOR_BGR2RGB))
-    return [(label, box, layout_img.crop(box)) for label, box in found]
+    def look(side):                                        # the page at the size a square of *side* draws it
+        shape = _shape_for(width, height, side)
+        own = shaped(*shape) if shaped and shape != (size, size) else None
+        if own is not None:
+            return _layout_boxes(own, input_name, ca_img, side, shape=shape)
+        return _layout_boxes(session, input_name, ca_img, size, side)
+
+    found = look(size)
+    tall = TALL * max(size, height, width)                 # in page px: a smaller page isn't enlarged
+    if any(y1 - y0 >= tall for _, (_, y0, _, y1) in found):
+        found = _lengthen(found, look(int(size * TALL_INNER) // 32 * 32), tall)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -650,6 +674,9 @@ class AsYoloDetector(Detector):
         ONNX Runtime build has it (``onnxruntime-gpu``), then CPU; if the CUDA
         session fails to start, the detector logs why and uses CPU.  A list
         given here is used as is.
+    region_images : bool, optional
+        Whether regions carry their part of the page (default).  Without it a caller that cuts its own crops saves
+        the time; line detection needs the images and makes them either way.
     weak_boxes : WeakBoxes or bool, optional
         For a layout model that gives many unsure boxes (the YOLOv8m tuned on corrected boxes, given as
         *layout_model*): keep the sure ones, and unsure ones only where little is covered
@@ -674,7 +701,9 @@ class AsYoloDetector(Detector):
         threads: int | None = 1,
         providers: list[str] | None = None,
         weak_boxes: WeakBoxes | bool | None = None,
+        region_images: bool = True,
     ):
+        self._region_images = region_images or not skip_lines
         self._weak_boxes = WeakBoxes() if weak_boxes is True else weak_boxes or None
         self._skip_lines = skip_lines
         opts = ort.SessionOptions()
@@ -728,7 +757,7 @@ class AsYoloDetector(Detector):
             self._small_opts.intra_op_num_threads = threads
             self._small_opts.inter_op_num_threads = 1
         self._small_opts.enable_cpu_mem_arena = False      # ~0.2 GB less in each layout worker, and no slower
-        self._small_sessions: dict[int, ort.InferenceSession | None] = {}
+        self._shaped_sessions: dict[tuple[int, int], ort.InferenceSession | None] = {}
 
         if not skip_lines:
             line_path = _resolve_model_path(
@@ -740,19 +769,20 @@ class AsYoloDetector(Detector):
                 self._line_session, LINE_INPUT_SIZE
             )
 
-    def _small_layout_session(self, size: int) -> ort.InferenceSession | None:
-        """The layout model for a square of *size*, made when first needed; None if it can't be (the second look at
-        tall columns then runs on the full square: slower, and its boxes can differ by a few px)."""
-        if size not in self._small_sessions:
+    def _shaped_layout_session(self, height: int, width: int) -> ort.InferenceSession | None:
+        """The layout model for an input of this size, made when first needed; None if it can't be (the page then
+        takes the full square: slower, and its boxes can differ by a few px)."""
+        shape = height, width
+        if shape not in self._shaped_sessions:
             try:
-                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, size),
+                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, shape),
                                      self._small_opts)
             except Exception as e:  # noqa: BLE001 - no onnx, another kind of model: the full square always works
-                logger.warning("AS-YOLO: no %d-px copy of %s (%s); tall columns take a full second look",
-                               size, Path(self._layout_path).name, e)
+                logger.warning("AS-YOLO: no %d x %d copy of %s (%s); pages take the full square, more slowly",
+                               height, width, Path(self._layout_path).name, e)
                 made = None
-            self._small_sessions[size] = made
-        return self._small_sessions[size]
+            self._shaped_sessions[shape] = made
+        return self._shaped_sessions[shape]
 
     def detect(self, image: Image.Image) -> PageLayout:
         """Detect layout regions and text lines in a newspaper page image.
@@ -779,20 +809,21 @@ class AsYoloDetector(Detector):
         # Layout detection
         weak: set[int] = set()
         if self._weak_boxes is None:
-            layout_crops = _run_layout_detection(
+            boxes = _run_layout_detection(
                 self._layout_session,
                 self._layout_input_name,
                 img_array,
                 self._layout_input_size,
-                self._small_layout_session,
+                self._shaped_layout_session,
             )
         else:
             picked = self._weak_boxes.pick(_scored_boxes(
                 self._layout_session, self._layout_input_name, img_array, self._layout_input_size,
                 overlap=self._weak_boxes.overlap))
-            page = Image.fromarray(cv2.cvtColor(img_array, cv2.COLOR_BGR2RGB))
-            layout_crops = [(label, box, page.crop(box)) for label, box, _ in picked]
+            boxes = [(label, box) for label, box, _ in picked]
             weak = {i for i, (_, _, w) in enumerate(picked) if w}
+        page = Image.fromarray(cv2.cvtColor(img_array, cv2.COLOR_BGR2RGB)) if self._region_images else None
+        layout_crops = [(label, box, page.crop(box) if page else None) for label, box in boxes]
         logger.info("Detected %d layout regions", len(layout_crops))
 
         # Line detection (skip for region-mode recognizers on CPU)
