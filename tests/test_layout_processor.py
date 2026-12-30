@@ -1064,3 +1064,67 @@ def test_a_byline_that_dips_into_a_column_is_still_read_before_it():
     regions = [_region(*b, label=l) for l, *b in named.values()]
     out = LayoutProcessor(overlaps="keep", span_headlines=True)._reading_order(regions)
     assert [list(named)[next(i for i, r in enumerate(regions) if r is o)] for o in out] == ["h", "by", "a", "b", "c"]
+
+
+# ---------------------------------------------------------------------------
+# page_order: the page's heading first; a wide caption doesn't break columns
+# ---------------------------------------------------------------------------
+
+def _paged(boxes, on=True, **kw):
+    regions = [_region(*b[:4], label=b[4]) for b in boxes]
+    out = LayoutProcessor(page_order=on, **kw)._reading_order(regions)
+    return [next(i for i, r in enumerate(regions) if r is o) for o in out]
+
+
+COLUMNS = [(0, 100, 100, 900, "plain_text"), (110, 100, 210, 900, "plain_text"), (220, 100, 320, 900, "plain_text")]
+
+
+def test_page_order_reads_a_running_head_first():
+    boxes = COLUMNS + [(90, 50, 230, 70, "abandon"), (300, 50, 315, 65, "abandon")]
+    assert _paged(boxes, on=False) != [3, 4, 0, 1, 2]
+    assert _paged(boxes) == [3, 4, 0, 1, 2]
+
+
+def test_page_order_is_off_by_default():
+    boxes = COLUMNS + [(90, 50, 230, 70, "abandon")]
+    regions = [_region(*b[:4], label=b[4]) for b in boxes]
+    assert LayoutProcessor()._reading_order(regions) == LayoutProcessor(page_order=False)._reading_order(regions)
+
+
+def test_page_order_reads_the_date_line_after_the_name():
+    boxes = COLUMNS + [(40, 10, 280, 40, "abandon"), (0, 60, 60, 75, "title"), (70, 60, 250, 75, "title"),
+                       (270, 60, 320, 75, "title")]
+    assert _paged(boxes) == [3, 4, 5, 6, 0, 1, 2]
+
+
+def test_page_order_leaves_column_heads_with_their_columns():
+    heads = [(10, 60, 90, 80, "title"), (120, 60, 200, 80, "title"), (230, 60, 310, 80, "title")]
+    boxes = COLUMNS + heads
+    assert _paged(boxes) == _paged(boxes, on=False) == [3, 0, 4, 1, 5, 2]
+    # a mark above them, or a page number beside them, doesn't take them along
+    assert _paged(boxes + [(150, 5, 160, 15, "abandon")]) == [6, 3, 0, 4, 1, 5, 2]
+    beside = boxes + [(325, 60, 335, 75, "abandon")]
+    assert _paged(beside) == _paged(beside, on=False)
+
+
+def test_page_order_wide_caption_under_a_picture_closes_nothing():
+    # two columns of three stand under a picture with a wide caption labelled as text; the third runs down the page
+    boxes = [(0, 0, 100, 400, "plain_text"), (110, 0, 320, 300, "figure"), (110, 305, 320, 325, "plain_text"),
+             (110, 340, 210, 900, "plain_text"), (220, 340, 320, 900, "plain_text"), (0, 410, 100, 900, "plain_text")]
+    order = _paged(boxes)
+    text = [i for i in order if i not in (1, 2)]
+    assert text == [0, 5, 3, 4]
+    assert order.index(2) == order.index(1) + 1
+
+
+def test_page_order_keeps_every_box():
+    rng = np.random.default_rng(0)
+    labels = ["plain_text", "title", "abandon", "figure", "figure_caption", "masthead", "article"]
+    for n in (0, 1, 2, 5, 40):
+        boxes = []
+        for _ in range(n):
+            x, y = rng.integers(0, 900, 2)
+            w, h = rng.integers(5, 300, 2)
+            boxes.append((int(x), int(y), int(x + w), int(y + h), str(rng.choice(labels))))
+        for keep in ("keep", "merge"):
+            assert sorted(_paged(boxes, overlaps=keep)) == list(range(n))

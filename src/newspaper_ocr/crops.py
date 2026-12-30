@@ -88,10 +88,10 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
 
 
 def layout(image, detector=None, processor=None, span_headlines: bool = False, join_boxes: bool = False,
-           gaps_first: bool = False):
+           gaps_first: bool = False, page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
-    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* is the
-    default processor's.  With *join_boxes*, boxes on the same print are put together first
+    (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
+    *page_order* are the default processor's.  With *join_boxes*, boxes on the same print are put together first
     (:func:`~newspaper_ocr.print_once.join_boxes`); with *gaps_first* too, the gaps in columns are those of the boxes as
     detected, so that taking a box out can't make a gap narrower, shorter, or lose it."""
     if detector is None:
@@ -99,7 +99,7 @@ def layout(image, detector=None, processor=None, span_headlines: bool = False, j
         detector = AsYoloDetector(skip_lines=True)
     if processor is None:
         from newspaper_ocr.layout_processor import LayoutProcessor
-        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines)
+        processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines, page_order=page_order)
     found = detector.detect(image)
     if not join_boxes:
         return processor.process(found).regions
