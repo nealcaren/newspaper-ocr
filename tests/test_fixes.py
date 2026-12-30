@@ -635,3 +635,42 @@ def test_a_printed_notice_after_a_picture_note_stays(tmp_path):
     F.fix_tree(tmp_path / "site", trim=False, messages=True)
     assert json.loads((d / "page_01.json").read_text())["regions"][1]["text"] == \
         "NEWS [picture of the late Bishop appears on page 4]"
+
+
+def _split_marks():
+    """Two sentences with a printed "***" between them, the pair cut across a line's end as if it were one hyphenated
+    word (St. Louis Argus 1922-11-17 p8 r40, Washington Tribune 1934-11-24 p13 r11), and a word that is hyphenated."""
+    raw = "Mr. Hill was with us on Sunday night.***The Junior League of Tampa Florida.***We are glad to imitate him"
+    det = (_words("Mr. Hill was with us on Sunday nig-", 105, 105) + _words("ht.The Junior League of Tampa Flori-", 105, 130)
+           + _words("da.We are glad to imi-", 105, 155) + _words("tate him", 105, 180))
+    return raw, _hyphen_out(raw, det)
+
+
+def test_plain_with_marks_split_over_two_lines():
+    raw, out = _split_marks()
+    assert out["alto"].count("HypPart1") == 3 and out["json"]["regions"][0]["text"] == raw
+    before = json.dumps(out["json"]), json.dumps(out["words"]), out["alto"]
+    doc, words, alto, changes = F.fix_page(out["json"], out["words"], out["alto"], trim=False, markup=True)
+    want = "Mr. Hill was with us on Sunday night. The Junior League of Tampa Florida. We are glad to imitate him"
+    assert doc["regions"][0]["text"] == want and not any("skipped" in c for c in changes)
+    lines = [[w[4] for w in ln] for ln in words["regions"][0]["lines"]]
+    assert [ln[-1] for ln in lines] == ["night.", "Florida.", "imi", "him"]
+    assert [ln[0] for ln in lines] == ["Mr.", "The", "We", "tate"]
+    was = json.loads(before[1])["regions"][0]["lines"]
+    assert [[w[:4] for w in ln] for ln in words["regions"][0]["lines"]] == [[w[:4] for w in ln] for ln in was]
+    assert [w[6] for ln in words["regions"][0]["lines"] for w in ln if len(w) > 6] == ["imitate"] * 2
+    assert re.findall(r'<String\b[^>]*? CONTENT="([^"]*)"', alto) == [w for ln in lines for w in ln]
+    assert alto.count("HypPart1") == alto.count("HypPart2") == alto.count("<HYP") == 1 and "***" not in alto
+    # again: nothing; and a run stopped between files is finished
+    assert F.fix_page(doc, words, alto, trim=False, markup=True)[3] == []
+    for w, a in ((json.dumps(words), before[2]), (json.dumps(words), alto)):
+        again = F.fix_page(json.loads(before[0]), json.loads(w), a, trim=False, markup=True)
+        assert (again[0]["regions"][0]["text"], again[1], again[2]) == (want, words, alto)
+
+
+def test_plain_with_marks_that_do_not_fit_is_left_alone():
+    _, out = _split_marks()
+    out["words"]["regions"][0]["lines"][1][1][4] = "Senior"
+    before = json.dumps([out["json"], out["words"], out["alto"]])
+    *files, changes = F.fix_page(out["json"], out["words"], out["alto"], trim=False, markup=True)
+    assert json.dumps(files) == before and changes[0]["skipped"] == "tokens don't align"

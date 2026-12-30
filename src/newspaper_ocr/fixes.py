@@ -57,6 +57,14 @@ def _string_tokens(strings: list) -> list[tuple[list[int], str]]:
     return _tokens([(c, {"HypPart1": 1, "HypPart2": 2}.get(st), whole) for _, c, st, _, whole in strings])
 
 
+def _two_words(tokens: list, plain: list) -> dict:
+    """Pairs of halves that are no hyphenated word but two words with markup between them, cut across a line's end
+    ("night" / ".***The", read as "night.***The"): {index of the first half: the plain word each half's box gets}.
+    *tokens* are :func:`_word_tokens` or :func:`_string_tokens`."""
+    groups = align_plain([t for _, t in tokens], plain) or []
+    return {tokens[g[0]][0][0]: p for g, p in groups if len(g) == 1 and len(tokens[g[0]][0]) == 2 and len(p) == 2}
+
+
 def _tail_words(wreg, k: int):
     """The last *k* words of a words.json region, as (line index, word index) in reading order."""
     flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
@@ -186,6 +194,15 @@ def _set_contents(alto: str, new: dict) -> str:
     return alto
 
 
+def _unpair(alto: str, first: str, second: str, words: list) -> str:
+    """The ALTO with the two Strings of a hyphenated word (their IDs) made two plain Strings with these *words*: no
+    SUBS_TYPE, SUBS_CONTENT or HYP."""
+    for sid in (first, second):
+        alto = re.sub(r'(<String\b[^>]*\bID=(["\'])%s\2[^>]*/>)(?:\s*<HYP\b[^>]*/>)?' % re.escape(sid),
+                      lambda m: re.sub(r'\s+SUBS_(?:TYPE|CONTENT)=(?:"[^"]*"|\'[^\']*\')', "", m[1]), alto, count=1)
+    return _set_contents(alto, {first: words[0], second: words[1]})
+
+
 def _record_fix(r: dict, fix: str) -> None:
     """Keep the region's raw read (once) and name the fix."""
     r.setdefault("raw_text", r.get("text", ""))
@@ -235,6 +252,13 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 continue
             plain = new.split()
             flat = [(li, wi) for li, ln in enumerate((wreg or {}).get("lines", [])) for wi in range(len(ln))]
+            wtwo, stwo = _two_words(_word_tokens(ws), plain), _two_words(_string_tokens(strings), plain)
+            ws, pairs = list(ws), [(strings[k][0], strings[k + 1][0], p) for k, p in stwo.items()]
+            strings = list(strings)
+            for k, p in wtwo.items():
+                ws[k:k + 2] = [w[:4] + [t] + w[5:6] for w, t in zip(ws[k:k + 2], p)]
+            for k, p in stwo.items():
+                strings[k:k + 2] = [(x[0], t, None, x[3], None) for x, t in zip(strings[k:k + 2], p)]
             wmap = align_plain([w[4] for w in ws], plain) if ws else []
             smap = align_plain([c for _, c, *_ in strings], plain) if strings else []
             kinds = markup_kinds(text)
@@ -294,6 +318,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                                  for li, ln in enumerate(wreg["lines"])]
                 wreg["lines"] = [ln for ln in wreg["lines"] if ln]
             if strings:
+                for a, b, p in pairs:
+                    alto = _unpair(alto, a, b, p)
                 kept = {k for g, p in smap for k in (g if shyph(g, p) else g[:1])}
                 for g, p in smap:
                     if len(g) > 1 and not shyph(g, p):
