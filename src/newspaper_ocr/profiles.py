@@ -175,10 +175,12 @@ PROFILES = {
     # 2026-12-30l: no "@" in lines of futures or beside "9 11-16"; more of the real ones ("63% @ 64%").
     # 2026-12-30m: nested heading marks ("# # News") go at once; "again**Hon.**John" and "us.***Miss" keep a space (704
     # joins on DP); a picture note the model wrote twice in a row goes whole.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30m"),
+    # 2026-12-30n: the second look at tall columns runs on a 896-px copy of the layout model, in half the time (boxes
+    # move by a few px); a passage of 15+ words read twice goes though one word, not a number, was misread.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-30n"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30m", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-30n", furniture=True),
 }
 
 
