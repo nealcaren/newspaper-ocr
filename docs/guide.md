@@ -943,7 +943,8 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`,
+`furniture`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -982,6 +983,16 @@ headline: it then joins as before). A byline or centred deck that stands alone b
 headings side by side there are the columns' own. A headline that moves to another article this way is still whited out
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
+
+**The page's heading first** (`page_order`, off until tested on more pages; `--page-order`, `Pipeline(page_order=True)`):
+the detectors box a page's heading (its name, date line and number) in pieces, and the reading order put each piece just
+before the column under it, so it was read in the middle of the text. With this on, the low rows at the very top of the page come
+first, each left to right, when they carry a heading's label or stand over two columns; the first row that doesn't ends the
+heading, so headlines at the tops of columns stay with them. It also takes a box of running text right under a picture,
+wider than a column and no wider than the picture, for its caption, so it no longer closes the columns the picture
+stands in. On 137 pages not used to design it (90 Chronicling America, 47 Dangerous Press; two detectors) it changed 70
+layouts; a blind AI check of the scans preferred the new order in 53, the old in 2, and found no difference in 15,
+mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
