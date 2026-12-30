@@ -861,7 +861,7 @@ newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ --ser
 ```
 
 Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
-`--concurrency`). **Scale.** The profile reads crops at 1×. Low-resolution collections like Dangerous Press (pages about 2,100 px wide, body type about 15 px tall) should use `--scale 2` (+2.6 type F1 on DP), or `--scale auto` once its measurement is fast enough. `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR detection alone (word boxes at least 1.5× as wide as tall; no recognizer) on windows of up to 1024 px square of the page's 3 largest article regions (ads and display blocks read larger type), once per issue folder (`measure_per`), in `--measure-workers` processes of their own (2). Layout workers are single-threaded at about 1.6 GB each, and `--layout-only` warns when workers × memory exceeds the Slurm job's limit. It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
+`--concurrency`). **Scale.** The profile reads crops at 1×. Low-resolution collections like Dangerous Press (pages about 2,100 px wide, body type about 15 px tall) should use `--scale 2` (+2.6 type F1 on DP), or `--scale auto` once its measurement is fast enough. `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR detection alone (word boxes at least 1.5× as wide as tall; no recognizer) on windows of up to 1024 px square of the page's 3 largest article regions (ads and display blocks read larger type), once per issue folder (`measure_per`), in `--measure-workers` processes of their own (2). Layout workers are single-threaded at about 2.3 GB each, and `--layout-only` warns when workers × memory exceeds the Slurm job's limit. It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
 pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs less 4). Pages stream:
 - each page's crops go to the server as soon as its layout is done
 - up to `--pages-in-flight` pages (64) are on their way at once, with 384 requests in flight
@@ -943,8 +943,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`,
-`furniture`, `page_order`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `pad_frac`, `mask_neighbours`, `span_headlines`, `mask_nested`, `furniture`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -969,6 +968,26 @@ heading's words out of a sentence that repeats them. As with an article's own he
 back empty, the heading is lost. The heading keeps its own
 place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
 crops, so crop shards must be made with the same value.
+
+**Print in two boxes** (`join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`; all off until tested on more
+newspapers): the layout keeps every box as detected, so print inside two of them is read twice. Four settings, each its
+own, for use together:
+
+- `join_boxes` (`--join-boxes`): of two article, ad, table or caption boxes, the smaller goes when 70% of it is inside
+  the larger, which grows to take in what stuck out (not over the next column, nor over a third box). The smaller of
+  two heading boxes goes when 80% of it is inside the larger.
+- `gaps_first` (`--gaps-first`): the gaps the layout fills in columns are found from the boxes as detected. Without it, a
+  box that `join_boxes` takes out can be the one that showed how wide a column is, and the gap under it is then filled
+  too narrow and cuts off the lines. It does nothing without `join_boxes`.
+- `mask_owned` (`--mask-owned`): print that two regions still share is whited out of one's crop, where the cut runs
+  through blank paper (elsewhere both keep it). A filled gap gives way to a detected box, a body to a heading, and a
+  larger box to a smaller one; a region with under 4% of its ink left goes. It does what `mask_nested` does, by its own
+  test of the edges, so `mask_nested` adds nothing to it.
+- `read_mastheads` (`--read-mastheads`): mastheads and running headers are read, each an article of its own; page numbers
+  aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
+
+They need only the boxes and the page image, never LoC's words. They change the articles and crops, so crop shards must
+be made with the same values. An output records those that are on.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least

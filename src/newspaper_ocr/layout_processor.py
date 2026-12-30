@@ -725,8 +725,9 @@ class LayoutProcessor:
     # Public API
     # ------------------------------------------------------------------
 
-    def process(self, layout: PageLayout) -> PageLayout:
-        """Run the full post-processing pipeline and return the (mutated) layout."""
+    def process(self, layout: PageLayout, gaps: list[Region] | None = None) -> PageLayout:
+        """Run the full post-processing pipeline and return the (mutated) layout.  With *gaps* (and ``overlaps="keep"``),
+        these regions fill the columns' gaps, and none are looked for."""
         if not self.enabled:
             return layout
 
@@ -741,8 +742,9 @@ class LayoutProcessor:
             # for finding columns, but not as covering a gap, so one that step
             # 7 will drop can't hide the text under it.
             kept = {id(r) for r in self._drop_empty_overlaps(regions, layout.lines_detected)}
-            regions = self._fill_column_gaps(regions, layout.width, layout.height, layout.image,
-                                             not_covering={id(r) for r in regions} - kept)
+            regions = (regions + gaps if gaps is not None else
+                       self._fill_column_gaps(regions, layout.width, layout.height, layout.image,
+                                              not_covering={id(r) for r in regions} - kept))
         else:
             regions = self._deduplicate(regions)
             regions = self._fill_column_gaps(regions, layout.width, layout.height,
