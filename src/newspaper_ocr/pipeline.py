@@ -551,7 +551,7 @@ class Pipeline:
                 text = to_plain(text)
             text = fix_homoglyphs(text, scripts)
             text = strip_foreign(text, scripts) if not is_mostly_foreign(text, scripts=scripts) else ""
-            text = self._strip_refusals(text)[0]      # the same refusal again isn't a read
+            text = self._strip_refusals(text, r.label)[0]      # the same refusal again isn't a read
             if read.status == "ok" and self._word_re(scripts).search(text):
                 r.text, r.status = text, "ok"
         return layout
@@ -560,11 +560,11 @@ class Pipeline:
     #: foreign script).
     STRAY_SCALE = 1.5
 
-    def _strip_refusals(self, text: str) -> tuple[str, int]:
+    def _strip_refusals(self, text: str, label: str | None = None) -> tuple[str, int]:
         if not self.refusal_filter:
             return text, 0
         from newspaper_ocr.refusal_filter import strip_refusals
-        return strip_refusals(text)
+        return strip_refusals(text, label)
 
     #: A recovered word: Latin letters, spaces, ' and -; at most 30 chars, 3 words.
     _RECOVERED = re.compile(r"[A-Za-z][A-Za-z'’ \-]*")
@@ -689,7 +689,7 @@ class Pipeline:
             if self.markup == "plain":
                 from newspaper_ocr.markup import to_plain
                 text = to_plain(text)
-            text = fix_homoglyphs(self._strip_refusals(text)[0], scripts)
+            text = fix_homoglyphs(self._strip_refusals(text, r.label)[0], scripts)
             if read.status != "ok" or not text.strip() or foreign.search(text):
                 continue
             spliced = self._splice_recovered(cjk_read, text, scripts)

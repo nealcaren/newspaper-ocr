@@ -257,3 +257,26 @@ def test_other_brackets_are_kept(text):
 def test_image_line_spacing_and_empty_bracket():
     assert strip_refusals("[Image  of a man in a suit]")[0] == ""
     assert strip_refusals("[Image of]") == ("[Image of]", 0)
+
+
+_CHURCH = ("The image shows a large, open space with a high ceiling and a series of columns. The floor appears to be made of "
+           "stone or concrete, and there are several large windows or openings. The architecture suggests a historical or "
+           "institutional building, possibly a church or a public hall.")
+
+
+def test_a_described_photograph_is_blanked():
+    r = Region(bbox=BBox(0, 0, 500, 400), image=None, label="figure", text=_CHURCH)
+    drop_refusals(PageLayout(image=None, regions=[r], width=500, height=400))
+    assert (r.text, r.status, r.text_primary) == ("", "described", _CHURCH)
+
+
+@pytest.mark.parametrize("text, label", [
+    (_CHURCH, "text"),                                                         # not a picture
+    ("The picture shows a man on horseback, with a dog.", "figure"),           # papers print this
+    ("The illustration shows the application of this method to leaks.", "figure"),
+    ("The image shows our new range, now $45, with a warming oven.", "figure"),  # an ad
+    ("THE IMAGE SHOWS A MAN WITH A HAT.", "figure"),
+    ("SMITH'S STORE\n" + _CHURCH, "figure"),                                   # a heading: maybe print
+])
+def test_other_text_about_pictures_is_kept(text, label):
+    assert strip_refusals(text, label) == (text, 0)

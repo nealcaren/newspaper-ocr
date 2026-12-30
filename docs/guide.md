@@ -269,6 +269,10 @@ with a mustache and a suit]` (with an optional trailing period), is cut, and a r
 blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
 wrap a picture's printed caption.
 
+A picture region whose whole text is a paragraph starting "The image shows", "depicts" or "features" (or "This image
+...") is a photograph the model described: it is blanked, with status `described`, and not read again. Papers print
+"the illustration shows" and "the picture shows", so those stay, and so does a text with digits or a "$".
+
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
 questions right after it, and the model's own answers, go with it. Other questions about pictures are left alone,
@@ -1035,7 +1039,8 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
-  barn...") is blanked, with status `described`.
+  barn...") is blanked, with status `described`. A paragraph starting "The image shows" goes with the one invented
+  heading line the model may put above it.
 
 Foreign scripts follow the page command's `--foreign-scripts` policy (`foreign_scripts`, default `all`): on a
 Latin-script page a region mostly in a non-Latin script is blanked (status `foreign_script`) and stray characters
@@ -1434,7 +1439,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, or `hallucination` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination`, or `described` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1446,7 +1451,7 @@ text was truncated, `error` means recognition raised, and `chunked_partial`
 means a tall region was split into bands and at least one band still failed, so
 the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
-and was blanked.
+and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too.
 
 ## Review Site
 

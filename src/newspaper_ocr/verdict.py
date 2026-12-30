@@ -36,7 +36,9 @@ a barn, a house, and a fence.").  :func:`is_description`: an ad, photograph or f
 or two sentences (at most 40 words, no digits or "$") opening as a description ("A/An/The ... image/picture/
 illustration/drawing/engraving/woodcut/scene/photo/portrait/view/sketch ...", "An image of ...", "This/The image/
 picture shows/depicts ..."), with under 10% of its words on docTR's word boxes when there are word positions (a
-printed caption has them).  Such a region gets status ``described`` and no text, like ``implausible``.
+printed caption has them).  A paragraph starting "The image shows"
+(:func:`newspaper_ocr.messages.describes_image`) may be any length and, where there are word positions, stand under one
+invented heading line ("THE STATE HOUSE"), which goes with it.  Such a region gets status ``described`` and no text, like ``implausible``.
 """
 from __future__ import annotations
 
@@ -170,6 +172,12 @@ def is_description(text: str, label: str, detected_share: float | None = None) -
     ILLUSTRATION REPRESENTS A NEW DESIGN OF THE / Seamless-Lined Ice-Pitcher", the one hit in 29,517 1865-1890
     pages), not a description."""
     t = (text or "").strip()
+    unseen = detected_share is None or detected_share < 0.1
+    if label in PICTURES and unseen:
+        head, _, rest = t.rpartition("\n")
+        if messages.describes_image(rest) and (not head or detected_share is not None and "\n" not in head.strip()
+                                               and len(head.split()) <= 6):
+            return True
     if label not in PICTURES or not t or "\n" in t:
         return False                                 # GLM's descriptions are one line: several lines are print
     letters = [c for c in t if c.isalpha()]
@@ -183,7 +191,7 @@ def is_description(text: str, label: str, detected_share: float | None = None) -
         return False
     # a veto: a printed caption ("This photograph shows one of the boats...") sits on docTR's word boxes, an
     # invented description over a picture on none (but so do regions docTR missed: never a trigger)
-    return detected_share is None or detected_share < 0.1
+    return unseen
 
 
 def message_spans(alto: str) -> dict:

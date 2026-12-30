@@ -263,3 +263,28 @@ def test_a_short_overlap_is_found_beside_longer_copy_further_back():
     a = copy + "\n" + "Lost, a black and tan dog; finder will be paid by bringing it to the druggist at the corner. " * 2
     b = "LAUNDRESSES, &c.\n" + copy + " Apply at 12 Oak."
     assert _join(a + "\nLAUNDRESSES, &c.", b) == a + "\n" + b
+
+
+_NOTICE = ("ness carried on at 3{}, Carrick-street, Ayr, by the late firm of Brown & Son, bootmakers, has been taken over by "
+           "Mr. James Reid, who hopes by strict attention to merit a share of the public's support. {}")
+
+
+def test_a_long_overlap_with_one_digit_misread_is_kept_once():
+    """The lower band's edge cuts its first line, so the upper band's digit stays."""
+    a, b = "Notice. The busi" + _NOTICE.format(3, "Repairs"), _NOTICE.format(5, "Repairs promptly done.")
+    assert _join(a, b) == "Notice. The busi" + _NOTICE.format(3, "Repairs promptly done.")
+
+
+def test_a_digit_near_the_upper_bands_edge_is_the_lower_bands():
+    text = ("Reid, who hopes by strict attention to merit a share of the public's support, begs to say that all repairs are "
+            "promptly done at lowest prices. Telephone 4{}")
+    assert _join("Mr. James " + text.format(3), text.format("8. Open late.")) == "Mr. James " + text.format("8. Open late.")
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Lot 12, a brick dwelling of six rooms on Oak street", "Lot 13, a brick dwelling of six rooms on Oak street"),    # short
+    (_NOTICE.format(3, "Repairs 14"), _NOTICE.format(5, "Repairs 17")),                                              # two digits
+    (_NOTICE.format(3, "Repairs"), _NOTICE.format("", "Repairs")),                                                  # a digit short
+])
+def test_other_numbers_keep_both(a, b):
+    assert _join(a, b) == a + "\n" + b

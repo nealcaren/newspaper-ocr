@@ -31,6 +31,7 @@ _STATUS_COLORS = {
     "repetition": "#c98a00",
     "error": "#b3179b",
     "hallucination": "#7a7a7a",
+    "described": "#7a7a7a",
 }
 
 _TEMPLATE = """<!doctype html>

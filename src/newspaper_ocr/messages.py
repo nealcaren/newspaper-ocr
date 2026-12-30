@@ -39,6 +39,11 @@ whatever they ask, and so does the answer standing right after a question ("The 
 like print; ~950 other regions had a question naming a picture, photograph or text, nearly all of them print. Without
 a number it is left alone.
 
+**Described photographs.**  "The image shows a large, open space with a high ceiling ...": the wording changes from read
+to read, so these can't be listed. :func:`describes_image` knows them by where they stand (a picture region) and how
+they start; papers print "the illustration shows" and "the picture shows", so only "image" counts here.
+:func:`newspaper_ocr.verdict.is_description` takes the other openings too, with the word detector's support.
+
 Two ways in, by what is known about the region:
 
 * :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
@@ -53,6 +58,7 @@ from __future__ import annotations
 import functools
 import re
 
+from newspaper_ocr.labels import PICTURE_LABELS
 from newspaper_ocr.refusal_sentences import REFUSALS
 
 _TOKEN = re.compile(r"\S+")
@@ -200,14 +206,29 @@ def drop_tokens(text: str, gone: set) -> str:
     return "".join(out)
 
 
-def strip_refusals(text: str) -> tuple[str, int]:
+_IMAGE_SHOWS = re.compile(r"(?:the|this) image (?:shows|depicts|features)\b")
+
+
+def describes_image(text: str) -> bool:
+    """Whether *text*, a picture region's, is one paragraph that starts "The image shows" and ends as a sentence, in
+    sentence case and without digits or "$" (an ad's copy has them)."""
+    t = (text or "").strip()
+    letters = [c for c in t if c.isalpha()]
+    return bool("\n" not in t and _IMAGE_SHOWS.match(t.lower()) and len(t.split()) >= 5 and t.endswith(".")
+                and not re.search(r"[\d$]", t) and sum(c.isupper() for c in letters) <= 0.3 * len(letters))
+
+
+def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
     """Return ``text`` without the listed sentences (and picture-description
-    lines and invented exercises), and how many were cut.
+    lines and invented exercises), and how many were cut.  A picture region
+    (by its *label*) that only describes its image loses all of it.
 
     Everything else stays as read, including the whitespace between the
     sentences that remain (a table's tabs)."""
     if not text:
         return text, 0
+    if label in PICTURE_LABELS and describes_image(text):
+        return "", 1
     whole, out, cut = text, [], 0
     lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
     if exercises := [span for items, _ in _exercise(text.split(), lines) for span in items]:

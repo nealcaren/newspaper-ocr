@@ -695,3 +695,15 @@ def test_plain_keeps_the_halves_of_a_word_the_text_has_in_two():
     # "dis-" and "grace" in the text, one hyphenated word in words.json (Baltimore Afro-American 1921-06-17 p9 r57)
     assert F._two_words([([0, 1], "disgrace"), ([2], "**Hon.**")], ["dis", "grace", "**Hon.**"],
                         ["dis-", "grace", "Hon."]) == {}
+
+
+def test_a_long_description_under_an_invented_heading():
+    ad = "cartoon_or_advertisement"
+    told = ("The image shows a street view of a row of buildings with large windows and a flat roof. The street is empty, "
+            "and there are no visible pedestrians or vehicles. The buildings appear to be residential or commercial, with "
+            "a mix of architectural styles. The street is lined with trees, and the sidewalk is empty.")
+    assert F.is_description(told, ad, 0.0) and F.is_description(told, ad)
+    assert F.is_description("THE STATE HOUSE\n" + told, ad, 0.0)
+    assert not F.is_description("THE STATE HOUSE\n" + told, ad)          # no word positions: the heading may be print
+    assert not F.is_description("THE STATE HOUSE\n" + told, ad, 0.4)     # docTR saw words there
+    assert not F.is_description("Rooms to let.\nApply within.\n" + told, ad, 0.0)
