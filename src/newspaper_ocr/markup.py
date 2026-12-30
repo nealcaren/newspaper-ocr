@@ -93,8 +93,9 @@ def _glued(left: str, right: str) -> bool:
     return not word[-1].isupper() or follows
 
 
-#: Written closed up: degrees and initials ("B.Sc.", "Ph.D.", "J.B. Hill"), and "p.m."; left and right of the mark.
-_CLOSED_UP = ((re.compile(r"(?<!\w)(?:[A-Z]|Ph|Litt)\.\Z"), re.compile(r"(?:Sc|Litt|Ph|[A-Z])\b")),
+#: Written closed up: degrees and initials ("B.Sc.", "Ph.D.", "J.B. Hill"), "e.g." and "p.m."; left and right of the mark.
+_CLOSED_UP = ((re.compile(r"(?<!\w)(?:[A-Z]|LL|Ph|Litt)\.\Z"), re.compile(r"(?:Sc|Ed|Litt|Ph|[A-Z])\b")),
+              (re.compile(r"(?<!\w)[ei]\.\Z"), re.compile(r"[ge]\b")),
               (re.compile(r"(?<!\w)[ap]\.\Z"), re.compile(r"m\b")))
 #: A timetable's line for its marks ("***Daily except Sunday."): the marks beside its times are print.
 _LEGEND = re.compile(r"(?mi)^[ \t]*\*+[ \t]*(?:daily|except|sundays?|saturdays?|weekdays?|week days?|runs?|stops?|meals?"
@@ -127,8 +128,9 @@ def _unwrap(rx: re.Pattern | str, text: str, items: bool = False) -> str:
     def rep(m):
         before = m.string[max(0, m.start() - 200):m.start()].rstrip("*_}")
         after = m.string[m.end():m.end() + 12]
-        # "These***lands***the": the marks stand between words; in "***Sun***day" they open before one
-        words = before[-1:].isalpha()
+        # "These***lands***the", "***from their eyes***neither": the marks stand between words; in "***Sun***day" they
+        # open before one
+        words = before[-1:].isalpha() or " " in m[1]
         return joins(before, m[1], after, words) + m[1] + joins(m[1], after, "", words)
     return re.sub(rx, rep, text)
 
@@ -390,12 +392,15 @@ def _strip_markdown(text: str, strict: bool = False) -> str:
     # "her.**Frank": GLM's separator between items, glued between a sentence's end and the next: a space (first, so
     # bold pairing doesn't take two separators for the ends of a bold run)
     # (four stars, a closing single quote and a small letter too: "slowly.****Mr.", "there.'**Mr.", "Tamaqua.**spending")
-    text = re.sub(r"(?:(?<=[.,;:!?\"”’)])|(?<=[.,;:!?]'))(?<!\*)(?:\*\*){1,2}(?=[\"“‘(A-Z])"
+    # (beside a timetable's legend only that form, as those marks are print)
+    legend = _LEGEND.search(text)
+    text = re.sub(r"(?<=[.,;:!?\"”’)])\*\*(?=[\"“‘(A-Z])" if legend else
+                  r"(?:(?<=[.,;:!?\"”’)])|(?<=[.,;:!?]'))(?<!\*)(?:\*\*){1,2}(?=[\"“‘(A-Z])"
                   r"|(?<=[^\W\d_]{3}[.,;:!?])\*\*(?=[a-z]{3})", " ", text)
     # bold italic and bold on one line, never opening or closing on another "*" ("***" dividers stay)
     text = _unwrap(r"\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*", text, items=True)
     # an unpaired one between items, before the bold rule takes two of its stars ("N. J.***Mrs. Brown")
-    if not _LEGEND.search(text):
+    if not legend:
         text = re.sub(r"(?<=[.,;:!?\"”’)'])\*\*\*(?=[\"“‘(A-Z])", lambda m: " " if _next_item(
             m.string[max(0, m.start() - 40):m.start()], m.string[m.end():m.end() + 12]) else m[0], text)
     text = _unwrap(r"\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*", text)

@@ -334,9 +334,13 @@ def test_stars_of_other_lengths_between_items(raw, want):
 @pytest.mark.parametrize("raw, want", [
     ("These***lands***the state board", "These lands the state board"),
     ("from their eyes***neither shall*** he", "from their eyes neither shall he"),
+    ('"***and God shall wipe tears from their eyes***neither shall', '"and God shall wipe tears from their eyes neither shall'),
+    ("an LL.***D.*** degree", "an LL.D. degree"), ("Lee, M.***Ed.***", "Lee, M.Ed."), ("e.***g.*** this", "e.g. this"),
     ("the ***Sun***day paper", "the Sunday paper"), ("a B.***Sc***. degree", "a B.Sc. degree"),
     ("a Ph.***D.*** degree", "a Ph.D. degree"), ("at 8 p.*m.* today", "at 8 p.m. today"),
     ("8:30 a.m.***Boston\n***Daily except Sunday.", "8:30 a.m.***Boston\n***Daily except Sunday."),
+    ("8:30 a.m.****Boston\n****Daily except Sunday.", "8:30 a.m.****Boston\n****Daily except Sunday."),
+    ("Arr.**daily\n*Sunday only. **daily except Sunday.", "Arr.**daily\n*Sunday only. **daily except Sunday."),
 ])
 def test_stars_inside_words_degrees_and_timetables(raw, want):
     assert to_plain(raw, strict=True) == want
