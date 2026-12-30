@@ -44,7 +44,7 @@ _MEASURE = None
 
 #: Rough memory per process (GB), for the --layout-only guard: a layout worker (AS YOLO), a measurement worker
 #: (docTR on the CPU).
-LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 2.3, 3.0         # a layout worker's peak, its second look's model included
+LAYOUT_WORKER_GB, MEASURE_WORKER_GB = 2.4, 3.0         # a layout worker's peak on 104 pages, its second look's model included
 _THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 
