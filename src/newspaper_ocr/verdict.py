@@ -187,15 +187,16 @@ def is_description(text: str, label: str, detected_share: float | None = None) -
 
 
 def message_spans(alto: str) -> dict:
-    """{TextBlock ID: (number of String tokens, [(first, last + 1) token spans])} of the model's messages in an
-    ALTO file, found exactly as ``check-alto`` finds them (:func:`~newspaper_ocr.page_checks.remove_messages`: a
-    listed message the word detector didn't support, what goes on about the image, the lists it ran on with)."""
+    """{TextBlock ID: (number of tokens, [(first, last + 1) token spans])} of the model's messages in an ALTO file (a
+    word hyphenated across lines is one token), found exactly as ``check-alto`` finds them
+    (:func:`~newspaper_ocr.page_checks.remove_messages`: a listed message the word detector didn't support, what goes
+    on about the image, the lists it ran on with)."""
     from newspaper_ocr.page_checks import parse_alto
     out = {}
     for b in parse_alto(alto):
         spans = messages.find(b.tokens)
         if spans:
-            out[b.id] = (len(b.tokens), spans, any(len(t.words) > 1 for t in b.tokens))
+            out[b.id] = (len(b.tokens), spans)
     return out
 
 

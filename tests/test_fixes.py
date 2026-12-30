@@ -434,6 +434,89 @@ def test_messages_removed_while_reading():
     assert no_alto["json"]["regions"][1]["status"] == "message" and "alto" not in no_alto
 
 
+def _hyphen_page():
+    """A region as on a page of 1875 (sn83016368, 1875-01-09): print with words hyphenated across lines, then what the
+    model wrote about the image, then print again.  docTR saw the print, and other shapes where the message is."""
+    text = ("lace may be made by imitating the webs of\nancient and modern lace-makers of the town.\n"
+            "The image provided is too blurry to accurately recognize any text. It appears to be a blank or heavily "
+            "pixelated document. Therefore, no text can be extracted from this image.\n"
+            "Mrs. Stanton would command attention anywhere.")
+    det = (_words("lace may be made by im-", 105, 105) + _words("itating the webs of ancient and modern lace-", 105, 130)
+           + _words("makers of the town.", 105, 155) + _words("x " * 14, 105, 180) + _words("x " * 14, 105, 205)
+           + _words("Mrs. Stanton would command attention anywhere.", 105, 230))
+    return text, det
+
+
+def _hyphen_out(text, det, **kw):
+    arts = [[Region(bbox=BBox(100, 100, 800, 255), image=None, label="article")]]
+    return page_outputs(Image.new("RGB", (900, 400), "white"), arts, {(0, 0): Read(text)}, Det(det),
+                        page_path="p/page_01.jpg", **kw)
+
+
+def _printed(out):
+    """A page's words as words.json and as the ALTO have them, with their boxes."""
+    strings = re.findall(r"<String\b[^>]*>", out["alto"])
+    return ([tuple(w[:5]) for r in out["words"]["regions"] for ln in r["lines"] for w in ln],
+            [(*F._box_of(t), re.search(r'CONTENT="([^"]*)"', t[t.index(" CONTENT"):])[1]) for t in strings])
+
+
+def test_message_removed_beside_hyphenated_words():
+    from newspaper_ocr.page_checks import remove_messages
+    text, det = _hyphen_page()
+    before, out = _hyphen_out(text, det), _hyphen_out(text, det, messages=True)
+    assert before["alto"].count("HypPart1") == 2                         # the page is what it is meant to be
+    r = out["json"]["regions"][0]
+    assert r["text"] == ("lace may be made by imitating the webs of\nancient and modern lace-makers of the town.\n"
+                         "Mrs. Stanton would command attention anywhere.")
+    assert r["raw_text"] == text and r["fixes"] == ["message"] and r["status"] == "ok"
+    words, strings = _printed(out)
+    was, _ = _printed(before)
+    assert [w[4] for w in words] == [s[4] for s in strings] and \
+        [w[:2] for w in words] == [s[:2] for s in strings]               # the two files agree, place for place
+    # (a first half's box is a little narrower in the ALTO: its hyphen has its own)
+    assert words == [w for w in was if w in words] and len(words) == len(was) - 30       # what is left hasn't moved
+    halves = [w[4:] for ln in out["words"]["regions"][0]["lines"] for w in ln if len(w) > 6]
+    assert [h[2] for h in halves] == ["imitating"] * 2 + ["lace-makers"] * 2              # still whole, in both files
+    assert out["alto"].count("HypPart1") == out["alto"].count("HypPart2") == out["alto"].count("<HYP") == 2
+    assert remove_messages(out["alto"])[1] == []
+    line = " ".join(ln.text for ln in out["layout"].regions[0].lines)
+    assert "blurry" not in line and line.endswith("attention anywhere.")
+    # and the same from the finished files, once
+    doc, wd, alto, changes = F.fix_page(before["json"], before["words"], before["alto"], trim=False, messages=True)
+    assert (doc["regions"], wd, alto) == (out["json"]["regions"], out["words"], out["alto"])
+    assert [c["kind"] for c in changes] == ["message"] and "skipped" not in changes[0]
+    assert changes[0]["text"][0] == "The image provided is too blurry to accurately recognize any text."
+    assert F.fix_page(doc, wd, alto, trim=False, messages=True)[3] == []
+
+
+def test_message_itself_hyphenated():
+    # the message's own word is placed across two lines: both halves go
+    det = _words("lace may be made by im-", 105, 105) + _words("itating the webs of it.", 105, 130) \
+        + _words("x " * 7 + "accu-", 105, 155) + _words("rately x x x", 105, 180)
+    out = _hyphen_out("lace may be made by imitating the webs of it.\n" + MSG, det, messages=True)
+    before = _hyphen_out("lace may be made by imitating the webs of it.\n" + MSG, det)
+    if "SUBS_CONTENT=\"accurately\"" not in before["alto"]:
+        pytest.fail("the message has no hyphenated word: the test needs another page")
+    assert out["json"]["regions"][0]["text"] == "lace may be made by imitating the webs of it."
+    assert "accu" not in out["alto"] and "rately" not in json.dumps(out["words"])
+    whole = _hyphen_out(MSG, _words("x " * 7 + "accu-", 105, 155) + _words("rately x x x", 105, 180), messages=True)
+    assert whole["json"]["regions"][0]["status"] == "message" and whole["words"]["regions"] == []
+
+
+def test_hyphenated_words_and_no_message_stay():
+    text, det = _hyphen_page()
+    text = "\n".join(text.split("\n")[:2])
+    a, b = (_hyphen_out(text, det[:19], messages=m) for m in (False, True))
+    assert "HypPart1" in a["alto"] and (a["json"]["regions"], a["words"], a["alto"]) == \
+        (b["json"]["regions"], b["words"], b["alto"])
+    # files whose words aren't the text's are still left alone, and said so
+    text, det = _hyphen_page()
+    out = _hyphen_out(text, det)
+    out["words"]["regions"][0]["lines"][0][0][4] = "face"
+    doc, *_, changes = F.fix_page(out["json"], out["words"], out["alto"], trim=False, messages=True)
+    assert "blurry" in doc["regions"][0]["text"] and changes[0]["skipped"] == "words or ALTO don't match"
+
+
 def test_messages_go_last_as_while_reading():
     head = "COUNCIL MEETS TODAY The image provided is"                  # a spill of the message below it
     arts = [[Region(bbox=BBox(100, 100, 800, 130), image=None, label="headline"),
@@ -546,3 +629,15 @@ def test_a_message_written_twice_goes_in_one_run(tmp_path):
     r = json.loads((d / "page_01.json").read_text())["regions"][1]
     assert r["text"] == "" and r["status"] == "message" and r["fixes"] == ["message"]
     assert F.fix_tree(tmp_path / "site", trim=False, messages=True)["message"] == 0
+
+
+def test_messages_beside_hyphenated_words_go_in_one_run():
+    text, det = _hyphen_page()
+    lines = text.split("\n")
+    text = "\n".join(lines[:2] + ["[Image of a man's face] [Image of a man's face]"] + lines[3:])
+    out = _hyphen_out(text, det)
+    assert out["alto"].count("HypPart1") == 2
+    doc, words, alto, _ = F.fix_page(out["json"], out["words"], out["alto"], trim=False, messages=True)
+    assert doc["regions"][0]["text"] == "\n".join(lines[:2] + lines[3:]) and doc["regions"][0]["fixes"] == ["message"]
+    assert "man's" not in alto and "man's" not in json.dumps(words) and alto.count("HypPart1") == 2
+    assert F.fix_page(doc, words, alto, trim=False, messages=True)[3] == []
