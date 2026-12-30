@@ -3,7 +3,7 @@ import dataclasses
 
 from newspaper_ocr.models import BBox, Region
 from newspaper_ocr import duplicates as D
-from newspaper_ocr.word_geometry import DetWord
+from newspaper_ocr.word_geometry import DetWord, has_wordfreq
 
 LINE1 = "The council met last night and voted bonds".split()
 LINE2 = "for the new bridge over the river at last".split()
@@ -98,3 +98,7 @@ def test_one_misread_word_in_a_long_run():
     loc = [dataclasses.replace(w, text="Sumereet" if w.text == "Somerset" else w.text) for w in census]
     assert runs(misread(Somerset="Sumerset"), census=loc) == whole           # LoC's word is neither: the owner's stays
     assert runs(fish, misread(Somerset="Sumerset")) == []                    # LoC reads it as the run does: both stay
+    blank = [dataclasses.replace(w, text="") if w.text == "Somerset" else w for w in census]
+    if has_wordfreq():                                                       # only the run's is a word: both stay
+        assert runs(fish, misread(Somerset="Sumerset"), census=blank) == []
+    assert runs(misread(Somerset="Somersct"), misread(Somerset="Sumerset"), census=blank) == whole    # neither is

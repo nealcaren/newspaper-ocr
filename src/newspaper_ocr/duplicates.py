@@ -43,15 +43,20 @@ def strict_key(t: str) -> str:
 def _same_words(run: list[str], owner: list[str], census: list[str]) -> bool:
     """Whether the two readings agree word for word, or, in a run of :data:`ONE_MISREAD` words or more, but for one
     word spelled a little differently ("Sumerset", "Somerset").  A word with a digit always has to be the same:
-    of "$300" and "$360" the copy that goes may be the right one.  So does one that the *census* reads as the run
-    does ("ironer", "ironer"; the owner "troner"): removing the run would keep only the misreading."""
+    of "$300" and "$360" the copy that goes may be the right one.  Nor does a run go when its word looks like the
+    right one, because the *census* reads it so, or because it is in the dictionary and the owner's isn't ("ironer",
+    owner "troner"; needs wordfreq): only the misreading would be left."""
+    from newspaper_ocr.word_geometry import _zipf, has_wordfreq
     differ = [(a, b, strict_key(c)) for a, b, c in
               zip(map(strict_key, run), map(strict_key, owner), census) if a != b]
     if not differ:
         return True
     a, b, c = differ[0]
-    return (len(differ) == 1 and len(run) >= ONE_MISREAD and c != a and not any(ch.isdigit() for ch in a + b)
-            and SequenceMatcher(None, a, b, autojunk=False).ratio() >= ALIKE)
+    if (len(differ) > 1 or len(run) < ONE_MISREAD or c == a or any(ch.isdigit() for ch in a + b)
+            or SequenceMatcher(None, a, b, autojunk=False).ratio() < ALIKE):
+        return False
+    known = [_zipf(re.sub(r"[^a-z]", "", w)) > 0 for w in (a, b)] if has_wordfreq() else [False, False]
+    return not (known[0] and not known[1])
 
 
 def _inside(b, r, pad=0):

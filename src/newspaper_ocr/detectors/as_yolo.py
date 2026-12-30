@@ -584,7 +584,7 @@ class AsYoloDetector(Detector):
             providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
                          if p in available] or None
 
-        def session(path, model=None):                    # *model*: its bytes, when they aren't the file's
+        def session(path, model=None, opts=opts):         # *model*: its bytes, when they aren't the file's
             model = str(path) if model is None else model
             # CUDA listed by the build doesn't mean it starts (missing CUDA/cuDNN
             # libraries, no device); some of those failures are a native Fail
@@ -618,6 +618,11 @@ class AsYoloDetector(Detector):
             self._layout_session, LAYOUT_INPUT_SIZE
         )
         self._layout_path, self._session = layout_path, session
+        self._small_opts = ort.SessionOptions()
+        if threads is not None:
+            self._small_opts.intra_op_num_threads = threads
+            self._small_opts.inter_op_num_threads = 1
+        self._small_opts.enable_cpu_mem_arena = False      # ~0.2 GB less in each layout worker, and no slower
         self._small_sessions: dict[int, ort.InferenceSession | None] = {}
 
         if not skip_lines:
@@ -635,7 +640,8 @@ class AsYoloDetector(Detector):
         tall columns then runs on the full square: slower, and its boxes can differ by a few px)."""
         if size not in self._small_sessions:
             try:
-                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, size))
+                made = self._session(self._layout_path, _resized_model(self._layout_path, self._layout_input_size, size),
+                                     self._small_opts)
             except Exception as e:  # noqa: BLE001 - no onnx, another kind of model: the full square always works
                 logger.warning("AS-YOLO: no %d-px copy of %s (%s); tall columns take a full second look",
                                size, Path(self._layout_path).name, e)
