@@ -123,7 +123,7 @@ def _key(t: str) -> str:
     if _RULE_CELL.match(t):
         return ""
     t = _SYMBOL.sub(lambda m: _SYMBOLS[m[1]], t)    # "\\times" as the "×" the plain text has
-    return re.sub(r"\s+", "", _MARKUP_KEY.sub("", to_plain(t, strict=True))).lower()
+    return re.sub(r"\s+", "", _MARKUP_KEY.sub("", to_plain(t))).lower()
 
 
 def align_plain(tokens: list, plain: list):
@@ -280,7 +280,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         from newspaper_ocr.markup import to_plain
         for i, r in enumerate(regions):
             text = r.get("text") or ""
-            new = to_plain(text, strict=True).strip()
+            new = to_plain(text).strip()
             if not text.strip() or new == text.strip():
                 continue
             wreg = _words_of(words_doc, i)
@@ -312,7 +312,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             # (the parts join to the plain word, or their whole word is it, punctuation aside)
             def _pair(parts, whole, ps):
                 p = ps[0] if len(ps) == 1 else None
-                if p is None or any(to_plain(x, strict=True) != x for x in parts):
+                if p is None or any(to_plain(x) != x for x in parts):
                     return False                     # markup inside a part: not as it should stay
                 return "".join(x.rstrip("-") for x in parts[:-1]) + parts[-1] == p \
                     or norm_word(whole or "") == norm_word(p)

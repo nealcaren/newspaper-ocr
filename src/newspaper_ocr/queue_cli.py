@@ -74,7 +74,8 @@ def queue():
 @click.option("--max-tries", type=click.IntRange(min=1), default=3, show_default=True,
               help="Then a shard is failed, and left for a person")
 @click.option("--site", "sites", multiple=True, metavar="NAME=SHARE",
-              help="Split the shards between machines that share no storage, a queue for each in PATH/NAME (repeat: "
+              help="Split the shards between machines that share no storage, a queue for each in PATH/NAME, "
+                   "with about this share of the pages (repeat: "
                    "--site longleaf=2 --site azure=1)")
 def init(path, settings, files_from, from_parquet, pages_per_shard, max_tries, sites):
     """Make the queue PATH from a list of pages. SETTINGS (after --) are `run` options for every worker."""

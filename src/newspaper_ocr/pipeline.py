@@ -545,10 +545,7 @@ class Pipeline:
                                Image.LANCZOS)
             crops.append(Region(bbox=BBox(*box), image=crop, label=r.label))
         for r, read in zip(blanked, self._read_regions(layout.image, crops)):
-            text = read.text or ""
-            if self.markup == "plain":
-                from newspaper_ocr.markup import to_plain
-                text = to_plain(text)
+            text = self._plain(read.text or "")
             text = fix_homoglyphs(text, scripts)
             text = strip_foreign(text, scripts) if not is_mostly_foreign(text, scripts=scripts) else ""
             text = self._strip_refusals(text, r.label)[0]      # the same refusal again isn't a read
@@ -685,10 +682,7 @@ class Pipeline:
                                 round(crop.height * self.STRAY_SCALE)), Image.LANCZOS)
             crops.append(Region(bbox=b, image=crop, label=r.label))
         for (r, cjk_read), read in zip(stray, self._read_regions(layout.image, crops)):
-            text = read.text or ""
-            if self.markup == "plain":
-                from newspaper_ocr.markup import to_plain
-                text = to_plain(text)
+            text = self._plain(read.text or "")
             text = fix_homoglyphs(self._strip_refusals(text, r.label)[0], scripts)
             if read.status != "ok" or not text.strip() or foreign.search(text):
                 continue
@@ -1074,10 +1068,8 @@ class Pipeline:
         if isinstance(self.recognizer, LineRecognizer):
             layout = self.text_cleaner.clean(layout)
 
-        if self.markup == "plain":
-            from newspaper_ocr.markup import to_plain
-            for region in layout.regions:
-                region.text = to_plain(region.text)
+        for region in layout.regions:
+            region.text = self._plain(region.text)
 
         if self.picture_text_filter:
             layout = self._filter_picture_text(layout)
@@ -1173,6 +1165,11 @@ class Pipeline:
             layout.regions.insert(min(at, len(layout.regions)), orig)
         return layout
 
+    def _plain(self, text: str) -> str:
+        """A read without the model's markup, unless markup="raw" keeps it."""
+        from newspaper_ocr.markup import to_plain
+        return to_plain(text) if self.markup == "plain" else text
+
     def _clean_text(self, text: str) -> str:
         """One read through the cleanup analyze() gives every read (markup,
         refusals, invented scripts); "" when it would be blanked."""
@@ -1183,10 +1180,8 @@ class Pipeline:
     def _clean_new_regions(self, layout: PageLayout, new: list[Region], dedup: bool = True) -> PageLayout:
         """The cleanup analyze() gives every read, for regions the census added:
         markup, refusals and invented scripts; then duplicate text page-wide."""
-        if self.markup == "plain":
-            from newspaper_ocr.markup import to_plain
-            for r in new:
-                r.text = to_plain(r.text)
+        for r in new:
+            r.text = self._plain(r.text)
         sub = PageLayout(image=layout.image, regions=new, width=layout.width, height=layout.height)
         if self.refusal_filter:
             from newspaper_ocr.refusal_filter import drop_refusals

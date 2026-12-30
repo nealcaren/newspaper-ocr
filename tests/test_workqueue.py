@@ -303,6 +303,118 @@ def test_sites_share_by_weight(tmp_path):
         == sorted((tmp_path / "q/pages.txt").read_text().split())
 
 
+def test_sites_share_pages_not_shards():
+    """Parquet shards come in their own sizes: 2 to 1 is of pages, wherever in the list the large ones are."""
+    from itertools import combinations
+    names, sites = [f"s{i}" for i in range(9)], dict(longleaf=2, azure=1)
+    for large in combinations(names, 3):
+        size = {n: 2000 if n in large else 1000 for n in names}
+        got = W.split_sites(size, sites)
+        assert sorted(got["longleaf"] + got["azure"]) == names
+        assert [sum(size[n] for n in got[s]) for s in sites] == [8000, 4000]
+    assert W.split_sites(dict.fromkeys(names, 5), sites)["azure"] == ["s1", "s4", "s7"]       # spread, as they come
+
+
+def test_sites_share_uneven_shards(tmp_path):
+    import random
+    rng = random.Random(1)
+    for _ in range(400):
+        size = {f"s{i}": rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for i in range(rng.randint(3, 40))}
+        sites = rng.choice([dict(a=2, b=1), dict(a=2, b=2, c=1), dict(a=9, b=1, c=1)])
+        got = W.split_sites(size, sites)
+        assert sorted(n for ns in got.values() for n in ns) == sorted(size)                  # each to one site
+        assert all(ns and ns == [n for n in size if n in ns] for ns in got.values())         # none empty, in order
+    assert W.split_sites(dict(x=1000, y=10, z=10), dict(a=2, b=2, c=1)) == dict(a=["x"], b=["y"], c=["z"])
+    assert all(W.split_sites(dict(x=5, y=5), dict(a=4, b=1)).values())
+    shards = dict(x=["1"], y=["2", "3", "4", "5"], z=["6"], w=["7", "8"])                    # and through create
+    a, b = W.create(tmp_path / "q", shards, settings=[], profile=PROFILE, sites=dict(a=1, b=1))
+    assert sorted([a.shards, b.shards], key=len) == [dict(y=4), dict(x=1, z=1, w=2)]      # 4 pages each
+
+
+@pytest.mark.parametrize("sizes, weights, pages", [
+    ([2, 3, 2, 2], [2, 1], [6, 3]),                                       # largest first alone gives 7 and 2
+    ([3, 4, 5, 3, 6, 4], [2, 2, 1], [10, 10, 5]),
+    ([100, 10, 10, 100, 15, 15], [2, 2, 1], [100, 100, 50]),
+    ([2000, 3000, 2000, 2000] + [10] * 6, [2, 1], [6040, 3020]),
+    ([2000, 3000, 2000, 2000] + [1] * 54, [2, 1], [6036, 3018]),
+    ([2, 2, 3, 3, 2], [2, 1], [8, 4]),                                    # as they come beats largest first
+    ([2, 1, 3, 2, 5, 2], [2, 2, 1], [6, 6, 3]),
+    ([2000, 2000, 3000, 3000, 2000] + [1] * 54, [2, 1], [8036, 4018]),
+    ([53328] * 3 + [66660] + [1] * 19996, [2, 1], [164427, 82213]),       # took 40 s, moving the small ones singly
+    ([54043195528445952, 4, 1], [1, 1, 1], [54043195528445952, 4, 1]),    # swapped two for ever: a float's rounding
+    ([5] * 9, [1e9, 5e8], [30, 15])])
+def test_sites_get_the_pages_they_should(sizes, weights, pages):
+    size = {f"s{i}": n for i, n in enumerate(sizes)}
+    got = W.split_sites(size, dict(enumerate(weights)))
+    assert [sum(size[n] for n in ns) for ns in got.values()] == pages
+
+
+def _by_number(names, sites):
+    """The split before there was a better one (0.15.0)."""
+    out, total = {s: [] for s in sites}, sum(sites.values())
+    for i, n in enumerate(names, 1):
+        out[max(sites, key=lambda s: sites[s] / total * i - len(out[s]))].append(n)
+    return out
+
+
+def _off(given, size, sites):
+    """The sum of the sites' squared misses, in pages, exactly."""
+    from fractions import Fraction as F
+    total = sum(map(F, sites.values()))
+    return sum((sum(size[n] for n in ns) - F(sites[s]) / total * sum(size.values())) ** 2 for s, ns in given.items())
+
+
+def _never_worse(sizes, weights):
+    size, sites = {f"s{i}": n for i, n in enumerate(sizes)}, dict(enumerate(weights))
+    plain = _by_number(size, sites)
+    assert not all(plain.values()) or _off(W.split_sites(size, sites), size, sites) <= _off(plain, size, sites)
+
+
+@pytest.mark.parametrize("sizes, weights", [                              # ties and rounding that went the other way
+    ([2, 10, 3, 3, 5, 10, 3, 10, 10, 20, 5, 3, 20], [3, 5]),
+    ([4, 20, 5, 2, 20, 7, 3, 1, 10, 4], [1, 3, 10]),
+    ([2, 20, 3, 2, 3, 2, 3, 1, 20], [2, 1, 9, 2]),
+    ([5, 20, 20, 20, 3, 3, 4, 10], [2.9999999999999996, 6, 8]),
+    ([18 * 10**15 + 1, 18 * 10**15 + 2, 7, 18 * 10**15 + 4], [2, 1])])
+def test_split_is_never_worse_than_by_number(sizes, weights):
+    _never_worse(sizes, weights)
+
+
+def test_split_is_never_worse_than_by_number_at_random():
+    import random
+    rng = random.Random(3)
+    for _ in range(1500):
+        weights = [rng.choice([rng.randint(1, 10), rng.uniform(.1, 10)]) for _ in range(rng.randint(2, 6))]
+        _never_worse([rng.choice([1, 2, 3, 5, 10, 20, 3000]) for _ in range(rng.randint(1, 40))], weights)
+
+
+@pytest.mark.parametrize("weight", [0, -1, 1.1e9, 1.2e308, float("inf"), float("nan")])
+def test_a_senseless_share_is_refused_before_anything_is_made(tmp_path, weight):
+    with pytest.raises(ValueError, match="share"):
+        W.create(tmp_path / "q", dict(a=["1"], b=["2"]), settings=[], profile=PROFILE, sites=dict(x=weight, y=1))
+    assert not (tmp_path / "q").exists()
+
+
+def test_split_of_absurd_sizes_and_many_sites():
+    assert W.split_sites(dict(a=10**155, b=1), dict(x=1, y=1)) == dict(x=["a"], y=["b"])
+    size = {f"s{i}": 1 + i % 7 for i in range(600)}                       # listing every pair of sites took seconds
+    assert all(W.split_sites(size, dict.fromkeys(range(600), 1)).values())
+
+
+def test_no_move_or_swap_would_even_the_sites_out():
+    import random
+    rng, sites = random.Random(2), dict(a=2, b=2, c=1)
+    for _ in range(60):
+        size = {f"s{i}": rng.choice([1, 10, 500, 3000]) + rng.randrange(9) for i in range(rng.randint(3, 15))}
+        got, total = W.split_sites(size, sites), sum(size.values())
+        over = {s: sum(size[n] for n in ns) - total * sites[s] / 5 for s, ns in got.items()}
+        for s in sites:
+            for t in sites:
+                gone = [size[x] - size[y] for x in got[s] for y in got[t]] + [size[x] for x in got[s] if len(got[s]) > 1]
+                now = over[s] ** 2 + over[t] ** 2
+                assert s == t or all((over[s] - d) ** 2 + (over[t] + d) ** 2 > now - 0.1 * max(1, abs(d)) for d in gone)
+
+
 def test_object_store_mounts_are_refused(tmp_path):
     m = tmp_path / "mounts"
     m.write_text(f"/dev/sda / ext4 rw 0 0\nblobfuse2 {tmp_path} fuse.blobfuse2 rw 0 0\n")
