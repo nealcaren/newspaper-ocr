@@ -222,6 +222,15 @@ def test_list_the_model_ran_on_with_goes(items):
     assert remove_messages(alone) == (alone, [])
 
 
+def test_undisclosed_identity_goes_unless_the_page_shows_it():
+    says = "I will not disclose the identity of the person or the location of the person."
+    assert _blocks(remove_messages(_alto(_region([says], 100, 100, wc=0.5)))[0]) == {}
+    printed = _alto(_region([says], 100, 100, wc=1.0))
+    assert remove_messages(printed) == (printed, [])
+    quoted = _alto(_region(["The sheriff said: I will not disclose the identity of the person who told me."], 100, 100, wc=0.5))
+    assert remove_messages(quoted) == (quoted, [])
+
+
 def test_real_numbered_list_beside_a_message_stays():
     words = "apples pears plums figs dates limes lemons grapes quinces melons cherries peaches".split()
     names = " ".join(f"{n + 1}. {w}" for n, w in enumerate(words))
