@@ -212,7 +212,7 @@ def check_page(site, page: str, page_path: str | None = None) -> dict:
             try:                                      # as the fixers read it: whole numbers, words with text
                 blocks = parse_alto(found[1])
                 date = _issue_date(page)
-                late = [x["text"] for x in suspect_lines(found[1], date) if x["reason"] == "later_date"] if date else []
+                late = [x["text"] for x in suspect_lines(blocks, date) if x["reason"] == "later_date"] if date else []
                 rec.update(late_dates=len(late), late=late)
             except (KeyError, ValueError) as e:
                 blocks = None
@@ -263,6 +263,34 @@ def verify(site, expected=None, *, images=None, unreadable=(), shard=None, repor
         if report:
             report.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return dict(tot)
+
+
+def _verify_part(site, expected, images, unreadable, shard) -> tuple[dict, str]:
+    import io
+    report = io.StringIO()
+    return verify(site, expected, images=images, unreadable=unreadable, shard=shard, report=report), report.getvalue()
+
+
+def verify_jobs(site, expected=None, *, images=None, unreadable=(), report=None, jobs: int = 1) -> dict:
+    """:func:`verify` in *jobs* processes, for large trees (its records come in another order)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    if expected is None and jobs > 1:
+        expected_n = len(tree_pages(site)) if Path(site).is_dir() else 0
+    else:
+        expected_n = len(expected or ())
+    jobs = min(jobs, expected_n // 25)                     # a process takes seconds to start: not for a few pages
+    if jobs < 2:
+        return verify(site, expected, images=images, unreadable=unreadable, report=report)
+    tot = Counter()
+    with ProcessPoolExecutor(jobs, mp_context=get_context("spawn")) as ex:
+        parts = [ex.submit(_verify_part, site, expected, images, tuple(unreadable), (i, jobs)) for i in range(jobs)]
+        for t, lines in (p.result() for p in parts):
+            of = t.pop("of")
+            tot.update(t)
+            if report:
+                report.write(lines)
+    return dict(of=of, **tot)
 
 
 def compare(site, other, pages=None, shard=None, report=None) -> dict:
