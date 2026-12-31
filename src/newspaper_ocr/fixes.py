@@ -260,11 +260,13 @@ def _trimmed_before(r: dict) -> bool:
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
              describe: bool = False, foreign: bool = False, markup: bool = False,
-             messages: bool = False, repeats: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             messages: bool = False, repeats: bool = False,
+             counting: bool = True) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
-    marked (flag ``spill``) and never trimmed again."""
+    marked (flag ``spill``) and never trimmed again.  *messages* takes numbers that count on without end too, unless
+    *counting* is off (they were judged while reading, with more to go by)."""
     regions = doc.get("regions", [])
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
@@ -512,7 +514,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
         region_of = {b: i for i, b in block_of.items()}
         pictures = {b: regions[i].get("text") for i, b in block_of.items() if regions[i].get("label") in PICTURE_LABELS}
-        found = verdict.message_spans(alto, pictures)
+        found = verdict.message_spans(alto, pictures, counting)
         for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
             if i is None:

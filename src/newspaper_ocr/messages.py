@@ -413,11 +413,11 @@ def possible(words: list[str]) -> bool:
     return any(q in text for q in QUESTIONS) or bool(_IMAGE_SHOWS.search(text))   # an exercise, a description
 
 
-def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
+def find(toks: list, lines: list | None = None, counting: bool = True) -> list[tuple[int, int]]:
     """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
     tokens (:func:`~newspaper_ocr.page_checks.parse_alto`): their printed ``line`` and their ``words``, each with its
     ``text`` and the word detector's support for it (``wc``).  *lines*, given for a picture region: the line of its
-    text each token stands on; there "The image shows ..." is a message too, to the end of its line."""
+    text each token stands on; there "The image shows ..." is a message too, to the end of its line.  *counting* looks for numbers that run away."""
     known = known_messages()
     text = [t.words[0].full or t.words[0].text for t in toks]
     norm = [normalize(s).split() for s in text]
@@ -456,7 +456,7 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
 
     told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
     # nor around numbers that run away: print often stands before them
-    ran = _runaways(toks, text)
+    ran = _runaways(toks, text) if counting else []
     past = dict(ran)
     i = 0
     while i < len(toks):

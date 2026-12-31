@@ -53,36 +53,40 @@ def _may_hold_message(region) -> bool:
 
 
 def _cut_counting(layout, detected, regions: list[dict]) -> None:
-    """Cut the model's messages from the regions of *layout* that count on for longer than print does, and place the
-    words that are left again: among so many invented ones they stood in the wrong places.  *regions* are the site
-    JSON's.  Any other message is left to the fixer, which sees only words.
+    """Cut the numbers from the regions of *layout* that count on for longer than print does (and any other message in
+    those), and place the words that are left again: among so many invented ones they stood in the wrong places.
+    *regions* are the site JSON's.
 
     Numbers of one or two figures are too short to be anchors, so here those that the detector read too are looked up:
-    three or more in a row in both (marks between them aside), or right after a word it also read ("PAGE 1").  Where a
-    whole list was read so, its numbers become anchors."""
+    three or more in a row in both (marks between them aside), or right after a word it also read ("PAGE 1").  The files
+    don't say which those are, so the fixer isn't to judge the numbers again."""
     from difflib import SequenceMatcher
     from types import SimpleNamespace
+    from newspaper_ocr.fixes import _in_text
     from newspaper_ocr.models import PageLayout
     from newspaper_ocr.word_geometry import add_word_geometry, lines_of
+    norm = verdict.norm_word
     for r in list(layout.regions):
-        placed = [(n, w) for n, ln in enumerate(r.lines or []) for w in ln.words]
-        text = r.text.split()
-        if not _messages.counted(text):
+        if not _messages.counted(r.text.split()):
             continue
-        toks = []
-        for n, w in placed:
-            word = SimpleNamespace(text=w.text, full=w.full, wc=w.confidence, placed=w)
-            if w.hyphen == 2 and toks:
-                toks[-1].words.append(word)
-            else:
-                toks.append(SimpleNamespace(line=n, words=[word]))
-        norm = verdict.norm_word
-        if [norm(t.words[0].full or t.words[0].text) for t in toks] != [norm(t) for t in text]:
-            continue                                     # the fixer reports it
+        words, tokens, toks = [], [], []                 # tokens: as the fixer has them, a hyphenated word whole
+        for n, ln in enumerate(r.lines or []):
+            for w in ln.words:
+                word = SimpleNamespace(text=w.text, full=w.full, wc=w.confidence)
+                if w.hyphen == 2 and toks:
+                    toks[-1].words.append(word)
+                    tokens[-1][0].append(len(words))
+                else:
+                    toks.append(SimpleNamespace(line=n, words=[word]))
+                    tokens.append(([len(words)], w.full or w.text))
+                words.append(word)
+        at = _in_text(tokens, [w.text for w in words], [norm(t) for t in r.text.split()])
+        if at is None:
+            continue
         b = r.bbox
         read = [t for ln in lines_of([d for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1
                                       and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1]) for d in ln if (t := norm(d.text))]
-        mine = [(w, t) for k in toks for w in k.words if (t := norm(w.text))]
+        mine = [(w, t) for w in words if (t := norm(w.text))]
         for m in SequenceMatcher(None, [t for _, t in mine], read, autojunk=False).get_matching_blocks():
             same = mine[m.a:m.a + m.size]
             row = sum(t.isdigit() for _, t in same) >= 3
@@ -90,16 +94,13 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
                 if t.isdigit() and len(t) < 3 and (row or k and len(same[k - 1][1]) >= 3 and same[k - 1][1].isalpha()):
                     w.wc = 1.0
         gone = {k for i, j in _messages.find(toks) for k in range(i, j)}
-        if not any(k in gone for i, j in _messages.counted(text) for k in range(i, j)):
-            for t in toks:
-                for w in t.words:
-                    if w.wc >= 0.995:
-                        w.placed.source, w.placed.confidence = "anchor", 1.0
+        runs = _messages.counted([t.words[0].full or t.words[0].text for t in toks])
+        if not any(k in gone for i, j in runs for k in range(i, j)):
             continue
         reg = regions[int(r.id)]
         reg.setdefault("raw_text", reg["text"])
         reg["fixes"] = reg.get("fixes", []) + ["message"]
-        r.text, r.lines = verdict.drop_tokens(r.text, gone).strip(), []
+        r.text, r.lines = verdict.drop_tokens(r.text, {x for k in gone for x in at[k]}).strip(), []
         reg["text"] = r.text
         if r.text:
             reg["flags"] = reg.get("flags", []) + ["counted"]
@@ -215,7 +216,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         # and taken out of all three files by the fixer's own code; the raw read is kept
         from newspaper_ocr.fixes import fix_page
         out["json"], out["words"], out["alto"], done = fix_page(out["json"], out["words"], out["alto"], trim=False,
-                                                                messages=messages, repeats=repeats)
+                                                                messages=messages, repeats=repeats, counting=False)
         out["repeated"] = sum(len(c["text"].split()) for c in done if c["kind"] == "repeat" and "skipped" not in c)
     if not alto:
         out.pop("alto", None)

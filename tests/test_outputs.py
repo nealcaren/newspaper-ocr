@@ -495,3 +495,26 @@ def test_a_printed_list_docTR_nearly_read_stays(numbers, missed):
     out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
                        Det(det), messages=True, repeats=True)
     assert out["json"]["regions"][0]["text"] == text and "counted" not in out["json"]["regions"][0].get("flags", [])
+
+
+@pytest.mark.parametrize("printed, invented", [
+    ("Lots " + " ".join(map(str, range(1, 86))), range(500, 600)), ("The gov-\nernment sold Lots " + " ".join(map(str, range(1, 86))), ()),
+    ("The gov-\nernment met last night", range(1, 101)), ("Lots " + " ".join(map(str, range(1, 86))), range(86, 151))])
+def test_a_printed_list_beside_invented_numbers_stays(printed, invented):
+    det = [DetWord(20 + 50 * (k % 15), 60 + 30 * (n + k // 15), 60 + 50 * (k % 15), 80 + 30 * (n + k // 15), 0.9, w)
+           for n, ln in enumerate(printed.split("\n")) for k, w in enumerate(ln.split())]
+    text = (printed + "\n" + " ".join(map(str, invented))).strip()
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    texts = _texts(out)
+    assert texts[0] == [" ".join(printed.split())] and texts[1][0] == texts[0][0].replace("-", "")
+
+
+def test_neither_copy_of_a_list_is_surer():
+    lots = " ".join(map(str, range(1, 61)))
+    det = [DetWord(20 + 30 * (k % 15), 60 + 30 * (k // 15), 45 + 30 * (k % 15), 80 + 30 * (k // 15), 0.9, w)
+           for k, w in enumerate(lots.split())] + _row("SOLD AT AUCTION", 20, 180)
+    arts = [[_r("article", 10, 50, 500, 210)], [_r("article", 10, 50, 495, 210)]]
+    reads = {(0, 0): Read(lots + "\nSOLD AT AUCTION"), (1, 0): Read(" ".join(map(str, range(1, 85))) + "\nSOLO IN ACTION")}
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), messages=True, repeats=True)
+    assert "AUCTION" in out["json"]["regions"][0]["text"]
