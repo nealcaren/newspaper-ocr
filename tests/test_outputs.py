@@ -518,3 +518,17 @@ def test_neither_copy_of_a_list_is_surer():
     reads = {(0, 0): Read(lots + "\nSOLD AT AUCTION"), (1, 0): Read(" ".join(map(str, range(1, 85))) + "\nSOLO IN ACTION")}
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), messages=True, repeats=True)
     assert "AUCTION" in out["json"]["regions"][0]["text"]
+
+
+def test_a_number_on_the_region_s_edge_is_printed():
+    det = [DetWord(710, 60, 780, 80, 0.9, "PAGE"), DetWord(796, 60, 806, 80, 0.9, "1")]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 680, 50, 800, 240)]],
+                       {(0, 0): Read("PAGE " + " ".join(map(str, range(1, 101))))}, Det(det), messages=True)
+    assert out["json"]["regions"][0]["text"] == "PAGE 1"
+
+
+def test_numbers_beside_a_run_and_a_picture_note_stay():
+    text = "1. 2. 3. 4. 5. " + " ".join(map(str, range(6, 101))) + " [picture of a man]"
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(_row("1. 2. 3. 4. 5.", 20, 60)), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == "1. 2. 3. 4. 5." and _texts(out)[1] == ["1. 2. 3. 4. 5."]

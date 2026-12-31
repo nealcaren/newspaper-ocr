@@ -416,11 +416,13 @@ def possible(words: list[str]) -> bool:
     return any(q in text for q in QUESTIONS) or bool(_IMAGE_SHOWS.search(text))   # an exercise, a description
 
 
-def find(toks: list, lines: list | None = None, counting: bool = True) -> list[tuple[int, int]]:
+def find(toks: list, lines: list | None = None, counting: bool = True,
+         tidy: bool = True) -> list[tuple[int, int]]:
     """Where a region with placed words holds the model's messages: (first, last + 1) token of each.  *toks* are its
     tokens (:func:`~newspaper_ocr.page_checks.parse_alto`): their printed ``line`` and their ``words``, each with its
     ``text`` and the word detector's support for it (``wc``).  *lines*, given for a picture region: the line of its
-    text each token stands on; there "The image shows ..." is a message too, to the end of its line.  *counting* looks for numbers that run away."""
+    text each token stands on; there "The image shows ..." is a message too, to the end of its line.  *counting* looks for numbers that run away.  Without *tidy* the marks and numbers beside a message stay, as they do
+    beside such a run."""
     known = known_messages()
     text = [t.words[0].full or t.words[0].text for t in toks]
     norm = [normalize(s).split() for s in text]
@@ -460,7 +462,7 @@ def find(toks: list, lines: list | None = None, counting: bool = True) -> list[t
     told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
     # nor around numbers that run away: print often stands before them
     ran = _runaways(toks, text) if counting else []
-    past = dict(ran)
+    past, tidy = dict(ran), tidy and not ran
     i = 0
     while i < len(toks):
         if i in past:
@@ -506,7 +508,7 @@ def find(toks: list, lines: list | None = None, counting: bool = True) -> list[t
                 and not (told and re.search(r"\d", text[k])))
 
     if not found:
-        whole = told and all(k in taken or not ran and left_over(k) for k in range(len(toks)))
+        whole = told and all(k in taken or tidy and left_over(k) for k in range(len(toks)))
         return [(0, len(toks))] if whole else _merged(told + ran)
     # the sentences around a message that go on about the image
     taken = {k for i, j in found + told + ran for k in range(i, j)}
@@ -530,6 +532,6 @@ def find(toks: list, lines: list | None = None, counting: bool = True) -> list[t
             found.append((i, j))
             taken |= set(range(i, j))
     # nothing but rules, bullets and list numbers left: they came with the message (beside a run they may be print)
-    if all(k in taken or not ran and left_over(k) for k in range(len(toks))):
+    if all(k in taken or tidy and left_over(k) for k in range(len(toks))):
         return [(0, len(toks))]
     return _merged(found + told + ran)

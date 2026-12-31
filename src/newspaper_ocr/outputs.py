@@ -64,7 +64,7 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
     from types import SimpleNamespace
     from newspaper_ocr.fixes import _in_text
     from newspaper_ocr.models import PageLayout
-    from newspaper_ocr.word_geometry import add_word_geometry, lines_of
+    from newspaper_ocr.word_geometry import _inside, add_word_geometry, lines_of
     norm = verdict.norm_word
     for r in list(layout.regions):
         if not _messages.counted(r.text.split()):
@@ -83,9 +83,8 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
         at = _in_text(tokens, [w.text for w in words], [norm(t) for t in r.text.split()])
         if at is None:
             continue
-        b = r.bbox
-        read = [t for ln in lines_of([d for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1
-                                      and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1]) for d in ln if (t := norm(d.text))]
+        box = (r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1)
+        read = [t for ln in lines_of([d for d in detected if _inside(d, box)]) for d in ln if (t := norm(d.text))]
         mine = [(w, t) for w in words if (t := norm(w.text))]
         for m in SequenceMatcher(None, [t for _, t in mine], read, autojunk=False).get_matching_blocks():
             same = mine[m.a:m.a + m.size]

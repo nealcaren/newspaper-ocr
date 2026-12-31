@@ -514,7 +514,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
         region_of = {b: i for i, b in block_of.items()}
         pictures = {b: regions[i].get("text") for i, b in block_of.items() if regions[i].get("label") in PICTURE_LABELS}
-        found = verdict.message_spans(alto, pictures, counting)
+        found = verdict.message_spans(alto, pictures, counting,
+                                      {b for i, b in block_of.items() if "counted" in regions[i].get("flags", [])})
         for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
             if i is None:
