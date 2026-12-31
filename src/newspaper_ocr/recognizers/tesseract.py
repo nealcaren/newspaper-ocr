@@ -107,7 +107,8 @@ class TesseractRecognizer(LineRecognizer):
         gray, scale = region_input(region, self.model, self.upscale)
         with tempfile.TemporaryDirectory() as d:
             path, out = str(Path(d) / "region.png"), Path(d) / "read"
-            cv2.imwrite(path, gray)
+            if not cv2.imwrite(path, gray):
+                raise OSError(f"could not write {path} (is the disk full?)")
             # the text and each word's box.  Not with the "tsv" config file: a tessdata folder of one's own (the
             # bundled one) has none
             cmd = self._build_cmd(path, "6", str(out))

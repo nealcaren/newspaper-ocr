@@ -11,12 +11,10 @@ and drops
 * a word Tesseract is less than sure of, when all the ink under it is a line or
   a speck.
 
-On 72 held-out Dangerous Press pages this cut false text from 5.8 to 1.9 per
-1,000 words with ``eng`` and from 0.9 to 0.6 with ``news_combo_fast``.  On the
-tuning pages it lost about 1 good word in 20,000.  It drops some real punctuation that stands alone (41 of 236).  The
-ink and the type size are measured on the whole page: on single crops it lost
-20 times as many good words.  Only the dropped words are cut from Tesseract's
-text; its spacing stays, so scripts written without spaces are safe.
+docs/guide.md has what it drops and loses on 72 held-out pages.  The ink and the
+type size are measured on the whole page: on single crops of the tuning pages it
+lost 20 times as many good words.  Only the dropped words are cut from Tesseract's
+text; its spacing stays.
 """
 from __future__ import annotations
 
@@ -47,7 +45,8 @@ def _ink_pieces(gray: np.ndarray) -> np.ndarray:
 
 
 def _only_marks(pieces: np.ndarray, box, h: float) -> bool:
-    """Whether no ink piece touching *box* could be a letter of type *h* px high."""
+    """Whether there is ink in *box* and no piece of it could be a letter of type *h* px high.  No ink found
+    is no evidence: print too faint for the mask can still be read."""
     x0, y0, x1, y1 = box
     c = pieces[(np.minimum(pieces[:, 2], x1) > np.maximum(pieces[:, 0], x0))
                & (np.minimum(pieces[:, 3], y1) > np.maximum(pieces[:, 1], y0))]
@@ -55,7 +54,7 @@ def _only_marks(pieces: np.ndarray, box, h: float) -> bool:
     upright = (t > 2.5 * h) & (w < .6 * h)
     flat = (w > 3 * h) & (t < .4 * h)
     speck = (t < .4 * h) & (w < .6 * h)
-    return bool((upright | flat | speck).all())      # no ink at all counts too
+    return len(c) > 0 and bool((upright | flat | speck).all())
 
 
 def _keep(words, pieces, h: float, cutoff: float) -> list[bool]:
@@ -98,7 +97,7 @@ def _cut(text: str, spans) -> str:
     lines = []
     for line in ("".join(out) + text[end:]).split("\n"):
         if "\0" in line:
-            line = re.sub(r" ?\0", "", line).strip()
+            line = re.sub(r" *(?:\0 *)+", lambda m: " " if " " in m[0] else "", line).strip()
             if not line:
                 continue
         elif not line.strip() and (not lines or not lines[-1].strip()):
@@ -107,10 +106,11 @@ def _cut(text: str, spans) -> str:
     return "\n".join(lines).strip()
 
 
-def drop_stray_marks(layout: PageLayout, model: str = "") -> PageLayout:
+def drop_stray_marks(layout: PageLayout, model: str = "", only: list | None = None) -> PageLayout:
     """Drop the stray marks from every region with ``read_words``; the read stays in ``text_primary``.
 
-    Regions whose text is no longer the words Tesseract placed are left alone.
+    Regions whose text is no longer the words Tesseract placed are left alone, and with *only* (a list of the
+    layout's regions) every region not in it.
     """
     regions = [(r, s) for r in layout.regions if r.read_words and (s := _spans(r.text or "", r.read_words))]
     if not regions:
@@ -121,6 +121,8 @@ def drop_stray_marks(layout: PageLayout, model: str = "") -> PageLayout:
     h = float(np.median(heights)) if heights else DEFAULT_HEIGHT
     cutoff = CUTOFF.get(model, DEFAULT_CUTOFF)
     for r, spans in regions:
+        if only is not None and not any(r is o for o in only):
+            continue
         keep = _keep(r.read_words, pieces, h, cutoff)
         if all(keep):
             continue

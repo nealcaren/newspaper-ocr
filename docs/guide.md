@@ -757,10 +757,13 @@ shares the page's words and is kept. The original read stays in `text_primary`.
 
 Tesseract reads specks, smudges and column rules as letters. In region mode the words it
 places are checked: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
-two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`) is dropped when the ink under it is only a line or a speck. On
-72 pages this cut false text from 5.8 to 1.9 per 1,000 words with `eng` and from 0.9 to 0.6 with `news_combo_fast`, and
-lost about 1 good word in 20,000. It also drops some real punctuation that stands alone (41 of 236). The original read stays in
-`text_primary`; `Pipeline(stray_mark_filter=False)` turns it off.
+two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`) is dropped when the ink under it is only a line or a speck. The original read stays in
+`text_primary`; `Pipeline(stray_mark_filter=False)` turns it off. On 72 held-out Dangerous Press pages:
+
+| Model | False words per 1,000, without | With | Good words lost | Real punctuation standing alone, lost |
+|-------|-----|-----|-----|-----|
+| `eng` | 5.7 | 1.7 | 3 of 176,627 | 73 of 275 |
+| `news_combo_fast` | 0.8 | 0.5 | 5 of 176,730 | 24 of 189 |
 
 ## Phase 3: Post-Processing
 

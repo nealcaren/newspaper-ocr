@@ -1068,7 +1068,7 @@ class Pipeline:
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
 
-        if self.stray_mark_filter:
+        if self.stray_mark_filter and not getattr(self._local, "nested", False):   # nested: once back on its page
             from newspaper_ocr.stray_marks import drop_stray_marks
             layout = drop_stray_marks(layout, getattr(self.recognizer, "model", ""))
 
@@ -1231,6 +1231,14 @@ class Pipeline:
                     sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
                 finally:
                     self._local.nested = False
+                for x in sub.regions:                        # onto the page
+                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
+                    x.read_words = [replace(w, box=(w.box[0] + b.x0, w.box[1] + b.y0, w.box[2] + b.x0,
+                                                    w.box[3] + b.y0)) for w in x.read_words]
+                if self.stray_mark_filter:
+                    from newspaper_ocr.stray_marks import drop_stray_marks
+                    drop_stray_marks(replace(layout, regions=[o for o in layout.regions if o is not r] + sub.regions),
+                                     getattr(self.recognizer, "model", ""), only=sub.regions)
                 parts = [x.text or "" for x in sub.regions if x.status == "ok"]
                 reads = [d.text for d in detected if _inside(d, (b.x0, b.y0, b.x1, b.y1))]
                 if (sum(len(t.split()) for t in parts) < len(r.text.split())
@@ -1239,9 +1247,6 @@ class Pipeline:
                     continue
                 from newspaper_ocr.word_geometry import census_id
                 for x in sub.regions:
-                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
-                    x.read_words = [replace(w, box=(w.box[0] + b.x0, w.box[1] + b.y0, w.box[2] + b.x0,
-                                                    w.box[3] + b.y0)) for w in x.read_words]
                     x.source, x.id = "census", census_id()
                     out.append(x)
                 if record is not None:

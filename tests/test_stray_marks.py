@@ -109,11 +109,64 @@ def test_text_that_is_no_longer_tesseracts_words_is_left_alone():
     ("one\n|\ntwo", "|", "one\ntwo"),
     ("one\n\n|\n\ntwo", "|", "one\n\ntwo"),
     ("中华人民|共和国", "|", "中华人民共和国"),               # no space was there, none is added
+    ("ABC |中文", "|", "ABC 中文"),
+    ("ABC| 中文", "|", "ABC 中文"),
     ("|", "|", ""),
 ])
 def test_cutting_a_word_leaves_the_rest_as_tesseract_wrote_it(text, marks, left):
     i = text.index(marks)
     assert _cut(text, [(i, i + len(marks))]) == left
+
+
+def test_two_marks_in_a_row_leave_one_space():
+    assert _cut("one | | two", [(4, 5), (6, 7)]) == "one two"
+
+
+def test_a_word_too_faint_for_the_ink_mask_is_kept():
+    layout = _read(("town", 200, 260, 40))                   # bare paper, as far as the mask can tell
+    assert drop_stray_marks(layout).regions[0].text == "town"
+
+
+def test_only_the_given_regions_are_filtered():
+    layout = _read(("town", 20, 80, 95), ("|", 99, 104, 60))
+    assert drop_stray_marks(layout, only=[]).regions[0].text == "town |"
+    assert drop_stray_marks(layout, only=layout.regions).regions[0].text == "town"
+
+
+def test_a_failed_image_write_is_an_error(monkeypatch):
+    from newspaper_ocr.recognizers import tesseract
+    monkeypatch.setattr(TesseractRecognizer, "_check_installed", lambda self: None)
+    monkeypatch.setattr(tesseract.cv2, "imwrite", lambda *a: False)
+    with pytest.raises(OSError, match="could not write"):
+        TesseractRecognizer().recognize_region(_region(_print(1)))
+
+
+def test_a_nested_picture_is_filtered_on_its_page():
+    """Laid out again on its crop, a picture's words are judged by the page's ink once they are back on it."""
+    from newspaper_ocr import Pipeline
+    text = "town " * 24
+
+    class Boxes:
+        def detect(self, image):
+            return PageLayout(image=image, regions=[Region(bbox=BBox(0, 0, *image.size), image=image, label="text")])
+
+    class Reader:
+        mode, model = "region", ""
+
+        def recognize_region(self, region):
+            region.read_words = _read(*[("town", 20, 80, 95)] * 24, ("l", 9, 14, 60)).regions[0].read_words
+            region.text = text + "l"
+            return region
+
+        recognize = recognize_region
+
+    pipe = Pipeline(detector=Boxes(), recognizer=Reader(), layout_processing=False, residual_ocr=False)
+    page = Image.fromarray(_page())
+    picture = Region(bbox=BBox(90, 0, 300, 200), image=None, label="image", text=text)
+    out = pipe._expand_big_pictures(PageLayout(image=page, regions=[picture])).regions
+    assert out[0].source == "census"                         # the rule is at x=100 on the page: 10 on the crop
+    assert out[0].read_words[0].box[0] == 110
+    assert out[0].text == text.strip()
 
 
 def test_a_dash_far_from_a_right_to_left_word_is_dropped():
