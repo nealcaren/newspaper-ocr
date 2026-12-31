@@ -68,7 +68,7 @@ newspaper layout post-processing.
 | `doclayout_yolo` **(recommended)** | Regions only (10 categories) | varies | Newspapers/broadsheets; region-level OCR — best accuracy (DocLayout-YOLO, 1280px checkpoint) |
 | `paddlex` | Regions only (20 categories) | varies | Newspapers/broadsheets; region-level OCR, detailed layout analysis |
 | `as_yolo` | Regions + lines | ~2.5s/page on CPU (1 thread); ~0.1s on a GPU | Line-level OCR (Tesseract, EffOCR); Chronicling America-like pages (see below) |
-| `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer for the best NewsBench score. CUDA GPU; `[mineru]` extra |
+| `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer. CUDA GPU; `[mineru]` extra |
 
 The default is **`detector="auto"`**, which prefers `doclayout_yolo` when it is
 installed, then `paddlex`, and otherwise falls back to `as_yolo` (with a warning).
@@ -78,8 +78,8 @@ proposes finer, more complete regions, so it needs no residual recovery — but 
 makes more recognizer calls (≈2× slower). Install the recommended detector with
 `pip install "newspaper-ocr[doclayout]"` (or `[paddlex]`).
 
-**AS-YOLO** was trained on Chronicling America. It ranks last on NewsBench with
-GLM-OCR, but on 120 Chronicling America pages, scored against the words LoC's
+**AS-YOLO** was trained on Chronicling America. With GLM-OCR it scores 0.975 on
+NewsBench, behind DocLayout-YOLO (0.989), but on 120 Chronicling America pages, scored against the words LoC's
 ALTO and American Stories agree on, it missed the fewest of the detectors tried
 and gave the best reading order (#64), so check it on pages like yours. Its ONNX
 sessions use one thread by default (`AsYoloDetector(threads=1)`; ONNX Runtime's
@@ -827,8 +827,8 @@ newer vLLM, so run MinerU and a vLLM-served GLM-OCR from separate environments.
 Measured on 30 *Daily Tar Heel* pages (L40S): 259 s on `mineru-vllm` vs
 5,492 s on `mineru`. Most of the gap is batching, the rest is MinerU's
 no-repeat logits processor, which vLLM runs and transformers doesn't: two pages
-that looped for ~29 minutes each on transformers took ~15 s. NewsBench (n = 15):
-0.973 vs 0.974.
+that looped for ~29 minutes each on transformers took ~15 s. NewsBench (n = 19,
+with DocLayout holes): 0.970 vs 0.965.
 
 What the `mineru-vllm` engine sets, and why:
 
