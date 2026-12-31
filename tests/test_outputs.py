@@ -450,3 +450,15 @@ def test_repeats_stay_without_a_word_detector():
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT), (1, 0): Read(TEXT)}, None,
                        repeats=True)
     assert [r["text"] for r in out["json"]["regions"]] == [TEXT, TEXT] and "repeated" not in out
+
+
+def test_a_repeated_list_that_docTR_read_is_not_called_counting():
+    lots = [str(n) for n in range(101, 191)]
+    det = [w for k in range(6) for w in _words(" ".join(lots[k * 15:k * 15 + 15]), 10, 60 + 30 * k, 40)]
+    det += _words("Tickets at the door.", 10, 250) + _words("More local news below the list.", 10, 350)
+    arts = [[_r("article", 10, 50, 850, 300)], [_r("article", 10, 50, 850, 450)]]
+    reads = {(0, 0): Read(" ".join(lots) + " Tickets at the door."), (1, 0): Read(" ".join(lots) + " More local news below the list.")}
+    regs = page_outputs(Image.new("RGB", (900, 500), "white"), arts, reads, Det(det), page_path="p.jpg", messages=True,
+                        repeats=True)["json"]["regions"]
+    assert sum("101 102" in r["text"] for r in regs) == 1                    # one copy went, as print read twice
+    assert ["repeat"] in [r.get("fixes") for r in regs] and not any("counted" in r.get("flags", []) for r in regs)

@@ -412,8 +412,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         changes.append(dict(region=i, kind=kind, text=r["text"]))
         _record_fix(r, kind)
         r["text"], r["status"], r["blanked_after"] = "", status, True
-        if "overfull" in r.get("flags", []):         # it holds nothing now
-            r["flags"] = [f for f in r["flags"] if f != "overfull"]
+        if "flags" in r:                             # it holds nothing now
+            r["flags"] = [f for f in r["flags"] if f not in ("overfull", "counted")]
+            if not r["flags"]:
+                del r["flags"]
         words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
         nonlocal alto
         if strings:
@@ -447,7 +449,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         _record_fix(r, kind)
         before = r["text"].split()
         r["text"] = verdict.drop_tokens(r["text"], out)
-        if _numbers_in_runs(before) > _numbers_in_runs(r["text"].split()):       # what stands beside them is often made up
+        if kind == "message" and _numbers_in_runs(before) > _numbers_in_runs(r["text"].split()):     # what stands beside them is often made up
             r["flags"] = [f for f in r.get("flags", []) if f not in ("counted", "overfull")] + ["counted"]
         flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
         drop = {flat[x] for (idx, _), p in zip(wtoks, wat) if set(p) <= out for x in idx}

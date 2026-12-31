@@ -75,6 +75,8 @@ def _count(a, z):
     (_count(521, 640), tuple(f"{n}." for n in range(521, 640)), _count(521, 640)),       # docTR read them
     ("Published in 1900. " + " ".join(map(str, range(1901, 1981))), ("1900.",),          # counting on from print
      "Published in 1900."),
+    (_count(101, 200), tuple(f"{n}." for n in range(101, 201) if n != 150), _count(101, 200)),     # a crease in a list
+    (_count(101, 220), tuple(f"{n}." for n in (*range(101, 141), *range(170, 221))), _count(101, 220)),
     ("Lots " + _count(123, 400), ("126.", "128."), "Lots " + _count(123, 128)),
     (_count(1, 100), ("100.",), "100."),
     ("at 103, 105, 107, " + _count(109, 300), (), "at 103, 105, 107, 109."),
