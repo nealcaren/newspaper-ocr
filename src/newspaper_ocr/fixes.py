@@ -412,6 +412,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         if strings:
             alto = _drop_block(alto, block_of[i])
 
+    halved = False                                   # a word stayed because only one of its halves was to go
     gone_from = {}                                   # {TextBlock: tokens cut from it}, for the ALTO at the end of a step
 
     def cut(i, bid, gone, kind, said):
@@ -429,8 +430,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match", text=said))
             return
         out = {x for k in gone for x in at[k]}
+        nonlocal halved
         while part := next((p for p in at + wat if out & set(p) and not set(p) <= out), None):
             out -= set(part)
+            halved = True
         if not out:
             return
         changes.append(dict(region=i, kind=kind, text=said, whole=False))
@@ -509,9 +512,11 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 continue
             cut(i, bid, {k for a, z in spans for k in range(a, z)}, "message", said)
         alto = without(alto, gone_from) if gone_from else alto
-    if repeats:                                      # print that two regions read, as check-alto finds it
+    again = repeats
+    while again:                                     # print that two regions read, as check-alto finds it
         from newspaper_ocr.page_checks import mark_repeats, parse_alto
         gone_from.clear()
+        halved, done = False, len(changes)
         blocks, found = _alto_blocks(alto), parse_alto(alto)
         region_of = {b: i for i, b in block_of.items()}
 
@@ -532,7 +537,9 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             toks = [norm_word(t) for t in (regions[i].get("text") or "").split()]
             if _in_text(_string_tokens(strings), [x[1] for x in strings], toks) is None or \
                     _in_text(_word_tokens(ws), [w[4] for w in ws], toks) is None:
-                changes.append(dict(region=i, kind="repeat", skipped="words or ALTO don't match"))
+                skipped = dict(region=i, kind="repeat", skipped="words or ALTO don't match")
+                if skipped not in changes:
+                    changes.append(skipped)
                 return False
             return True
         found = [b for b in found if usable(b)]
@@ -557,6 +564,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 cut(i, b.id, gone, "repeat", " ".join(b.tokens[k].words[0].full or b.tokens[k].words[0].text
                                                       for k in sorted(gone)))
         alto = without(alto, gone_from) if gone_from else alto
+        again = halved and any("skipped" not in c for c in changes[done:])       # what stayed may be a copy now
     return doc, words_doc, alto, changes
 
 

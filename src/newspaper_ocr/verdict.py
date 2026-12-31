@@ -120,8 +120,8 @@ def find_spills(regions: list) -> dict:
         x0, y0, x1, y1 = r["bbox"]
         best = 0
         for j, s in enumerate(regions):
-            if j == i or not (s.get("text") or "").strip():
-                continue
+            if j == i or not (s.get("text") or "").strip() or "repeat" in (s.get("fixes") or []):
+                continue                             # one that lost a repeat doesn't start at the top of its box
             a0, b0, a1, b1 = s["bbox"]
             over = min(x1, a1) - max(x0, a0)
             if over <= 0.3 * max(1, x1 - x0) or not (-15 <= b0 - y1 <= 40):

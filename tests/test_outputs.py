@@ -233,7 +233,7 @@ def _read_page(rows, regions):
     js, words, alto, layout = _texts(out)
     flat = lambda ts: [re.sub(r"\W", "", t).lower() for t in ts if t]
     assert flat(js) == flat(words) == flat(alto) == flat(layout)
-    again = fix_page(copy.deepcopy(out["json"]), copy.deepcopy(out["words"]), out["alto"], trim=False, repeats=True)
+    again = fix_page(copy.deepcopy(out["json"]), copy.deepcopy(out["words"]), out["alto"], trim=True, repeats=True)
     assert again == (out["json"], out["words"], out["alto"], [])
     return js
 
@@ -299,6 +299,44 @@ CASES = {
         [("article", 0, (10, 25, 240, 180), "Huge winter clearance\nSave one thou-\nsand dollars today\nMore news below"),
          ("article", 1, (10, 55, 240, 145), "Save one thou-\nsand dollars today\nExtra words here")],
         ["Huge winter clearance Save one thou- sand dollars today More news below", "Extra words here"]),
+    "the same phrase higher up is no copy": (
+        {30: "NEW HOMES FOR SALE", 60: "NEW HOMES", 90: "FOR SALE", 120: "OPEN HOUSE SATURDAY AND SUNDAY"},
+        [("article", 0, (10, 25, 330, 145), "NEW HOMES FOR SALE\nNEW HOMES\nOPEN HOUSE SATURDAY AND SUNDAY"),
+         ("article", 1, (10, 55, 210, 115), "NEW HOMES\nFOR SALE")],
+        ["NEW HOMES FOR SALE NEW HOMES OPEN HOUSE SATURDAY AND SUNDAY", "FOR SALE"]),
+    "two words the detector ran together": (
+        {30: "SPECIAL NOTICE FOR SHOPPERS", 60: "WE ARE NOTOPEN TODAY"},
+        [("article", 0, (10, 25, 320, 85), "SPECIAL NOTICE FOR SHOPPERS\nWE ARE OPEN TODAY"),
+         ("article", 1, (10, 55, 320, 85), "WE ARE NOT OPEN TODAY")],
+        ["SPECIAL NOTICE FOR SHOPPERS WE ARE OPEN TODAY", "NOT"]),
+    "a leading decimal point": (
+        {60: "PRICE WAS $.50", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $.50\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS $.50 MORE NEWS BELOW"]),
+    "a cent sign": (
+        {60: "PRICE WAS 50¢", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS 50¢\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS 50¢ MORE NEWS BELOW"]),
+    "a sign between numbers": (
+        {30: "SALE ENDS SOON", 60: "ALL LOTS 50 × 100"},
+        [("article", 0, (10, 25, 200, 85), "SALE ENDS SOON\nALL LOTS 50"),
+         ("article", 1, (10, 55, 320, 85), "ALL LOTS 50 × 100")],
+        ["SALE ENDS SOON ALL LOTS 50", "× 100"]),
+    "half a word that stayed": (
+        {30: (320, "SALE"), 60: "BEST PRICES EVER NEW CARS HERE", 90: "ACT TODAY AND SAVE ONE thou-",
+         120: (200, "sand dollars today")},
+        [("article", 0, (195, 25, 380, 115), "SALE\nNEW CARS HERE\nSAVE ONE thou-"),
+         ("article", 1, (195, 55, 380, 145), "NEW CARS HERE\nSAVE ONE thou-\nsand dollars today"),
+         ("article", 2, (10, 55, 320, 115), "BEST PRICES EVER NEW CARS\nACT TODAY AND SAVE ONE")],
+        ["SALE HERE", "thou- sand dollars today", "BEST PRICES EVER NEW CARS ACT TODAY AND SAVE ONE"]),
+    "a slogan again under the headlines": (
+        {30: "CLEARANCE SALE", 60: "EVERYTHING MUST GO", 90: "LAST DAY TODAY", 120: "Everything must go before closing."},
+        [("headline", 0, (10, 25, 210, 85), "CLEARANCE SALE\nEVERYTHING MUST GO"),
+         ("headline", 0, (10, 85, 210, 115), "LAST DAY TODAY"),
+         ("article", 1, (10, 85, 320, 145), "LAST DAY TODAY\nEverything must go before closing.")],
+        ["CLEARANCE SALE EVERYTHING MUST GO", "LAST DAY TODAY", "Everything must go before closing."]),
     "a word that looks like an ALTO attribute": (
         {60: 'BUY ITEM ID="123"', 90: "MORE NEWS BELOW", 120: "LOCAL EVENTS LISTED"},
         [("article", 0, (10, 55, 240, 145), 'BUY ITEM ID="123"\nLOCAL EVENTS LISTED'),

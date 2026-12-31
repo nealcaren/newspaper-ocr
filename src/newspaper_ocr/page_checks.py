@@ -32,6 +32,7 @@ _BLOCK = re.compile(r"<TextBlock\b[^>]*>.*?</TextBlock>\n?", re.S)
 _LINE = re.compile(r"<TextLine\b[^>]*>.*?</TextLine>\n?", re.S)
 _ITEM = re.compile(r"<(String|HYP|SP)\b[^>]*/>")
 _ATTR = re.compile(r'([\w:]+)=("[^"]*"|\'[^\']*\')')
+_STOPS = re.compile(r"""[\s_.,;:!?'"`‘’“”\-–—*•·…|~^()\[\]{}/\\<>]*""")      # marks that say nothing alone (unlike % or ×)
 _ENT = {"&quot;": '"', "&apos;": "'", "&#10;": "\n", "&#13;": "\r", "&#9;": "\t"}
 
 
@@ -75,9 +76,10 @@ class _Token:
 
     @cached_property
     def figure(self) -> str:
-        """The number in it as printed ("3.00", not "300"), or "" if it holds none."""
-        s = self.words[0].full or "".join(w.text for w in self.words)
-        return re.sub(r"^\W+|\W+$", "", s.lower()) if any(map(str.isnumeric, s)) else ""
+        """The number in it as printed ("3.00" and ".50", not "300" and "50"; "50¢", not "$50"), or "" if it has none."""
+        s = (self.words[0].full or "".join(w.text for w in self.words)).lower()
+        m = re.search(r"(?:(?<!\.)\.)?\w.*", s) if any(map(str.isnumeric, s)) else None
+        return re.sub(r"[^\w¢%]+$", "", m.group()) if m else ""
 
 
 def _attrs(tag: str) -> dict[str, str]:
@@ -187,7 +189,7 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     A token is matched when *keeper* reads the same word (or nearly) at the
     same place (both halves of a hyphenated one), or when it lies in *keeper*'s box in a run of words *keeper* has
     (eight, or three with one of them read at the same place).  In a line that is mostly matched, a word printed where
-    *keeper* has some other word is a second reading of it and goes too; a word
+    *keeper* has some other word, no copy of the word beside it, is a second reading of it and goes too; a word
     *keeper* has nothing for stays, and so does a line with a number that can't
     be told to be the misreading of *keeper*'s (:func:`_figure_stays`).  Runs under three words are left alone
     unless they are the whole line.
@@ -205,17 +207,18 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
         grams[tuple(map(word, keyed[i:i + 3]))].add(i)
     inside = [all(_shared(w.box, kb) >= 0.5 * _area(w.box) for w in t.words) for t in lt]
     there = [[ink.at(w.box, 0.4) for w in t.words] if ins else [] for t, ins in zip(lt, inside)]
-    printed = [bool(ks) and all(ks) for ks in there]                     # keeper has something where each half is
-    same = [bool(t.key) and p and any(_alike(t.key, k.key) for x in ks for k in x)
-            for t, p, ks in zip(lt, printed, there)]
-    hit = same[:]
+    copies = [{id(k) for x in ks for k in x if _alike(t.key, k.key)} if t.key and all(ks) else set()
+              for t, ks in zip(lt, there)]           # the words of keeper's that each is a copy of, at its place
+    taken = set().union(*copies)
+    hit = [bool(c) for c in copies]
+    other = [bool(ks) and all(any(id(k) not in taken for k in x) for x in ks) for ks in there]
     real = [i for i, t in enumerate(lt) if t.key]
     run: list[int] = []                              # words in a row that keeper has too, wherever it has them
-    last, at = 0, set()                              # the run's last three words: their first's place, and keeper's
+    last, at = 0, {}      # the run's last three words: their first's place, and keeper's: whether one is a copy there
 
     def close():
         # a short phrase can be printed twice: it needs a word both blocks read in the same place
-        if len(run) >= 8 or any(same[i] for i in run):
+        if len(run) >= 8 or any(at.values()):
             for i in run:
                 hit[i] = True
         run.clear()
@@ -228,11 +231,13 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
         # the run goes on where keeper does too, over up to three more words of its own; what keeper has elsewhere, in
         # another order or only once is a run of its own
         d = n - last
-        on = {q for q in found if any(q - p == d if d < 3 else 3 <= q - p <= 6 for p in at)} if d <= 3 else set()
-        if run and not on:
+        on = {q: [at[p] for p in at if (q - p == d if d < 3 else 3 <= q - p <= 6)] for q in found} if d <= 3 else {}
+        if not any(on.values()):
             close()
+            on = dict.fromkeys(found, [False])
         run += [i for i in tri if i not in run[-2:]]
-        last, at = n, on or found
+        last, at = n, {q: any(before) or any(id(keyed[q + m]) in copies[i] for m, i in enumerate(tri))
+                       for q, before in on.items() if before}
     close()
     by_line = defaultdict(list)
     for i, t in enumerate(lt):
@@ -242,12 +247,12 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
         solid = [i for i in idx if lt[i].key]
         n = sum(hit[i] for i in solid)
         mostly = solid and n >= 0.6 * len(solid)
-        claimed = [hit[i] or printed[i] for i in idx]
+        claimed = [hit[i] or other[i] for i in idx]
         if any(claimed[k] and _figure_stays(lt[i], ink) for k, i in enumerate(idx)):
             continue
         if mostly:
             go = [i for i, c in zip(idx, claimed)
-                  if c or not (lt[i].key or re.search("[$£€¢%&@#+=]", lt[i].words[0].text))]
+                  if c or not lt[i].key and _STOPS.fullmatch(lt[i].words[0].text)]
         else:
             go, run = [], []
             for i, c in list(zip(idx, claimed)) + [(-1, False)]:
