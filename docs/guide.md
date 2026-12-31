@@ -988,11 +988,11 @@ model on boxes that agents corrected, with its `weak_boxes`; `newsprint-layout-y
 is downloaded when first used, at a fixed commit; on a machine without internet, run `hf download` there first as the
 error message says. It is a separate file under AGPL-3.0. Use it with `--join-boxes --read-mastheads`.
 
-On 40 new pages, version 2 put more than one item in a box far less often than the default (14% of items against 44%).
-But it isn't the default, for two reasons. It more often draws one box over several columns, which can lose their
-text: on 6 of 256 other pages, against 12 for version 1 and 2 for the default. And it calls more articles ads: 1.5%,
-against 2.1% and 0.5%. Those pages were laid out with boxes trimmed so that none overlap, a step that isn't in the
-package yet, except the 256.
+On 40 new pages, version 2 (Newsprint v2) put more than one item in a box far less often than American Stories' model
+(14% of items against 44%). But it isn't the default, for two reasons. It calls more articles ads: 1.5% on those
+pages, against 2.1% for version 1 and 0.5% for American Stories'. And it more often draws one box over several
+columns, which can lose their text: on 6 of 256 other pages, against 12 and 2. The 40 pages were scored with a step
+that trims overlapping boxes, which isn't in the package yet; the 256 were not.
 
 `--layout-model FILE.onnx` takes another YOLO model that has American Stories' labels; a file with other labels is
 refused. A YOLO checkpoint becomes such a file with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop
