@@ -20,12 +20,17 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
 ``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
 ``truncated:<band>`` (a strip or read hit the token limit).  :func:`implausible` is the test for invented text.
+
+- **Doubt.**  With *unsure* set, the server is asked how likely each token was, and a region's :attr:`Read.doubt` is that
+  of its least sure 10 words in a row (:func:`least_sure`); over *unsure* it is flagged ``unsure``.  A damaged spot that
+  GLM-OCR filled in reads fluently, but the model was guessing there.
 """
 from __future__ import annotations
 
 import base64
 import io
 import json
+import re
 import threading
 import urllib.request
 from collections import deque
@@ -46,6 +51,8 @@ SEAM_WINDOW = 160
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
 PX_PER_TOKEN = 40
+#: Words in a row that :func:`least_sure` averages over.
+UNSURE_WORDS = 10
 
 
 class ServerFailing(RuntimeError):
@@ -57,10 +64,29 @@ class Read:
     """One region's read: its text and its flags (see the module docstring)."""
     text: str
     flags: list = field(default_factory=list)
+    doubt: float | None = None                             # of its least sure words, where the reader was asked for it
 
     @property
     def failed(self) -> bool:
         return any(f.startswith("error:") for f in self.flags)
+
+
+def least_sure(tokens: list, n: int = UNSURE_WORDS) -> float | None:
+    """How unsure the model was of a reply at its worst: the highest mean of *n* words in a row (all of a shorter
+    reply), each word counting minus the sum of its tokens' log-probabilities.  0 is certain; 0.7 is a coin toss on every
+    word.  *tokens* are a chat reply's ``logprobs.content``; None without any words."""
+    data, owner = b"", []                                  # joined as bytes: a token can hold part of a character
+    for t in tokens or ():
+        if t["token"].startswith("<|") and t["token"].endswith("|>"):
+            continue
+        b = bytes(t["bytes"]) if t.get("bytes") is not None else t["token"].encode()
+        at = len(b) - len(b.lstrip())                      # on its first letter: a token can be a space and a word
+        data += b
+        owner += [t["logprob"] if k == at else 0.0 for k in range(len(b))]
+    words = [-sum(owner[m.start():m.end()]) for m in re.finditer(rb"\S+", data)]
+    if not words:
+        return None
+    return max(sum(words[i:i + n]) / len(words[i:i + n]) for i in range(max(1, len(words) - n + 1)))
 
 
 class RecentReads:
@@ -94,7 +120,7 @@ class CropReader:
 
     def __init__(self, prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, plain: bool = False,
-                 max_error_share: float = 0.05):
+                 max_error_share: float = 0.05, unsure: float = 0.0):
         if scale < 1 or int(scale) != scale:
             raise ValueError(f"scale must be a whole number >= 1; got {scale!r}")
         if not (band > overlap >= 0 and small > small_overlap >= 0):
@@ -102,7 +128,8 @@ class CropReader:
         self.prompt, self.scale = prompt, int(scale)
         self.band, self.overlap, self.small, self.small_overlap = band, overlap, small, small_overlap
         self.concurrency, self.plain = concurrency, plain
-        self.max_error_share = max_error_share
+        self.max_error_share, self.unsure = max_error_share, unsure
+        self._doubts = threading.local()                   # .seen: least_sure of each request of the band being read
 
     @staticmethod
     def settings_of(profile) -> dict:
@@ -166,6 +193,11 @@ class CropReader:
         """The JPEGs a crop is read as."""
         return [self.band_jpeg(crop, s) for s in self.spans(crop)]
 
+    def _with_doubt(self, read, *a):
+        """What *read* gives, and the highest doubt among the requests it made (None: not asked for)."""
+        self._doubts.seen = seen = []
+        return read(*a), max(seen, default=None)
+
     def _read_band(self, crop: bytes, span, scale):
         return self.read(self.band_jpeg(crop, span, scale), scale)
 
@@ -215,29 +247,29 @@ class CropReader:
                 bands.append(spans)
                 for j, span in enumerate(spans):
                     keys.append((i, j))
-                    futs.append(ex.submit(self._read_band, c, span, k))
+                    futs.append(ex.submit(self._with_doubt, self._read_band, c, span, k))
                     kept[i, j] = (c, span, k)
-            texts, flags, retry = {}, [[] for _ in crops], {}
+            texts, flags, retry, doubt = {}, [[] for _ in crops], {}, {}
             for k, f in zip(keys, futs):
-                text, finish = f.result()
+                (text, finish), doubt[k] = f.result()
                 text = self.clean(text)
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
                 elif rep.is_runaway(text, hit_limit=finish == "length"):
-                    retry[k] = ex.submit(self._reread_band, *kept.pop(k))
+                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k))
                     text = rep.truncate_runaway(text)           # kept if the band can't be re-read
                 elif finish == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
                 texts[k] = text
                 kept.pop(k, None)
             for k, f in retry.items():
-                res = f.result()
+                res, again = f.result()
                 if res is None or res[1] in ("error", "empty"):
                     if res is not None and res[1] == "error":
                         flags[k[0]].append(f"error:{k[1]}")
                     flags[k[0]].append(f"repetition:{k[1]}")
                     continue
-                texts[k], status = res
+                (texts[k], status), doubt[k] = res, again
                 flags[k[0]].append(f"repetition:{k[1]}" if status == "loop" else f"reread:{k[1]}")
                 if status == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
@@ -245,9 +277,14 @@ class CropReader:
             n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
             if n_err > share * max(1, len(keys)):
                 raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
+            worst = [max((d for j in range(len(at)) if (d := doubt[i, j]) is not None), default=None)
+                     for i, at in enumerate(bands)]
+            for fl, d in zip(flags, worst):
+                if self.unsure and d is not None and round(d, 3) > self.unsure:         # as the page has it
+                    fl.append("unsure")
             return [Read(texts[i, 0] if len(at) == 1 else
                          merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=at, strict_window=SEAM_WINDOW),
-                         flags[i]) for i, at in enumerate(bands)]
+                         flags[i], worst[i]) for i, at in enumerate(bands)]
         finally:
             if own:
                 ex.shutdown()
@@ -260,8 +297,8 @@ class ServerReader(CropReader):
     def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
                  prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
-                 plain: bool = False, max_error_share: float = 0.05):
-        super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share)
+                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0):
+        super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share, unsure)
         self.url = url.rstrip("/") + "/chat/completions"
         self.model, self.timeout = model, timeout
         self._count = threading.Lock()
@@ -270,7 +307,8 @@ class ServerReader(CropReader):
     @classmethod
     def of(cls, profile, url: str = "http://localhost:8000/v1") -> "ServerReader":
         """The reader with *profile*'s settings."""
-        return cls(url, model=profile.model, concurrency=profile.concurrency, **cls.settings_of(profile))
+        return cls(url, model=profile.model, concurrency=profile.concurrency, unsure=profile.unsure,
+                   **cls.settings_of(profile))
 
     def _post(self, body: dict) -> dict:
         req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -281,7 +319,9 @@ class ServerReader(CropReader):
         """One crop -> (text, finish_reason); ("", "error: ...") after two failures."""
         body = {"model": self.model, "temperature": 0.0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
-            {"type": "text", "text": self.prompt}]}]}
+            *([{"type": "text", "text": self.prompt}] if self.prompt else [])]}]}
+        if self.unsure:
+            body.update(logprobs=True, top_logprobs=0)     # ~4% more reading time; alternatives cost far more
         err = None
         with self._count:
             self.in_flight += 1
@@ -289,6 +329,10 @@ class ServerReader(CropReader):
             for _ in range(2):
                 try:
                     c = self._post(body)["choices"][0]
+                    if self.unsure:
+                        d = least_sure((c.get("logprobs") or {}).get("content"))
+                        if d is not None and hasattr(self._doubts, "seen"):
+                            self._doubts.seen.append(d)
                     return c["message"]["content"] or "", c.get("finish_reason")
                 except Exception as e:  # noqa: BLE001
                     err = repr(e)[:200]

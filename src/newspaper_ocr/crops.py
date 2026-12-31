@@ -226,7 +226,7 @@ def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
 
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
           mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150,
-          mask_nested: bool = False, owned: dict | None = None) -> list[Crop]:
+          mask_nested: bool = False, owned: dict | None = None, only=None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
@@ -236,7 +236,8 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
     With *mask_nested*, a headline or byline of another article that lies inside an article or ad box is whited out of
     that box's crop too (:func:`nested_headings`), so it is read once, from its own crop.
     With *owned* (:func:`~newspaper_ocr.print_once.owned_print`), what it gives each region is whited out of its crop
-    instead: those headings and any other print that another region reads."""
+    instead: those headings and any other print that another region reads.
+    *only* (a test on a region) leaves out the crops of the others."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
     if span_headlines and mask:
@@ -247,6 +248,8 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
     out = []
     for i, art in enumerate(articles):
         for j, g in enumerate(art):
+            if only is not None and not only(g):
+                continue
             b = g.bbox
             heads = ([(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in art if h is not g and h.label in HEADS]
                      if mask and g.label == "article" else [])

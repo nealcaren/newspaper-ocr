@@ -20,7 +20,7 @@ SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_me
 
 #: Settings recorded only where they are on, or changed.
 ADDED = ("furniture", "page_order", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model",
-         "weak_boxes")
+         "weak_boxes", "unsure")
 
 
 @dataclass(frozen=True)
@@ -80,10 +80,15 @@ class Profile:
     layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
     repeats: bool = True                        # print two regions read left in one of them, as check-alto
+    # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
+    # only where it is set), for `newspaper-ocr reread`
+    unsure: float = 0.0
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
+        if self.unsure < 0 or (self.unsure and self.reader == "local"):
+            raise ValueError(f'unsure must be 0 or more, and needs reader="server"; got {self.unsure!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')

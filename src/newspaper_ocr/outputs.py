@@ -30,6 +30,8 @@ Quality flags, on a region in ``json`` when it has any (none of them changes its
 - ``overfull``: more text than print of the page's size could fill (30+ words of the page placed on detected ones):
   part of it is probably made up
 - ``counted``: numbers that ran away ("1. 2. 3. ...") were cut from it; the text left is often made up too
+- ``unsure`` (profile ``unsure`` over 0): GLM-OCR was guessing at 10 of its words in a row (``doubt`` says how much, for
+  every region): text over damaged print is often made up there, or misread
 - ``short``: 20+ detected words inside it and under half as many words in its text
 """
 from __future__ import annotations
@@ -167,6 +169,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
             regions.append(dict(bbox=box, label=g.label, text=v.text, status=v.status, article=ids[ai]))
             if v.flags:
                 regions[-1]["flags"] = v.flags
+            if getattr(reads.get((ai, bi)), "doubt", None) is not None:
+                regions[-1]["doubt"] = round(reads[ai, bi].doubt, 3)
             if v.fixes:                                    # changed after reading: the raw read and the rules kept
                 regions[-1].update(raw_text=v.raw_text or "", fixes=v.fixes)
             if v.text:
