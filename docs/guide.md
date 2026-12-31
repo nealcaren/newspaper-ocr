@@ -1422,7 +1422,7 @@ they are normally listed as suspects.
 
 **Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
 Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more in
-the same order. A line with a number
+the same order where the other block has something printed at half their places. A line with a number
 stays where the other block has another number, unless the word detector supports only the other. The
 larger box keeps them, unless it is much wider than the other and the smaller one holds a full column's width of text:
 a box across columns is often read row by row, so there the column's copy is the better one. Words only one block has

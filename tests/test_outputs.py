@@ -238,7 +238,7 @@ def _read_page(rows, regions):
     return js
 
 
-SALE = "FOR SALE TODAY"
+SALE, COURT = "FOR SALE TODAY", "IN THE COURT OF COMMON PLEAS OF CLEARFIELD"
 CASES = {
     "a word split over two boxes": (
         {30: "WINTER STOCK CLEARANCE NOW", 60: "SAVE ONE thou-", 90: "sand dollars today"},
@@ -309,6 +309,12 @@ CASES = {
         [("article", 0, (10, 25, 320, 85), "SPECIAL NOTICE FOR SHOPPERS\nWE ARE OPEN TODAY"),
          ("article", 1, (10, 55, 320, 85), "WE ARE NOT OPEN TODAY")],
         ["SPECIAL NOTICE FOR SHOPPERS WE ARE OPEN TODAY", "NOT"]),
+    "a heading printed again further down": (
+        {30: "LEGAL NOTICES", 60: COURT, 90: "Smith against Jones for debt", 120: COURT, 150: "Brown against Green for land"},
+        [("headline", 0, (10, 55, 560, 85), COURT),
+         ("cartoon_or_advertisement", 1, (10, 20, 560, 175),
+          f"LEGAL NOTICES\n{COURT}\nSmith against Jones for debt\n{COURT}\nBrown against Green for land")],
+        [COURT, f"LEGAL NOTICES Smith against Jones for debt {COURT} Brown against Green for land"]),
     "one word read as two": (
         {30: "EVENING SPECIALS", 60: "OPEN TONIGHT ONLY"},
         [("article", 0, (10, 25, 210, 85), "EVENING SPECIALS\nOPEN TONIGHT ONLY"),

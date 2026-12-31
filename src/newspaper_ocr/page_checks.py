@@ -186,13 +186,12 @@ def _figure_stays(t: _Token, ink: _Ink) -> bool:
 def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     """The tokens of *loser* that *keeper* has too.
 
-    A token is matched when *keeper* reads the same word (or nearly) at the
-    same place (both halves of a hyphenated one), or when it lies in *keeper*'s box in a run of words *keeper* has
-    (eight, or three with one of them read at the same place).  In a line that is mostly matched, a word printed where
-    *keeper* has some other word, no copy of the word beside it, is a second reading of it and goes too; a word
-    *keeper* has nothing for stays, and so does a line with a number that can't
-    be told to be the misreading of *keeper*'s (:func:`_figure_stays`).  Runs under three words are left alone
-    unless they are the whole line.
+    A token is matched when *keeper* reads the same word (or nearly) at the same place (both halves of a hyphenated
+    one), or when it lies in *keeper*'s box in a run of words *keeper* has: three with one of them read at the same
+    place, or eight with something of *keeper*'s at half their places.  In a line that is mostly matched, a word
+    printed where *keeper* has some other word, no copy of the word beside it, is a second reading of it and goes too;
+    a word *keeper* has nothing for stays, and so does a line with a number that can't be told to be the misreading of
+    *keeper*'s (:func:`_figure_stays`).  Runs under three words are left alone unless they are the whole line.
     """
     kt = [t for t in keeper.tokens if not (t.gone or t.still)]
     lt = [t for t in loser.tokens if not (t.gone or t.still)]
@@ -221,8 +220,9 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     last, at = 0, {}      # the run's last three words: their first's place, and keeper's: whether one is a copy there
 
     def close():
-        # a short phrase can be printed twice: it needs a word both blocks read in the same place
-        if len(run) >= 8 or any(at.values()):
+        # words can be printed twice: a short run needs one that both blocks read in the same place
+        # there, and a long one that keeper reads something there: it may have the same words again further down
+        if any(at.values()) or len(run) >= 8 and sum(all(there[i]) for i in run) >= 0.5 * len(run):
             for i in run:
                 hit[i] = True
         run.clear()
