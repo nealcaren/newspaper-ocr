@@ -210,10 +210,12 @@ PROFILES = {
     # a heading keeps its words where they are lines of their own in the other region.  LoC's words aren't used for it.
     # 2026-12-31b: 80 numbers or more counting up by one ("1. 2. 3. ...") go where docTR didn't see them; a region with
     # more text than print of the page's size could fill is flagged "overfull".
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31b"),
+    # 2026-12-31c: a tall region's bands are cut between two lines of print where there is a gap, so that no line is read
+    # twice; elsewhere they overlap as before.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31c"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31b", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31c", furniture=True),
 }
 
 

@@ -263,3 +263,14 @@ def test_a_short_overlap_is_found_beside_longer_copy_further_back():
     a = copy + "\n" + "Lost, a black and tan dog; finder will be paid by bringing it to the druggist at the corner. " * 2
     b = "LAUNDRESSES, &c.\n" + copy + " Apply at 12 Oak."
     assert _join(a + "\nLAUNDRESSES, &c.", b) == a + "\n" + b
+
+
+def test_chunks_that_touch_run_on_where_a_sentence_does():
+    def join(a, b, gap=0):
+        return chunking.merge_chunk_texts([a, b], spans=[(0, 950), (950 + gap, 1900)])
+    assert join("he went to the impor-", "tant town") == "he went to the important town"
+    assert join("he went\n", "to town") == "he went to town"
+    assert join("He went.", "to town") == "He went.\nto town"
+    assert join("Lot 12", "Lot 12") == "Lot 12\nLot 12"                        # printed twice: both stay
+    assert join("he went", "to town", gap=60) == "he went\nto town"            # a band between them failed
+    assert join("", "to town") == "\nto town"

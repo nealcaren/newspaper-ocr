@@ -165,6 +165,17 @@ def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 
     return False
 
 
+def _run_on(prev: str, nxt: str) -> tuple[str, str]:
+    """*prev* and what goes between it and *nxt*, printed on the next line: a word hyphenated there is made whole, a
+    sentence that goes on in small letters gets a space, and anything else starts a new line."""
+    end = prev.rstrip()
+    if not end or not nxt[:1].islower() or end[-1] in ".!?:;\"\u201d":
+        return prev, "\n"
+    if end[-1] == "-" and end[-2:-1].isalpha():
+        return end[:-1], ""
+    return end, " "
+
+
 def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
                       overlap_px: int | None = None,
                       heights: list[int] | None = None,
@@ -176,7 +187,8 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
     overlap, so chunks that don't overlap, such as the two either side of a
     band whose read failed, are joined as is; *overlap_px* and *heights* say the
     same for evenly overlapping chunks. With no pixel overlap the texts are
-    joined with a newline. Otherwise the end of one chunk is aligned with the
+    joined with a newline, or, where the chunks touch, as one sentence where one runs on (:func:`_run_on`).
+    Otherwise the end of one chunk is aligned with the
     start of the next (:func:`_seam_cut`) within a window sized to the overlap:
     about overlap / height of each chunk's text, x2.5 plus 40 chars (at most
     ``MAX_SEAM_CHARS``), or ``2 * overlap_chars`` when the caller gives no
@@ -200,7 +212,10 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
         if spans is not None:
             ov = max(0, spans[i - 1][1] - spans[i][0])
         if ov == 0:
-            result, own = result + "\n" + text, len(result) + 1
+            touch = spans is not None and spans[i - 1][1] == spans[i][0]
+            result, sep = _run_on(result, text) if touch else (result, "\n")
+            own = len(result) + len(sep)
+            result += sep + text
             continue
         window = 2 * overlap_chars
         if ov is not None and heights is not None:

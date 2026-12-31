@@ -1,0 +1,72 @@
+"""Bands of a tall crop cut between two lines of print (newspaper_ocr.line_gaps)."""
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from newspaper_ocr import line_gaps as G
+from newspaper_ocr.recognizers.server import ServerReader
+
+W, PITCH = 400, 20
+
+
+def column(h=2600, tilt=0.0, rule=False):
+    """Lines of print 12 px high, 20 px apart, each a row of letters, falling *tilt* px a px to the right."""
+    a = np.full((h, W), 210, np.uint8)
+    for x in range(20, W - 20):
+        if x % 8 < 5:
+            for top in range(10, h - 30, PITCH):
+                y = top + round(tilt * (x - W / 2))
+                a[max(0, y):max(0, y + 12), x] = 40
+    if rule:
+        a[:, 200:203] = 30
+    return a
+
+
+def jpeg(a):
+    buf = io.BytesIO()
+    Image.fromarray(a).save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+def lines_in(img, scale=1):
+    """How many whole lines and how many cut ones an image has, down its middle and near both edges."""
+    a, got = np.asarray(Image.open(io.BytesIO(img)).convert("L")), []
+    for x in (26, 202, 370):
+        dark = np.concatenate([[False], a[:, x * scale] < 120, [False]])
+        got.append([int(n) for n in np.flatnonzero(dark[:-1] & ~dark[1:]) - np.flatnonzero(~dark[:-1] & dark[1:])])
+    return got
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("tilt", [0, .01, -.015])
+def test_every_line_is_in_one_band_and_whole(tilt, scale):
+    crop = jpeg(column(tilt=tilt))
+    r = ServerReader(scale=scale)
+    spans, whole = r.spans(crop), lines_in(crop)
+    assert len(spans) == (3 if scale == 1 else 6)
+    assert all(a.y1 == b.y0 and a.fall1 == b.fall0 for a, b in zip(spans, spans[1:]))
+    bands = [lines_in(b, scale) for b in r.bands(crop)]
+    for k in range(3):
+        got = [n for b in bands for n in b[k]]
+        assert len(got) == len(whole[k])
+        assert min(got[1:-1]) >= 10 * scale
+    assert all(Image.open(io.BytesIO(b)).height <= 1000 + 10 * scale for b in r.bands(crop))
+
+
+def test_a_printed_rule_does_not_hide_the_gaps():
+    assert G.cut_between_lines(column(rule=True), 850, 990)
+
+
+def test_without_a_gap_the_bands_overlap():
+    a = np.where(np.add.outer(np.arange(2000), np.arange(W)) % 9 < 3, 20, 230).astype(np.uint8)
+    assert G.bands(a, 1000, 60) == [(0, 1000, 0, 0), (940, 1940, 0, 0), (1880, 2000, 0, 0)]
+    black = np.full((2000, W), 10, np.uint8)
+    assert G.bands(black, 1000, 60)[0] == (0, 1000, 0, 0)                       # a black page edge is no gap
+
+
+def test_the_last_band_is_no_sliver():
+    for h in range(1001, 1200, 7):
+        got = G.bands(np.full((h, W), 210, np.uint8), 1000, 60)
+        assert got[-1].y1 == h and got[-1].y1 - got[-1].y0 >= 60
