@@ -1081,9 +1081,10 @@ newspaper-ocr reread out/ --images pages/ --server http://localhost:8001/v1
 ```
 
 A word stays if the second model read nearly the same in the same place, or if docTR read it. The second model never adds
-a word. The text as it was is in `raw_text`, the second reading in `second_read`, and a region with nothing left has the
-status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places.
-A failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again.
+a word. The second reading is in `second_read`; where words went, the text as it was is in `raw_text`, and a region with
+nothing left has the status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places. A
+failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
+need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again.
 
 Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
 damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):

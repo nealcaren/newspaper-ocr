@@ -36,10 +36,7 @@ def test_unread():
 
 
 def test_usable():
-    assert S.usable("![image](image_1.png)\n**SALE** on Mon-\nday") == ["SALE", "on", "Monday"]
-    assert S.usable("The image shows a man with a hat.") == []
-    assert S.usable("LOTS 1 2 3 4 5 6 7 8 9 10 11 12 FOR SALE") == ["LOTS", "FOR", "SALE"]
-    assert len(S.usable("Lots 1 2 3 4 5 for sale")) == 8
+    assert S.usable("![image](image_1.png)\n**SALE** on Mon-\nday") == ["SALE", "on", "Mon-", "day"]
 
 
 def test_of_a_picture_described_only_the_print_it_quotes_counts():
@@ -48,6 +45,20 @@ def test_of_a_picture_described_only_the_print_it_quotes_counts():
     assert S.usable(text) == "SALE The Court: You are read this TODAY".split()
     assert S.usable("<figure>\n### Figure\n\nThe image is black. There are no words.\n</figure>") == []
     assert S.usable("<figure>\nThe image is black, cut off") == []
+
+
+@pytest.mark.parametrize("text", [                          # both read the same: all of it stays
+    "North Caro-\nlina news", "North Caro- lina news", "two- and three-year-old", "JUNE\n1 2 3 4 5 6 7\n8 9 10 11 12 13 14",
+    "The picture shows the new bridge."])
+def test_the_same_reading_confirms_all(text):
+    assert S.unread(text.split(), S.usable(text)) == set()
+
+
+def test_a_word_cut_at_a_line_s_end():
+    halves = "North Caro- lina news".split()
+    assert S.unread(halves, ["North", "Carolina", "news"]) == set()
+    assert S.unread(["North", "Carolina", "news"], halves) == set()
+    assert S.unread(halves, ["North", "news"]) == {1, 2}                   # both halves or neither
 
 
 def page(tmp_path, doubt=1.2, read=""):
@@ -192,3 +203,28 @@ def test_words_that_dont_match_leave_the_region(tmp_path):
     (site / "p.words.json").write_text(json.dumps(w))
     n = S.reread_tree(site, tmp_path, Fake(GLM))
     assert (n["skipped"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
+
+
+def test_an_alto_with_other_words_leaves_the_region(tmp_path):
+    site = page(tmp_path)
+    alto = (site / "p.alto.xml").read_text()
+    (site / "p.alto.xml").write_text(alto.replace('CONTENT="mayor"', 'CONTENT="major"'))
+    n = S.reread_tree(site, tmp_path, Fake(GLM))                           # nothing to cut
+    assert (n["skipped"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
+
+
+def test_words_after_a_split_one_are_counted_in_the_text():
+    from newspaper_ocr.fixes import _alto_blocks, fix_page
+    lines = ["the news from North Caro-", "lina came today by wire", "and phantom words stood here"]
+    text = " ".join(lines).replace("Caro- lina", "Carolina")
+    det = [DetWord(x * 80, y * 40 + 5, x * 80 + 70, y * 40 + 25, .9, t) for y, s in enumerate(lines)
+           for x, t in enumerate(s.split())]
+    out = page_outputs(Image.new("RGB", (900, 200), "white"), [[Region(bbox=BBox(0, 0, 880, 160), image=None, label="article")]],
+                       {(0, 0): Read(text)}, lambda im, regions=None, outside=False: det)
+    doc = out["json"]
+    assert "HypPart1" in out["alto"]
+    doc["regions"][0]["text"] = "\n".join(lines)            # its two halves in the text, one word in the ALTO
+    doc, words, alto, _ = fix_page(doc, out["words"], out["alto"], trim=False, unconfirmed={0: {11}})
+    left = "\n".join(lines).replace("phantom ", "")
+    assert doc["regions"][0]["text"] == left
+    assert "phantom" not in alto and "words" in alto and len(_alto_blocks(alto)["TB.1"]) == len(left.split())

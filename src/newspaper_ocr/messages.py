@@ -323,8 +323,8 @@ RUN_AWAY = 80
 _RUN_ENDS = 10
 
 
-def counted(words: list[str], least: int = RUN_AWAY) -> list[tuple[int, int]]:
-    """Where *words* count up by one for *least* numbers or more ("1. 2. 3. ..."), with nothing but marks
+def counted(words: list[str]) -> list[tuple[int, int]]:
+    """Where *words* count up by one for :data:`RUN_AWAY` numbers or more ("1. 2. 3. ..."), with nothing but marks
     between them: (first, last + 1) of each run."""
     nums = [int(m[1]) if (m := _COUNTED.fullmatch(w)) else None for w in words]
     out, i = [], 0
@@ -337,7 +337,7 @@ def counted(words: list[str], least: int = RUN_AWAY) -> list[tuple[int, int]]:
             if nums[j] is not None:
                 last, n = j, n + 1
             j += 1
-        if n >= least:
+        if n >= RUN_AWAY:
             out.append((i, last + 1))
         i = last + 1
     return out

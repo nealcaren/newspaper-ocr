@@ -703,7 +703,7 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 @click.option("--concurrency", type=click.IntRange(min=1), default=128, show_default=True, help="Requests in flight")
 @click.option("--workers", type=click.IntRange(min=1), default=8, show_default=True, help="Pages in hand at once")
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
-@click.option("--dry-run", is_flag=True, help="Read and count, write nothing")
+@click.option("--dry-run", is_flag=True, help="Read and count, change no page")
 @click.option("--log", "log_path", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per page")
 @click.option("--print-vllm-command", is_flag=True, help="Print the second model's vllm serve command and exit")
 def reread(site, images, server, model_id, prompt, unsure, concurrency, workers, shard, dry_run, log_path, print_vllm_command):

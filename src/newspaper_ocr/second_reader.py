@@ -30,19 +30,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from newspaper_ocr.markup import to_plain
-from newspaper_ocr.messages import counted
 from newspaper_ocr.recognizers.server import ServerReader
-from newspaper_ocr.verdict import is_description, norm_word
+from newspaper_ocr.verdict import norm_word
 
 MODEL_ID = "lightonai/LightOnOCR-3-4B"
 #: How alike two words must be to count as the same reading: 1 less their edit distance over the longer one's length.
 ALIKE = 0.6
-#: A second reading counts numbers up for at most this many: more are its own invention, and could match GLM-OCR's.
-COUNTS_UP = 10
 #: The file beside a page that holds its new files while they are swapped in.
 PENDING = ".reread-pending"
 
 _PARTS = re.compile(r"[^\W_]+")
+#: The first half of a word cut at a line's end.
+_HALF = re.compile(r"[^\W\d_][-\u00ac\u2010]$")
 _INSIDE = re.compile(r"['\u2019]|(?<=[^\W\d_])[-\u00ac\u2010](?=[^\W\d_])")
 #: What LightOnOCR writes for a picture, or for print it takes for one: a Markdown image, or a figure block, prose about
 #: the picture that quotes the print it can read.
@@ -84,10 +83,18 @@ def _distance(a: str, b: str) -> int:
     return row[-1]
 
 
-def _parts(words: list[str]) -> list[tuple[int, str]]:
+def _parts(words: list[str]) -> list[tuple[tuple[int, ...], str]]:
     """The letters and figures of *words*, each run of them with its word's place: ``12:30`` gives ``12`` and ``30``,
-    but ``to-day`` gives ``today``, as one reader may keep the hyphen of a word cut at a line's end and the other not."""
-    return [(i, p) for i, w in enumerate(words) for p in _PARTS.findall(_INSIDE.sub("", w.lower()))]
+    but ``to-day`` gives ``today``, and so do ``to-`` and ``day`` (with both places), as one
+    reader may keep the hyphen of a word cut at a line's end and the other not."""
+    whole: list[list] = []
+    for i, w in enumerate(words):
+        if whole and _HALF.search(whole[-1][1]) and w[:1].isalpha():
+            whole[-1][0].append(i)
+            whole[-1][1] += w
+        else:
+            whole.append([[i], w])
+    return [(tuple(at), p) for at, w in whole for p in _PARTS.findall(_INSIDE.sub("", w.lower()))]
 
 
 def agree(a: list[str], b: list[str]) -> list[bool]:
@@ -133,24 +140,18 @@ def unread(words: list[str], other: list[str]) -> set[int]:
     half its parts do, and a mark standing alone if the word before or after it does."""
     mine = _parts(words)
     got = {}
-    for (i, _), ok in zip(mine, agree([p for _, p in mine], [p for _, p in _parts(other)])):
-        got.setdefault(i, []).append(ok)
+    for (at, _), ok in zip(mine, agree([p for _, p in mine], [p for _, p in _parts(other)])):
+        for i in at:
+            got.setdefault(i, []).append(ok)
     keep = {i for i, oks in got.items() if 2 * sum(oks) >= len(oks)}
     keep |= {i for i in range(len(words)) if i not in got and (i - 1 in keep or i + 1 in keep)}
     return set(range(len(words))) - keep
 
 
 def usable(text: str) -> list[str]:
-    """A second reading's words, fit to compare with: of a picture described only what it quotes, no markup, no numbers
-    counting up."""
+    """A second reading's words, fit to compare with: of a picture described only what it quotes, and no markup."""
     text = _FIGURE.sub(lambda m: "\n" + "\n".join(a or b for a, b in _QUOTED.findall(m[1])) + "\n", text or "")
-    text = to_plain(_PICTURE.sub(" ", text)).strip()
-    text = re.sub(r"(\w)[-\u00ac\u2010]\s*\n\s*(\w)", r"\1\2", text)
-    if is_description(text, "photograph"):
-        return []
-    words = text.split()
-    gone = {k for a, z in counted(words, COUNTS_UP) for k in range(a, z)}
-    return [w for k, w in enumerate(words) if k not in gone]
+    return to_plain(_PICTURE.sub(" ", text)).split()
 
 
 def _page_profile(doc: dict):
