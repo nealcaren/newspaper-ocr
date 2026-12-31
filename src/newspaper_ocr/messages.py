@@ -66,7 +66,7 @@ _TOKEN = re.compile(r"\S+")
 _BREAK = re.compile(r"(?<=[.!?:])(\s+)")
 # Not a sentence end: a title, an abbreviation or an initial ("Mr. Smith at No. 4").
 _ABBREV = re.compile(
-    r"(?:\b(?:Mr|Mrs|Messrs|Dr|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
+    r"(?:\b(?:Mr|Mrs|Messrs|Dr|Sen|Maj|St|No|Nos|Co|Jr|Sr|Gen|Col|Capt|Lieut|Hon|Rev|Prof|Gov|Mt|Ft|Ave|Bro|Esq|vs|etc)"
     r"|\b[A-Z])\.$")
 # A line that is only a picture description: "[Image of a man in a suit]".
 _IMAGE_LINE = re.compile(r"^\s*\[\s*image[ \t]+of\b[^\[\]\n]*?[^\W_][^\[\]\n]*\]\s*\.?\s*$",
@@ -215,7 +215,7 @@ _CENTURY = re.compile(r"\b(?:1\d|20)th[\s-]+century", re.IGNORECASE)
 
 def _figures(text: str) -> bool:
     """Digits or "$", as an ad's copy has; the model's "from the late 19th century" doesn't count."""
-    return bool(re.search(r"[\d$]", _CENTURY.sub("", text)))
+    return any(c == "$" or c.isnumeric() for c in _CENTURY.sub("", text))       # "½" too
 
 
 def describes_image(text: str) -> bool:
@@ -223,7 +223,7 @@ def describes_image(text: str) -> bool:
     sentence case and without digits or "$" (an ad's copy has them)."""
     t = (text or "").strip()
     letters = [c for c in t if c.isalpha()]
-    return bool(_IMAGE_SHOWS.match(t.lower()) and len(t.split()) >= 5 and t.endswith(".")
+    return bool(_IMAGE_SHOWS.match(t.lower()) and len(t.split()) >= 5 and t.endswith(".") and not _ABBREV.search(t)
                 and not _figures(t) and sum(c.isupper() for c in letters) <= 0.3 * len(letters))
 
 
@@ -260,7 +260,7 @@ def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
         return whole, 0
     rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
     # an exercise can leave its rules and its own number behind; two different numbers can be a printed list
-    if not told and _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
+    if not told and _MARKER.match(rest) or exercises and not told and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
             {t for t in rest.split() if _NUMBER.fullmatch(t)}) <= 1:
         rest = ""
     return rest, cut + told

@@ -67,47 +67,10 @@ def _fold(s: str) -> str:
     return low if len(low) == len(s) else "".join(c.lower() if len(c.lower()) == 1 else c for c in s)
 
 
-#: So long a stretch in the overlap is the same print even if one digit of it was read two ways ("33, Carrick-street",
-#: "35, Carrick-street").  In a shorter one the number is what tells two entries apart.
-SEAM_DIGIT_CHARS = 120
-
-
-def _one_digit_apart(a: str, b: str) -> bool:
-    """Whether the numbers in *a* and *b* are the same but for one digit of one of them."""
-    x, y = _digits(a), _digits(b)
-    return [len(n) for n in x] == [len(n) for n in y] and sum(c != d for c, d in zip("".join(x), "".join(y))) == 1
-
-
-def _digit_read_whole(upper: str, lower: str) -> str:
-    """*lower*, which starts with the print *upper* is the first read of, with the digit they read two ways as the band
-    that saw its line whole has it: the lower band on the line the upper one's edge cuts (its last), the upper band on
-    the lower one's first, and with nothing to tell by, the upper band in the first half of the overlap."""
-    n = len(upper)
-    if not _one_digit_apart(upper, lower[:n]):
-        return lower
-    pairs = zip((i for i, c in enumerate(upper) if c.isdecimal()), (i for i, c in enumerate(lower[:n]) if c.isdecimal()))
-    u, w = next((u, w) for u, w in pairs if upper[u] != lower[w])
-    ends = "\n" in upper[u:] or "\n" in lower[w:n]          # its line ends in the overlap: whole in the upper
-    starts = "\n" in upper[:u] or "\n" in lower[:w]         # and starts there: whole in the lower
-    whole = u < n / 2 if ends == starts else ends
-    return lower[:w] + upper[u] + lower[w + 1:] if whole else lower
-
-
-def _cut_short(prev: str, cut: int, nxt: str) -> bool:
-    """Whether ``prev[cut:]``, matched with the start of *nxt*, shows a band's edge: *nxt* starts inside a sentence of
-    *prev*, or goes on with the one *prev* stops in. Without that it may be two entries, such as two lots of a sale
-    that differ in their number only."""
-    n = len(prev) - cut
-    before = prev[:cut].rstrip(" \t")[-1:]
-    goes_on = prev[-1:] not in tuple(".!?:;") and nxt[n:].strip() and "\n" not in nxt[max(0, n - 3):n + 3]
-    return before.isalnum() or before == "," or bool(goes_on)
-
-
-def _agree(a: str, b: str, digit: bool = False) -> bool:
-    """*a* and *b* are one stretch of print read twice (see SEAM_SIMILARITY).  With *digit*, one digit may differ in a
-    stretch of SEAM_DIGIT_CHARS."""
+def _agree(a: str, b: str) -> bool:
+    """*a* and *b* are one stretch of print read twice (see SEAM_SIMILARITY)."""
     import difflib
-    if _digits(a) != _digits(b) and not (digit and len(a) >= SEAM_DIGIT_CHARS and _one_digit_apart(a, b)):
+    if _digits(a) != _digits(b):
         return False
     sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
     edits = sum(max(i2 - i1, j2 - j1) for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal")
@@ -149,8 +112,7 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False
     With *loose*, capitals and kinds of dash don't count (from
     ``SEAM_LOOSE_CHARS``), and of starts within ``SEAM_SLACK`` of each other
     the one whose first characters match furthest is taken, at least
-    ``SEAM_LOOSE_START`` of them. One digit may differ in a long overlap
-    (``SEAM_DIGIT_CHARS``) that a band's edge cuts (:func:`_cut_short`).
+    ``SEAM_LOOSE_START`` of them.
     """
     import difflib
     first = max(lo, len(prev) - window)
@@ -175,14 +137,13 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False
             if cut <= lo or span < 12:
                 continue
             if not (_agree(tail[start:], head[:span])
-                    or loose and span >= SEAM_LOOSE_CHARS and _agree(
-                        a[start:], b[:span], digit=_cut_short(prev, cut, nxt))):
+                    or loose and span >= SEAM_LOOSE_CHARS and _agree(a[start:], b[:span])):
                 continue
         same = len(os.path.commonprefix([a[start:], b]))
         if loose and same < SEAM_LOOSE_START:
             continue
         opening = a[start:start + SEAM_UNIQUE_CHARS]
-        if a.count(opening) > 1 or _shifted_alignment(a, b, start, span, SEAM_SLACK if loose and same < 6 else 0, loose):
+        if a.count(opening) > 1 or _shifted_alignment(a, b, start, span, SEAM_SLACK if loose and same < 6 else 0):
             return None
         passed[cut] = same
     if not passed or max(passed) - min(passed) > (SEAM_SLACK if loose else 0):
@@ -190,8 +151,7 @@ def _seam_cut(prev: str, nxt: str, window: int, lo: int = 0, loose: bool = False
     return max(passed, key=passed.get)
 
 
-def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 0,
-                       digit: bool = False) -> bool:
+def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 0) -> bool:
     """Whether *nxt* would also line up with *tail* starting later than
     *start*, by more than *slack*: repeated copy, where it can't be told which
     occurrence the next chunk begins at."""
@@ -200,7 +160,7 @@ def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 
         if tail[s2:s2 + 6] != nxt[:6]:
             continue
         rest = len(tail) - s2
-        if tail[s2:] == nxt[:rest] or (rest >= 12 and _agree(tail[s2:], nxt[:rest], digit)):
+        if tail[s2:] == nxt[:rest] or (rest >= 12 and _agree(tail[s2:], nxt[:rest])):
             return True
     return False
 
@@ -253,7 +213,7 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
         if cut is None:
             cut = _seam_cut(base, text, max(strict, window), lo, loose=True)
         if cut is not None:
-            result, own = base[:cut] + _digit_read_whole(base[cut:], text), cut
+            result, own = base[:cut] + text, cut
         else:
             result, own = result + "\n" + text, len(result) + 1
     return result

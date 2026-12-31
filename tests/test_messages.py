@@ -28,6 +28,8 @@ def _left(text, seen=()):
     ("The image shows the offices of Smith Co. Buy now.", ("Buy", "now."),
      "The image shows the offices of Smith Co. Buy now."),
     ("The image shows the home of\nJohn Smith.", ("John", "Smith."), "The image shows the home of John Smith."),
+    ("The image shows the home of Dr.\nJohn Smith.", ("John", "Smith."), "The image shows the home of Dr. John Smith."),
+    ("This image features our best cloth at ½ price.", (), "This image features our best cloth at ½ price."),
     ("The Image. Shows at the Opera House.", (), "The Image. Shows at the Opera House."),
     ("The image shows a church.\n12.\n[Image of a man]", (), "12."),
     ("The image shows the home of Mr. John Smith.", ("John", "Smith."), "The image shows the home of Mr. John Smith."),
@@ -39,3 +41,4 @@ def test_only_the_descriptions_own_words_go(text, seen, left):
 def test_a_number_beside_a_description_stays():
     assert strip_refusals("The image shows a church.\n12.", "figure") == ("12.", 1)
     assert strip_refusals("The image shows a church.\n12.\n[Image of a man]", "figure") == ("12.", 2)
+    assert strip_refusals("The image shows a church.\n12.\n1. What is the purpose of the image?", "figure") == ("12.", 2)
