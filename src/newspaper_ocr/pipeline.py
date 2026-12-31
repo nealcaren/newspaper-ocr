@@ -59,6 +59,7 @@ class Pipeline:
         text_census: bool | str = "auto",
         layout_overlaps: str = "auto",
         page_order: bool = False,
+        stray_mark_filter: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -235,6 +236,10 @@ class Pipeline:
         if picture_text_filter == "auto":
             picture_text_filter = isinstance(self.recognizer, LineRecognizer)
         self.picture_text_filter = bool(picture_text_filter)
+
+        # Drop the smudges, specks and column rules Tesseract reads as letters
+        # (see stray_marks).  Only regions with Tesseract's word boxes are touched.
+        self.stray_mark_filter = stray_mark_filter
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
         # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
@@ -471,7 +476,7 @@ class Pipeline:
             text = read.text or ""
             if (read.status == "ok" and not self._MATH.search(text)
                     and len(self._WORD.findall(text)) >= self.PICTURE_MIN_WORDS):
-                pic.text = text
+                pic.text, pic.read_words = text, read.read_words
         return layout
 
     #: A picture read is kept when at least this share of its words (3+
@@ -1063,6 +1068,10 @@ class Pipeline:
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
 
+        if self.stray_mark_filter and not getattr(self._local, "nested", False):   # nested: once back on its page
+            from newspaper_ocr.stray_marks import drop_stray_marks
+            layout = drop_stray_marks(layout, getattr(self.recognizer, "model", ""))
+
         # Text cleaning (dehyphenation, line joining) only for line-level recognizers.
         # Region-level recognizers (GLM-OCR, VLMs) already return clean text.
         if isinstance(self.recognizer, LineRecognizer):
@@ -1208,6 +1217,7 @@ class Pipeline:
         read again on its own crop.  Its regions replace it only if they have at
         least as many words and pass word_geometry.replacement_ok against its
         text and the words detected inside it; otherwise it stays."""
+        from dataclasses import replace
         from newspaper_ocr.labels import PICTURE_LABELS
         from newspaper_ocr.word_geometry import _inside, replacement_ok
         W, H = layout.image.size
@@ -1221,6 +1231,14 @@ class Pipeline:
                     sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
                 finally:
                     self._local.nested = False
+                for x in sub.regions:                        # onto the page
+                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
+                    x.read_words = [replace(w, box=(w.box[0] + b.x0, w.box[1] + b.y0, w.box[2] + b.x0,
+                                                    w.box[3] + b.y0)) for w in x.read_words]
+                if self.stray_mark_filter:
+                    from newspaper_ocr.stray_marks import drop_stray_marks
+                    drop_stray_marks(replace(layout, regions=[o for o in layout.regions if o is not r] + sub.regions),
+                                     getattr(self.recognizer, "model", ""), only=sub.regions)
                 parts = [x.text or "" for x in sub.regions if x.status == "ok"]
                 reads = [d.text for d in detected if _inside(d, (b.x0, b.y0, b.x1, b.y1))]
                 if (sum(len(t.split()) for t in parts) < len(r.text.split())
@@ -1229,7 +1247,6 @@ class Pipeline:
                     continue
                 from newspaper_ocr.word_geometry import census_id
                 for x in sub.regions:
-                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
                     x.source, x.id = "census", census_id()
                     out.append(x)
                 if record is not None:
@@ -1259,9 +1276,10 @@ class Pipeline:
 
     def __setstate__(self, state):
         import threading
-        # a Pipeline pickled before word geometry existed lacks these fields
+        # a Pipeline pickled before these settings existed lacks their fields
         state.setdefault("word_detector", None)
         state.setdefault("text_census", "auto")
+        state.setdefault("stray_mark_filter", True)
         self.__dict__.update(state)
         self._local = threading.local()
 
