@@ -368,6 +368,9 @@ def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
         while a < z < len(at) and seen[z - 1]:
             z -= 1
         tall = [s for k, s in zip(at[a:z], seen[a:z]) if len(value(k)) >= 3]
+        if not tall:                                   # a list it read from 100 on: so was what comes before
+            tall = [s for k, s in zip(at, seen) if len(value(k)) >= 3]
+            tall = tall if len(tall) > _RUN_ENDS else []
         if (sum(tall) > 0.1 * len(tall) or sum(seen[a:z]) > 0.1 * (z - a)
                 or len(at) - (z - a) > RUN_AWAY // 2 > z - a):                         # a gap in a list it read
             before = j

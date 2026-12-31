@@ -77,6 +77,7 @@ def _count(a, z):
      "Published in 1900."),
     (_count(101, 200), tuple(f"{n}." for n in range(101, 201) if n != 150), _count(101, 200)),     # a crease in a list
     (_count(101, 220), tuple(f"{n}." for n in (*range(101, 141), *range(170, 221))), _count(101, 220)),
+    (_count(55, 150), tuple(f"{n}." for n in range(100, 151)), _count(55, 150)),
     ("Lots " + _count(123, 400), ("126.", "128."), "Lots " + _count(123, 128)),
     (_count(1, 100), ("100.",), "100."),
     ("at 103, 105, 107, " + _count(109, 300), (), "at 103, 105, 107, 109."),
