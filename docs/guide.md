@@ -1089,11 +1089,11 @@ need word positions (not `--no-words`), and those read with `--mask-owned` can't
 Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
 damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
 
-| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,818 before) |
+| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,734 before) |
 |---|---|---|---|
-| 0.5 | 3.1 s | 6.8 s | 1,505 |
-| 0.75 | not timed | not timed | 1,747 |
-| 1.0 | 2.2 s | not timed | 3,843 |
+| 0.5 | 3.1 s | 6.8 s | 1,415 |
+| 0.75 | not timed | not timed | 1,657 |
+| 1.0 | 2.2 s | not timed | 3,752 |
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 

@@ -13,7 +13,7 @@ the page's three files, unless the word detector read them too.  The second mode
 only kept beside the region.
 
 The second model is LightOnOCR-3 (Apache 2.0) unless told otherwise.  On 279 transcribed boxes, read again where doubt
-was over 0.5, words that fit nothing printed fell from 24,818 to 1,505, and the plain words read from 85.5% to 84.7%.
+was over 0.5, words that fit nothing printed fell from 24,734 to 1,415, and the plain words read from 87.0% to 86.3%.
 On an L40S that adds about 3 s to an ordinary page read in 3 s, and 7 s to a badly damaged one read in 4.
 
 A region read again has ``second_read``: the model, how many of its words stayed, and the second model's text.  The text as
