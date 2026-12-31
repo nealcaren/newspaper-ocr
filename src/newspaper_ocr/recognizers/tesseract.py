@@ -3,8 +3,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import cv2
 import numpy as np
+from PIL import Image
 
 from newspaper_ocr.models import Line, ReadWord, Region
 from newspaper_ocr.print_size import DEFAULT_TARGET, TARGET, enlarge, scale_for
@@ -15,10 +15,13 @@ from newspaper_ocr.recognizers.base import LineRecognizer
 _BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
 
 def region_input(region: Region, model: str, upscale: bool) -> tuple[np.ndarray, float]:
-    """The region's crop in grey, enlarged when its print is small (see print_size), and the scale."""
-    gray = np.asarray(region.image.convert("L"))
+    """The region's crop, enlarged when its print is small (see print_size), and the scale.  A grey scan goes in
+    grey; a colour one keeps its colours, which may be all that sets the print off from the paper."""
+    gray, crop = np.asarray(region.image.convert("L")), np.asarray(region.image.convert("RGB"))
+    if (crop == crop[..., :1]).all():
+        crop = gray
     scale = scale_for(gray, TARGET.get(model, DEFAULT_TARGET)) if upscale else 1.0
-    return enlarge(gray, scale), scale
+    return enlarge(crop, scale), scale
 
 
 def set_words(region: Region, tsv: str, scale: float) -> None:
@@ -104,17 +107,19 @@ class TesseractRecognizer(LineRecognizer):
 
     def recognize_region(self, region: Region) -> Region:
         """Recognize all text in a region crop using Tesseract's internal line segmentation (psm 6)."""
-        gray, scale = region_input(region, self.model, self.upscale)
+        crop, scale = region_input(region, self.model, self.upscale)
         with tempfile.TemporaryDirectory() as d:
             path, out = str(Path(d) / "region.png"), Path(d) / "read"
-            if not cv2.imwrite(path, gray):
-                raise OSError(f"could not write {path} (is the disk full?)")
+            Image.fromarray(crop).save(path)
             # the text and each word's box.  Not with the "tsv" config file: a tessdata folder of one's own (the
             # bundled one) has none
             cmd = self._build_cmd(path, "6", str(out))
-            subprocess.run([*cmd, "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"], capture_output=True, timeout=60 * scale ** 2)
-            text, tsv = (f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
-                         for f in (out.with_suffix(".txt"), out.with_suffix(".tsv")))
+            run = subprocess.run([*cmd, "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"], capture_output=True, timeout=60 * scale ** 2)
+            files = out.with_suffix(".txt"), out.with_suffix(".tsv")
+            if not all(f.exists() for f in files):          # blank paper gives empty files, not none
+                raise RuntimeError(f"Tesseract wrote no text (exit code {run.returncode}): "
+                                   f"{run.stderr.decode(errors='replace').strip()[-500:]}")
+            text, tsv = (f.read_text(encoding="utf-8", errors="replace") for f in files)
         region.text = text.strip()
         set_words(region, tsv, scale)
         region.confidence = 0.9 if region.text else 0.0

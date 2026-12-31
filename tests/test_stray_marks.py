@@ -133,12 +133,38 @@ def test_only_the_given_regions_are_filtered():
     assert drop_stray_marks(layout, only=layout.regions).regions[0].text == "town"
 
 
-def test_a_failed_image_write_is_an_error(monkeypatch):
+def test_no_output_from_tesseract_is_an_error(monkeypatch):
     from newspaper_ocr.recognizers import tesseract
     monkeypatch.setattr(TesseractRecognizer, "_check_installed", lambda self: None)
-    monkeypatch.setattr(tesseract.cv2, "imwrite", lambda *a: False)
-    with pytest.raises(OSError, match="could not write"):
+    monkeypatch.setattr(tesseract.subprocess, "run",
+                        lambda *a, **kw: subprocess.CompletedProcess(a, 1, b"", b"No space left on device"))
+    with pytest.raises(RuntimeError, match="No space left"):
         TesseractRecognizer().recognize_region(_region(_print(1)))
+
+
+@needs_tesseract
+def test_blank_paper_reads_as_nothing():
+    r = _region(np.full((60, 60), 240, np.uint8))
+    TesseractRecognizer().recognize_region(r)
+    assert r.text == "" and r.read_words == []
+
+
+@needs_tesseract
+def test_print_set_off_only_by_its_colour_is_read():
+    gray = _print(2)
+    ink = (gray < 128)[..., None]
+    page = Image.fromarray(np.where(ink, (255, 0, 0), (0, 130, 0)).astype(np.uint8))     # both 76 in grey
+    r = Region(bbox=BBox(0, 0, *page.size), image=page, label="text")
+    TesseractRecognizer().recognize_region(r)
+    assert "council" in r.text
+
+
+def test_a_grey_scan_goes_in_grey():
+    from newspaper_ocr.recognizers.tesseract import region_input
+    r = _region(_print(1))
+    r.image = r.image.convert("RGB")                          # as the pipeline loads every page
+    crop, _ = region_input(r, "eng", False)
+    assert np.array_equal(crop, _print(1))
 
 
 def test_a_nested_picture_is_filtered_on_its_page():

@@ -98,8 +98,8 @@ class TesserocrRecognizer(LineRecognizer):
 
     def recognize_region(self, region: Region) -> Region:
         """Recognize all text in a region crop via the C API."""
-        gray, scale = region_input(region, self.model, self.upscale)
-        self.api.SetImage(Image.fromarray(gray))
+        crop, scale = region_input(region, self.model, self.upscale)
+        self.api.SetImage(Image.fromarray(crop))
         region.text = self.api.GetUTF8Text().strip()
         set_words(region, self.api.GetTSVText(0), scale)
         region.confidence = self.api.MeanTextConf() / 100.0

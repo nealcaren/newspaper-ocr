@@ -51,7 +51,7 @@ def scale_for(gray: np.ndarray, target: float) -> float:
     return max(1.0, min(MAX_SCALE, target / h, MAX_SIDE / max(gray.shape)))
 
 
-def enlarge(gray: np.ndarray, scale: float) -> np.ndarray:
+def enlarge(image: np.ndarray, scale: float) -> np.ndarray:
     if scale <= 1:
-        return gray
-    return cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        return image
+    return cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
