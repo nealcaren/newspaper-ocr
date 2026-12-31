@@ -10,7 +10,8 @@ returns:
     The site's format (dangerouspress-viewer ``src/lib/ocr-text.ts``): ``{page_path, image_source, width, height,
     processed_at, ocr_backend, pipeline, regions: [{bbox, label, text, status, article[, flags]}]}``, regions in
     reading order (articles in order, each article's boxes in order).  ``status`` is ``ok``, ``error`` (the read
-    failed) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
+    failed), ``foreign_script``, ``described``, ``message`` or ``repeat`` (blanked: see :mod:`.verdict` and
+    :mod:`.fixes`) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
     ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).
 ``words``
     The viewer's word boxes: ``{width, height, regions: [{i, lines: [[[x0, y0, x1, y1, text, wc, whole?], ...]]}]}``,

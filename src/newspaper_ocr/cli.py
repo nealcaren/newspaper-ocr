@@ -645,7 +645,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
               help="Cut a heading's tail that is the first line of the region below (default on)")
 @click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
 @click.option("--messages", is_flag=True,
-              help="Remove the model's messages (\"The image provided is too blurry...\") as check-alto does, from "
+              help="Remove the model's messages (\"The image provided is too blurry...\") and photographs it described, from "
                    "all three files: a region that was only a message is blanked (status 'message')")
 @click.option("--plain", "--markup", "markup", is_flag=True,
               help="Convert GLM's markdown and LaTeX to plain text (raw read kept); regions whose word and ALTO "
@@ -698,7 +698,7 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 @click.option("--log", "log_path", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per page")
 @click.option("--print-vllm-command", is_flag=True, help="Print the second model's vllm serve command and exit")
 def reread(site, images, server, model_id, prompt, unsure, concurrency, workers, shard, dry_run, log_path, print_vllm_command):
-    """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words both read."""
+    """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words it or the word detector read too."""
     from newspaper_ocr import second_reader as S
     from newspaper_ocr.recognizers.server import ServerFailing
     model_id = model_id or S.MODEL_ID

@@ -343,12 +343,15 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     image ("It appears to be a grayscale photograph of ...") goes too if no
     word of it was detected.  So does a list the model ran on with (ten or more
     numbers with nothing after them, or with the same few items over and over),
-    and a list number or rule when nothing else is left.  Returns the new text and one record per block: ``block``,
+    and a list number or rule when nothing else is left.  So do 80 or more numbers that count up by one, where the
+    detector didn't read them, unless the run that wrote the file judged them already
+    (:func:`~newspaper_ocr.messages.counting_judged`).  Returns the new text and one record per block: ``block``,
     ``lines``, ``words``, ``whole`` and the ``text`` that went, a passage each.
     """
     blocks, log = parse_alto(xml), []
+    counting = not messages.counting_judged(xml, blocks)
     for b in blocks:
-        spans = messages.find(b.tokens)
+        spans = messages.find(b.tokens, counting=counting)
         if not spans:
             continue
         for i, j in spans:

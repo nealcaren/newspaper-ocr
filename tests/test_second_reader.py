@@ -305,3 +305,23 @@ def test_pages_cut_with_a_setting_since_removed_are_refused(name):
     doc["pipeline"]["settings"][name] = True
     with pytest.raises(ValueError, match=name):
         S._page_profile(doc)
+
+
+def test_pages_without_word_positions_are_an_error_and_not_read(tmp_path):
+    site = page(tmp_path)
+    out = page_outputs(Image.new("RGB", (900, 200), "white"),
+                       [[Region(bbox=BBox(0, 0, 880, 60), image=None, label="article")]],
+                       {(0, 0): Read(GLM, ["unsure"], 1.2)}, None, page_path="p.png",
+                       pipeline=dict(profile="newsprint-2026", settings=dict(unsure=.75, scale=1)))
+    for name, text in (("p.json", json.dumps(out["json"])), ("p.words.json", json.dumps(out["words"])), ("p.alto.xml", out["alto"])):
+        (site / name).write_text(text)
+    fake = Fake(OTHER)
+    n = S.reread_tree(site, tmp_path, fake, "second")
+    assert (n["errors"], n["reread"], n["skipped"], fake.seen) == (1, 0, 0, 0)
+
+
+@pytest.mark.parametrize("limit", [float("nan"), float("inf"), -1])
+def test_a_limit_that_is_no_number_is_refused(limit):
+    from newspaper_ocr import profiles
+    with pytest.raises(ValueError, match="unsure"):
+        profiles.get("newsprint-2026", unsure=limit)

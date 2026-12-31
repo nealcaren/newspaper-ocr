@@ -81,8 +81,8 @@ class Profile:
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
-        if self.unsure < 0 or (self.unsure and self.reader == "local"):
-            raise ValueError(f'unsure must be 0 or more, and needs reader="server"; got {self.unsure!r}')
+        if not 0 <= self.unsure < float("inf") or (self.unsure and self.reader == "local"):
+            raise ValueError(f'unsure must be a number, 0 or more, and needs reader="server"; got {self.unsure!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
