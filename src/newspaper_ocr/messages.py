@@ -526,8 +526,8 @@ def find(toks: list, lines: list | None = None, counting: bool = True,
             taken |= set(range(i, j + 1))
             i = j
         i += 1
-    # and the lists it ran on with
-    for i, j in _counting(toks, text):
+    # and the lists it ran on with (beside a run they may be print)
+    for i, j in _counting(toks, text) if tidy else ():
         if not taken & set(range(i, j)):
             found.append((i, j))
             taken |= set(range(i, j))

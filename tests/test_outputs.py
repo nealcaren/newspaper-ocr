@@ -532,3 +532,15 @@ def test_numbers_beside_a_run_and_a_picture_note_stay():
     out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
                        Det(_row("1. 2. 3. 4. 5.", 20, 60)), messages=True, repeats=True)
     assert out["json"]["regions"][0]["text"] == "1. 2. 3. 4. 5." and _texts(out)[1] == ["1. 2. 3. 4. 5."]
+
+
+@pytest.mark.parametrize("text, seen, left", [
+    ("PAGE " + " ".join(map(str, range(1, 101))), "PAGF 1", "PAGE 1"),                 # the word before it misread
+    (" ".join(f"{n}." for n in range(1, 101)), "1.", "1."),                            # nothing before it
+    (" ".join(f"{n}." for n in range(1, 101)), "7.", ""),                              # a speck further on is no print
+    (" ".join(f"{n}." for n in range(1, 11)) + " " + " ".join(map(str, range(11, 101))) + " [picture of a man]",
+     " ".join(f"{n}." for n in range(1, 11)), " ".join(f"{n}." for n in range(1, 11)))])
+def test_numbers_the_model_counted_on_from_stay(text, seen, left):
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(_row(seen, 20, 60)), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == left

@@ -58,8 +58,9 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
     *regions* are the site JSON's.
 
     Numbers of one or two figures are too short to be anchors, so here those that the detector read too are looked up:
-    three or more in a row in both (marks between them aside), or right after a word it also read ("PAGE 1").  The files
-    don't say which those are, so the fixer isn't to judge the numbers again."""
+    three or more in a row in both (marks between them aside), right after a word it also read ("PAGE 1"), or from a run's
+    first number on, which is the print the model counted on from.  The files don't say which those are, so the fixer
+    isn't to judge the numbers again."""
     from difflib import SequenceMatcher
     from types import SimpleNamespace
     from newspaper_ocr.fixes import _in_text
@@ -86,10 +87,12 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
         box = (r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1)
         read = [t for ln in lines_of([d for d in detected if _inside(d, box)]) for d in ln if (t := norm(d.text))]
         mine = [(w, t) for w in words if (t := norm(w.text))]
+        first = {id(toks[i].words[0]) for i, _ in _messages.counted([t for _, t in tokens])}
         for m in SequenceMatcher(None, [t for _, t in mine], read, autojunk=False).get_matching_blocks():
             same = mine[m.a:m.a + m.size]
             row = sum(t.isdigit() for _, t in same) >= 3
             for k, (w, t) in enumerate(same):
+                row = row or id(w) in first
                 if t.isdigit() and len(t) < 3 and (row or k and len(same[k - 1][1]) >= 3 and same[k - 1][1].isalpha()):
                     w.wc = 1.0
         gone = {k for i, j in _messages.find(toks) for k in range(i, j)}
