@@ -990,9 +990,9 @@ of its sha256, not its path, so the CPU and GPU halves can keep it in different 
 `weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are those
 of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
 0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
-the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap far too much. The published model has
-other confidences, so don't use `weak_boxes` with it. With it on, a column over 70% of the page's height isn't looked
-at a second time, as in the trial that measured these values.
+the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap
+far too much. The published model has other confidences, so don't use `weak_boxes` with it. A column over 70% of the
+page's height is looked at a second time, as without `weak_boxes`, and the second look's boxes are picked the same way.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
