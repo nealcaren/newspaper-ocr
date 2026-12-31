@@ -167,9 +167,10 @@ def _shifted_alignment(tail: str, nxt: str, start: int, span: int, slack: int = 
 
 def _run_on(prev: str, nxt: str) -> tuple[str, str]:
     """*prev* and what goes between it and *nxt*, printed on the next line: a word hyphenated there is made whole, a
-    sentence that goes on in small letters gets a space, and anything else starts a new line."""
+    sentence that goes on in small letters gets a space, and anything else (after a heading in capitals too) starts a new
+    line."""
     end = prev.rstrip()
-    if not end or not nxt[:1].islower() or end[-1] in ".!?:;\"\u201d":
+    if not end or not nxt[:1].islower() or end[-1] in ".!?:;'\"\u2019\u201d" or end.rsplit("\n", 1)[-1].isupper():
         return prev, "\n"
     if end[-1] == "-" and end[-2:-1].isalpha():
         return end[:-1], ""
@@ -179,7 +180,7 @@ def _run_on(prev: str, nxt: str) -> tuple[str, str]:
 def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
                       overlap_px: int | None = None,
                       heights: list[int] | None = None,
-                      spans: list[tuple[int, int]] | None = None, strict_window: int | None = None) -> str:
+                      spans: list[tuple[int, int]] | None = None, strict_window: int | None = None, cuts=()) -> str:
     """Concatenate chunk *texts*, removing the text duplicated across the seam.
 
     Only text printed in the pixel overlap can repeat across a seam. *spans*
@@ -187,8 +188,8 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
     overlap, so chunks that don't overlap, such as the two either side of a
     band whose read failed, are joined as is; *overlap_px* and *heights* say the
     same for evenly overlapping chunks. With no pixel overlap the texts are
-    joined with a newline, or, where the chunks touch, as one sentence where one runs on (:func:`_run_on`).
-    Otherwise the end of one chunk is aligned with the
+    joined with a newline; *cuts* has the chunks, by index, that start at a cut between two lines and whose sentence may
+    run on from the chunk before (:func:`_run_on`). Otherwise the end of one chunk is aligned with the
     start of the next (:func:`_seam_cut`) within a window sized to the overlap:
     about overlap / height of each chunk's text, x2.5 plus 40 chars (at most
     ``MAX_SEAM_CHARS``), or ``2 * overlap_chars`` when the caller gives no
@@ -212,8 +213,7 @@ def merge_chunk_texts(texts: list[str], overlap_chars: int = 80, *,
         if spans is not None:
             ov = max(0, spans[i - 1][1] - spans[i][0])
         if ov == 0:
-            touch = spans is not None and spans[i - 1][1] == spans[i][0]
-            result, sep = _run_on(result, text) if touch else (result, "\n")
+            result, sep = _run_on(result, text) if i in cuts and texts[i - 1].strip() else (result, "\n")
             own = len(result) + len(sep)
             result += sep + text
             continue

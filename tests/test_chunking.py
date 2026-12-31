@@ -265,12 +265,13 @@ def test_a_short_overlap_is_found_beside_longer_copy_further_back():
     assert _join(a + "\nLAUNDRESSES, &c.", b) == a + "\n" + b
 
 
-def test_chunks_that_touch_run_on_where_a_sentence_does():
-    def join(a, b, gap=0):
-        return chunking.merge_chunk_texts([a, b], spans=[(0, 950), (950 + gap, 1900)])
+def test_a_sentence_runs_on_across_a_cut_between_lines():
+    def join(*texts, cuts=(1, 2)):
+        return chunking.merge_chunk_texts(list(texts), spans=[(k * 9, k * 9 + 9) for k in range(len(texts))], cuts=cuts)
     assert join("he went to the impor-", "tant town") == "he went to the important town"
     assert join("he went\n", "to town") == "he went to town"
     assert join("He went.", "to town") == "He went.\nto town"
+    assert join("Oats.\nPRICES", "wheat 12") == "Oats.\nPRICES\nwheat 12"
     assert join("Lot 12", "Lot 12") == "Lot 12\nLot 12"                        # printed twice: both stay
-    assert join("he went", "to town", gap=60) == "he went\nto town"            # a band between them failed
-    assert join("", "to town") == "\nto town"
+    assert join("he went", "to town", cuts=()) == "he went\nto town"
+    assert join("inter-", "", "state") == "inter-\n\nstate"                    # nothing read between them

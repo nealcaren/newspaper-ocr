@@ -134,10 +134,19 @@ def test_a_long_overlap_is_found_from_the_bands_positions():
 
 def test_bands_cut_between_lines_are_joined_without_an_overlap():
     r = Fake(lambda w, h, m: ("", "stop"))
-    crop = _crop(200, 1500)
+    im = Image.new("L", (200, 1500), 230)
+    for y in range(0, 1500, 20):
+        im.paste(20, (14, y, 186, y + 12))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=90)
+    crop = buf.getvalue()
     first, second = r.spans(crop)
     assert first.y1 == second.y0 and first.y1 < 1000
     assert [Image.open(io.BytesIO(b)).height for b in r.bands(crop)] == [first.y1, 1500 - first.y1]
     replies = {first.y1: "33, Carrick-street was then the impor-", 1500 - first.y1: "tant one"}
     r = Fake(lambda w, h, m: (replies[h], "stop"))
     assert r.read_all([crop])[0].text == "33, Carrick-street was then the important one"
+    # the band above read badly: what it ends with isn't joined to the next one
+    r = Fake(lambda w, h, m: (LOOP, "stop") if h == first.y1 else
+             ("" if h < 250 else "impor-", "stop") if h <= 250 else ("tant one", "stop"))
+    assert r.read_all([crop])[0].text.endswith("impor-\ntant one")

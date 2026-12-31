@@ -19,6 +19,11 @@ MAX_TILT = 0.02
 SPECKS = 0.004
 #: The least height of white, in page px, that counts as the space between two lines.
 MIN_GAP = 2
+#: The next line must have print in this share of the crop's width: GLM-OCR often skips a short line ("opinion.") that
+#: a band starts with (9 of 45 lines under a third of the width; 1 of 497 nearly full ones).
+FULL_LINE = 0.7
+#: How far under a gap, in page px, the next line is looked for.
+_LINE = 60
 #: Paper darker than this is no paper (a black page edge): no cut there.
 DARKEST_PAPER = 80
 #: Blocks of columns a tilted cut is stepped in.
@@ -38,6 +43,8 @@ def bands(grey: np.ndarray, height: int, overlap: int) -> list[Band]:
     """The bands of at most about *height* px that *grey* (rows x columns) is read in: the next one starts at the cut
     between two lines, or, where there is no such cut, *overlap* px above the end of this one."""
     h, w = grey.shape
+    height = max(2, height)
+    overlap = min(overlap, height - 1)
     out, y, fall = [], 0, 0
     while h - y > height:
         end = y + height
@@ -63,33 +70,36 @@ def _ink(a: np.ndarray) -> np.ndarray | None:
 
 
 def cut_between_lines(grey: np.ndarray, lo: int, hi: int, side: int = 12) -> tuple[int, int] | None:
-    """The widest white gap across *grey* (rows x columns) between rows *lo* and *hi*: (row at the middle of the
-    width, px it falls from the left edge to the right), or None where there isn't one.  The outer *side* columns
-    don't count: they are margin, where the next column's print shows."""
+    """The widest white gap across *grey* (rows x columns) between rows *lo* and *hi* with a full line of print under
+    it: (row at the middle of the width, px it falls from the left edge to the right), or None where there isn't one.
+    The outer *side* columns don't count: they are margin, where the next column's print shows."""
     if hi <= lo:
         return None
     h, w = grey.shape
     if w <= 4 * side:
         side = 0
     reach = int(MAX_TILT * w / 2) + 1
-    top, end = max(0, lo - reach), min(h, hi + reach)
+    top, end = max(0, lo - reach), min(h, hi + _LINE + reach)
     ink = _ink(grey[top:end, side:w - side])
     if ink is None:
         return None
     edges = np.linspace(0, ink.shape[1], _BLOCKS + 1).astype(int)
     blocks = np.stack([ink[:, a:b].sum(axis=1) for a, b in zip(edges, edges[1:])], axis=1)
     centre = (edges[:-1] + edges[1:]) / 2 + side - w / 2
-    rows = np.arange(lo, hi)
+    rows = np.arange(lo, min(h, hi + _LINE))
     best = None
-    for fall in sorted(range(-2 * reach + 2, 2 * reach - 1), key=abs):
+    step = max(1, w // 400)                                       # a wide crop's tilt needn't be found to the px
+    for fall in sorted(range(-(2 * reach // step) * step, 2 * reach + 1, step), key=abs):
         at = rows[:, None] + np.rint(centre * fall / w).astype(int)[None] - top
         inside = (at >= 0) & (at < end - top)
-        along = np.where(inside, blocks[np.clip(at, 0, end - top - 1), np.arange(_BLOCKS)[None]], 0).sum(axis=1)
-        clean = np.concatenate([[False], along <= SPECKS * w, [False]])
+        lines = np.where(inside, blocks[np.clip(at, 0, end - top - 1), np.arange(_BLOCKS)[None]], 0)
+        clean = np.concatenate([[False], lines.sum(axis=1) <= SPECKS * w, [False]])
         starts, stops = np.flatnonzero(clean[1:] & ~clean[:-1]), np.flatnonzero(~clean[1:] & clean[:-1])
-        if len(starts):
-            k = int(np.argmax(stops - starts))
-            size = int(stops[k] - starts[k])
-            if size >= MIN_GAP and (best is None or size > best[0]):
-                best = size, lo + int(starts[k] + stops[k]) // 2, fall
+        gap = stops - starts >= MIN_GAP
+        starts, stops = starts[gap], stops[gap]
+        for a, b, nxt in zip(starts, stops, [*starts[1:], len(rows)]):
+            y = lo + int(a + b) // 2
+            if y < hi and (best is None or b - a > best[0]) and (
+                    (lines[b:nxt].sum(axis=0) > 2).mean() >= FULL_LINE):
+                best = b - a, y, fall
     return best and best[1:]

@@ -856,7 +856,7 @@ modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
-- a region over 1,000 px tall is read in bands, cut in the white space between two lines of print; where there is none,
+- a region over 1,000 px tall is read in bands, cut in the white space above a full line of print; where there is none,
   the bands overlap by 60 px and the lines read twice are looked for in the text
 - implausible text left out; numbers that count on for 80 or more left out where docTR did not read them (flagged `counted`)
 - print two regions read left in one of them (not with `--no-words`)

@@ -66,7 +66,25 @@ def test_without_a_gap_the_bands_overlap():
     assert G.bands(black, 1000, 60)[0] == (0, 1000, 0, 0)                       # a black page edge is no gap
 
 
+def test_no_band_starts_with_a_short_line():
+    a = column()
+    wide = G.bands(a, 1000, 60)[0].y1
+    a[wide:wide + PITCH - 2, 120:] = 210                                       # a paragraph ends right under the cut
+    a[wide - 60:wide - 60 + 12, 20:380] = 210                                  # and there is a wide gap above
+    a[wide - 40:wide - 40 + PITCH - 2, 120:] = 210                             # over another short line
+    y0 = G.bands(a, 1000, 60)[1].y0
+    under = a[y0:y0 + PITCH] < 120
+    assert y0 < 1000 and under[:, 300:].any()
+
+
+def test_small_and_odd_band_settings_end():
+    a = column(300)
+    for height, overlap in ((1, 1), (2, 5), (30, 29), (7, 0)):
+        got = G.bands(a, height, overlap)
+        assert got[-1].y1 == 300 and all(p.y0 < q.y0 <= p.y1 for p, q in zip(got, got[1:]))
+
+
 def test_the_last_band_is_no_sliver():
     for h in range(1001, 1200, 7):
-        got = G.bands(np.full((h, W), 210, np.uint8), 1000, 60)
+        got = G.bands(column(h), 1000, 60)
         assert got[-1].y1 == h and got[-1].y1 - got[-1].y0 >= 60

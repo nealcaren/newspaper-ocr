@@ -247,6 +247,13 @@ class CropReader:
         text = merge_chunk_texts(parts, spans=at, strict_window=SEAM_WINDOW)
         return (text, status) if text.strip() else ("", "empty")
 
+    @staticmethod
+    def _join(bands: list, texts: list[str], flags: list[str]) -> str:
+        """A region's text from its bands'.  A sentence runs on across a cut unless the band above was read badly."""
+        bad = {int(f.split(":")[1]) for f in flags if ":" in f}
+        cuts = {j for j in range(1, len(bands)) if bands[j - 1].y1 == bands[j].y0 and j - 1 not in bad}
+        return merge_chunk_texts(texts, spans=[b[:2] for b in bands], strict_window=SEAM_WINDOW, cuts=cuts)
+
     # --- many regions --------------------------------------------------------------------------------------------
 
     def read_all(self, crops: list[bytes], executor: ThreadPoolExecutor | None = None,
@@ -302,9 +309,7 @@ class CropReader:
             for fl, d in zip(flags, worst):
                 if self.unsure and d is not None and round(d, 3) > self.unsure:         # as the page has it
                     fl.append("unsure")
-            return [Read(texts[i, 0] if len(at) == 1 else
-                         merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=[b[:2] for b in at],
-                                           strict_window=SEAM_WINDOW),
+            return [Read(texts[i, 0] if len(at) == 1 else self._join(at, [texts[i, j] for j in range(len(at))], flags[i]),
                          flags[i], worst[i]) for i, at in enumerate(bands)]
         finally:
             if own:
