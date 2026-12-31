@@ -3,7 +3,8 @@
 A crop is a greyscale JPEG (quality 90) of a region with 12 px of page around it.  :class:`ServerReader` reads many of
 them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recognition:"``, temperature 0, one retry):
 
-- **Bands.**  A crop taller than *band* px (1000) is read in bands overlapping by *overlap* (60) and joined with
+- **Bands.**  A crop taller than *band* px (1000) is read in bands, cut between two lines of print
+  (:mod:`~newspaper_ocr.line_gaps`) or, where no gap is found, overlapping by *overlap* (60), and joined with
   :func:`~newspaper_ocr.chunking.merge_chunk_texts`.
 - **Reply cap.**  A read can't hold more text than its crop: the reply is capped at 1 token per 40 px of crop (as
   served, before enlargement), 96 to 4096.  A loop or an invented read on a speck then ends early (Dangerous Press:
@@ -37,8 +38,10 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 
+from newspaper_ocr import line_gaps
 from newspaper_ocr import repetition as rep
 from newspaper_ocr.chunking import chunk_spans, merge_chunk_texts
 from newspaper_ocr.crops import PAD, crop_jpeg, jpeg_bytes  # noqa: F401 - the first two re-exported
@@ -109,6 +112,20 @@ class RecentReads:
         return len(self._failed)
 
 
+def _cut_out(im: Image.Image, band, k: int) -> Image.Image:
+    """*band* of *im* (a crop enlarged *k* times); what lies beyond a tilted end is painted as paper."""
+    y0, y1, fall0, fall1 = (v * k for v in band[:4])
+    top, end = max(0, y0 - (abs(fall0) + 1) // 2), min(im.height, y1 + (abs(fall1) + 1) // 2)
+    out = im.crop((0, top, im.width, end))
+    if fall0 or fall1:
+        w, draw = out.width, ImageDraw.Draw(out)
+        paper = tuple(int(v) for v in np.atleast_1d(np.percentile(np.asarray(out), 60, axis=(0, 1))))
+        for y, fall, edge in ((y0 - top, fall0, -1), (y1 - top, fall1, out.height)):
+            if fall:
+                draw.polygon([(0, edge), (0, y - fall / 2), (w, y + fall / 2), (w, edge)], fill=paper)
+    return out
+
+
 class CropReader:
     """Reads crops (JPEG bytes from :func:`~newspaper_ocr.crops.crop_jpeg`) with a page model, in bands, with the reply
     capped by crop area and looping bands read again in strips.  Where the model runs is a subclass's :meth:`_request`:
@@ -172,22 +189,25 @@ class CropReader:
     # --- bands and strips ----------------------------------------------------------------------------------------
 
     def spans(self, crop: bytes, scale: int | None = None) -> list:
-        """The bands a crop is read in, as (y0, y1) of it (enlarged px when *scale* > 1), or [None]: all of it."""
-        h = Image.open(io.BytesIO(crop)).height * (self.scale if scale is None else scale)
-        return list(chunk_spans(h, self.band, self.overlap)) if h > self.band else [None]
+        """The :class:`~newspaper_ocr.line_gaps.Band` s a crop is read in, in its px before enlargement, or [None]: all
+        of it."""
+        k = self.scale if scale is None else scale
+        im = Image.open(io.BytesIO(crop))
+        if im.height * k <= self.band:
+            return [None]
+        return line_gaps.bands(np.asarray(im.convert("L")), self.band // k, self.overlap // k)
 
     def band_jpeg(self, crop: bytes, span, scale: int | None = None) -> bytes:
         """The JPEG read for a band of *crop* (all of it with span None): enlarged when *scale* > 1 (grey, Lanczos,
         quality 90); otherwise the crop itself, or the band re-encoded at quality 92."""
         k = self.scale if scale is None else scale
-        if k > 1:
-            im = Image.open(io.BytesIO(crop)).convert("L")
-            im = im.resize((im.width * k, im.height * k), Image.LANCZOS)
-            return jpeg_bytes(im if span is None else im.crop((0, span[0], im.width, span[1])), 90)
-        if span is None:
+        if k == 1 and span is None:
             return crop
         im = Image.open(io.BytesIO(crop))
-        return jpeg_bytes(im.crop((0, span[0], im.width, span[1])), 92)
+        if k > 1:
+            im = im.convert("L")
+            im = im.resize((im.width * k, im.height * k), Image.LANCZOS)
+        return jpeg_bytes(im if span is None else _cut_out(im, span, k), 90 if k > 1 else 92)
 
     def bands(self, crop: bytes) -> list[bytes]:
         """The JPEGs a crop is read as."""
@@ -226,6 +246,14 @@ class CropReader:
                 at.append((y0, y1))
         text = merge_chunk_texts(parts, spans=at, strict_window=SEAM_WINDOW)
         return (text, status) if text.strip() else ("", "empty")
+
+    @staticmethod
+    def _join(bands: list, texts: list[str], flags: list[str]) -> str:
+        """A region's text from its bands'.  A sentence runs on across a cut unless either band was read badly
+        (failed, looped or cut short; not where it was only ``unsure``)."""
+        bad = {int(f.split(":")[1]) for f in flags if ":" in f}
+        cuts = {j for j in range(1, len(bands)) if bands[j].cut and not {j - 1, j} & bad}
+        return merge_chunk_texts(texts, spans=[b[:2] for b in bands], strict_window=SEAM_WINDOW, cuts=cuts)
 
     # --- many regions --------------------------------------------------------------------------------------------
 
@@ -282,8 +310,7 @@ class CropReader:
             for fl, d in zip(flags, worst):
                 if self.unsure and d is not None and round(d, 3) > self.unsure:         # as the page has it
                     fl.append("unsure")
-            return [Read(texts[i, 0] if len(at) == 1 else
-                         merge_chunk_texts([texts[i, j] for j in range(len(at))], spans=at, strict_window=SEAM_WINDOW),
+            return [Read(texts[i, 0] if len(at) == 1 else self._join(at, [texts[i, j] for j in range(len(at))], flags[i]),
                          flags[i], worst[i]) for i, at in enumerate(bands)]
         finally:
             if own:
