@@ -977,6 +977,8 @@ next to these two they added almost nothing.
 **Boxes put together** (`join_boxes`, off; `--join-boxes`), for the retrained YOLOv8m layout model: of two article, ad,
 table or caption boxes, the smaller goes when 70% of it is inside the larger, which grows to take in what stuck out (not
 over the next column, nor over a third box). The smaller of two heading boxes goes when 80% of it is inside the larger.
+A box it takes out can be the one that showed how wide a column is, and the gap filled under it then comes out narrower or
+is lost: on 194 real pages that changed 2, and cut no words.
 It changes the articles and crops, so crop shards must be made with the same value.
 
 **Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
