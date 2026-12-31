@@ -264,8 +264,8 @@ newspaper-ocr's code is MIT. The layout models it can download are separate file
 part of the package:
 
 - The American Stories layout model, which `newsprint-2026` uses, names Ultralytics and AGPL-3.0 in its own file.
-- [`newsprint-layout-yolov8m`](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), an option
-  (`--layout-model newsprint-layout-yolov8m`), is AGPL-3.0.
+- [`newsprint-layout-yolov8m`](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), versions 1 and 2, an option
+  (`--layout-model newsprint-layout-yolov8m-v2`), is AGPL-3.0.
 
 Neither is required: `--layout-model FILE.onnx` takes another model with the same labels, and other detectors work
 without them.

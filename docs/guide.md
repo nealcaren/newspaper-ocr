@@ -982,27 +982,31 @@ is lost: on 194 real pages that changed 2 with each layout model,
 and cut no words.
 It changes the articles and crops, so crop shards must be made with the same value.
 
-**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model newsprint-layout-yolov8m` lays pages
-out with [a YOLOv8m](https://huggingface.co/NealCaren/newsprint-layout-yolov8m) tuned from American Stories' model on
-boxes that agents corrected, with its `weak_boxes`. It is downloaded when first used, at a fixed commit; on a machine
-without internet, run `hf download` there first as the error message says. It is a separate file under AGPL-3.0. On 30
-new pages it put more than one item in a box less often than the default (15% of items against 39%, with 0.15.0's
-four box settings on for both). But it more often draws one box over several columns, which can lose their text (18 of
-357 other pages, against 3), and it calls more articles ads (2.7% against 0.3%). So it isn't the default. Use it with
-`--join-boxes --read-mastheads`.
+**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model newsprint-layout-yolov8m-v2` lays
+pages out with [a YOLOv8m](https://huggingface.co/NealCaren/newsprint-layout-yolov8m) tuned from American Stories'
+model on boxes that agents corrected, with its `weak_boxes`; `newsprint-layout-yolov8m` is the version before it. It
+is downloaded when first used, at a fixed commit; on a machine without internet, run `hf download` there first as the
+error message says. It is a separate file under AGPL-3.0. Use it with `--join-boxes --read-mastheads`.
+
+On 40 new pages, version 2 put more than one item in a box far less often than the default (14% of items against 44%).
+But it isn't the default, for two reasons. It more often draws one box over several columns, which can lose their
+text: on 6 of 256 other pages, against 12 for version 1 and 2 for the default. And it calls more articles ads: 1.5%,
+against 2.1% and 0.5%. Those pages were laid out with boxes trimmed so that none overlap, a step that isn't in the
+package yet, except the 256.
 
 `--layout-model FILE.onnx` takes another YOLO model that has American Stories' labels; a file with other labels is
 refused. A YOLO checkpoint becomes such a file with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop
 shards record the file's name and the start of its sha256, not its path, so the CPU and GPU halves can keep it in
 different places, but both need it. `--layout-model american-stories` is the default.
 
-`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are
-those of `newsprint-layout-yolov8m`, which turns it on. A box at or above its label's confidence (article 0.52, ad
-0.40, headline 0.10, others 0.32) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is
-inside the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes
-overlap far too much. American Stories' model has other confidences, so don't use `weak_boxes` with it. A column over
-70% of the page's height (of its width or the model's input size, if larger) is looked at a second time, as without
-`weak_boxes`, and the second look's boxes are picked the same way.
+`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes. Each `newsprint-layout-yolov8m` model turns
+it on, with its own values (`as_yolo.PUBLISHED_WEAK_BOXES`); any other file gets version 1's. A box at or above its
+label's confidence is kept (article 0.46, ad 0.52, headline 0.28, others 0.16 for version 2; 0.52, 0.40, 0.10 and 0.32
+for version 1). A weaker one, down to 0.03, is kept only if at most a quarter of it is inside the boxes kept so far
+and it holds more than half of none of them. Without `weak_boxes` these models' boxes overlap far too much. American
+Stories' model has other confidences, so don't use `weak_boxes` with it. A column over 70% of the page's height (of
+its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second
+look's boxes are picked the same way.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least

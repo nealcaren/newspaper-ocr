@@ -272,3 +272,17 @@ def test_the_layout_model_option(model):
         assert run(m).exit_code == 0, run(m).output
     bad = run("newsprint-layout-yolov9")
     assert bad.exit_code == 2 and "does not exist" in bad.output
+
+
+def test_each_published_model_has_its_own_values(model, tmp_path):
+    assert set(Y.PUBLISHED_WEAK_BOXES) == set(Y.PUBLISHED_LAYOUT_MODELS)
+    v2 = NAME + "-v2"
+    values = Y.PUBLISHED_WEAK_BOXES[v2]
+    assert (values.article, values.cartoon_or_advertisement, values.headline, values.other) == (0.46, 0.52, 0.28, 0.16)
+    assert P.get("newsprint-2026", layout_model=v2).weak_boxes
+    named = tmp_path / f"{v2}.onnx"                              # the published file given by its path has them too
+    named.write_bytes(Path(model).read_bytes())
+    assert Y.AsYoloDetector(layout_model=named, weak_boxes=True, skip_lines=True)._weak_boxes == values
+    assert Y.AsYoloDetector(layout_model=model, weak_boxes=True, skip_lines=True)._weak_boxes == Y.WeakBoxes()
+    mine = Y.WeakBoxes(article=0.9)
+    assert Y.AsYoloDetector(layout_model=named, weak_boxes=mine, skip_lines=True)._weak_boxes is mine

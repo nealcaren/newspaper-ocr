@@ -499,12 +499,11 @@ def _layout_model(ctx, param, value):
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
               help="Read mastheads and running headers too, but not page numbers (off in the named profiles)")
 @click.option("--layout-model", callback=_layout_model, default=None,
-              help="Another layout model: newsprint-layout-yolov8m (downloaded when first used), american-stories "
-                   "(the default), or an ONNX file "
-                   "with American Stories' labels")
+              help="Another layout model: newsprint-layout-yolov8m-v2 or newsprint-layout-yolov8m (downloaded when first "
+                   "used), american-stories (the default), or an ONNX file with American Stories' labels")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
-              help="Keep a layout model's unsure boxes only where little is covered: for newsprint-layout-yolov8m (on "
-                   "with it, off with any other --layout-model)")
+              help="Keep a layout model's unsure boxes only where little is covered: for the newsprint-layout-yolov8m "
+                   "models (on with them by name, off with any other --layout-model)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
