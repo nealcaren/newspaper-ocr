@@ -1,0 +1,194 @@
+import json
+
+import pytest
+from PIL import Image
+
+from newspaper_ocr import second_reader as S
+from newspaper_ocr.models import BBox, Region
+from newspaper_ocr.outputs import page_outputs
+from newspaper_ocr.recognizers.server import Read, ServerReader, least_sure
+from newspaper_ocr.word_geometry import DetWord
+
+GLM = "The council met on Tues-day evening , and the mayor flew home to Paris with the queen"
+OTHER = "The councll met on Tues-\nday evening, and ink nothing blot home"
+
+
+def tok(text, p=0.0):
+    return dict(token=text, bytes=list(text.encode()), logprob=p)
+
+
+def test_least_sure():
+    assert least_sure([tok("The"), tok(" cat", -2), tok("s", -1), tok("\n", -9), tok("sat", -3), tok("<|user|>", -9)]) == 2
+    assert least_sure([]) is None and least_sure(None) is None
+    sure, unsure = [tok(" ok") for _ in range(50)], [tok(" eh", -1) for _ in range(10)]
+    assert least_sure(sure + unsure + sure) == 1                           # its worst stretch, not its average
+    half = "é".encode()                                                    # a letter cut across two tokens is one word
+    assert least_sure([dict(token="?", bytes=[half[0]], logprob=-1), dict(token="?", bytes=[half[1]], logprob=-1)]) == 2
+
+
+def test_unread():
+    w = GLM.split()
+    gone = [w[k] for k in sorted(S.unread(w, S.usable(OTHER)))]
+    assert gone == "the mayor flew to Paris with the queen".split()
+    assert S.unread(w, []) == set(range(len(w))) and S.unread(w, w) == set() and S.unread([], w) == set()
+    # the same word elsewhere in the box is no support
+    assert S.unread("a b sold c d".split(), "sold a b c d".split()) == {2}
+
+
+def test_usable():
+    assert S.usable("![image](image_1.png)\n**SALE** on Mon-\nday") == ["SALE", "on", "Monday"]
+    assert S.usable("The image shows a man with a hat.") == []
+    assert S.usable("LOTS 1 2 3 4 5 6 7 8 9 10 11 12 FOR SALE") == ["LOTS", "FOR", "SALE"]
+    assert len(S.usable("Lots 1 2 3 4 5 for sale")) == 8
+
+
+def test_of_a_picture_described_only_the_print_it_quotes_counts():
+    text = ('SALE\n<figure>\n### Figure – Text\n*Type: other*\n\nThe image shows the text. The visible text reads: '
+            '"The Court: You are" and \u201cread this\u201d.\n</figure>\nTODAY')
+    assert S.usable(text) == "SALE The Court: You are read this TODAY".split()
+    assert S.usable("<figure>\n### Figure\n\nThe image is black. There are no words.\n</figure>") == []
+    assert S.usable("<figure>\nThe image is black, cut off") == []
+
+
+def page(tmp_path, doubt=1.2, read=""):
+    """A page of two articles, the first doubtful, written as run does; of the first the detector has the words *read*."""
+    arts = [[Region(bbox=BBox(0, y, 880, y + 60), image=None, label="article")] for y in (0, 100)]
+    det = [DetWord(x * 50, y + 5, x * 50 + 45, y + 25, 0.9, t) for y, s in ((0, GLM), (100, "Quiet news from the farm"))
+           for x, t in enumerate(s.split()) if y or t in read.split()]
+    out = page_outputs(Image.new("RGB", (900, 200), "white"), arts,
+                       {(0, 0): Read(GLM, ["unsure"] if doubt > .75 else [], doubt), (1, 0): Read("Quiet news from the farm", [], .1)},
+                       lambda im, regions=None, outside=False: det, page_path="p.png",
+                       pipeline=dict(profile="newsprint-2026", settings=dict(unsure=.75, scale=1)))
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "p.json").write_text(json.dumps(out["json"]))
+    (site / "p.words.json").write_text(json.dumps(out["words"]))
+    (site / "p.alto.xml").write_text(out["alto"])
+    Image.new("RGB", (900, 200), "white").save(tmp_path / "p.png")
+    return site
+
+
+class Fake:
+    concurrency, max_error_share = 2, 1.0
+
+    def __init__(self, text, fail=False):
+        self.text, self.fail, self.seen = text, fail, 0
+
+    def read_all(self, jpegs, ex, scales, max_error_share=None):
+        self.seen += len(jpegs)
+        return [Read(self.text, ["error:0"] if self.fail else []) for _ in jpegs]
+
+
+def files(site):
+    from newspaper_ocr.fixes import _alto_blocks
+    doc, words = json.loads((site / "p.json").read_text()), json.loads((site / "p.words.json").read_text())
+    blocks = _alto_blocks((site / "p.alto.xml").read_text())
+    return doc["regions"], [[w[4] for ln in r["lines"] for w in ln] for r in words["regions"]], [[s[1] for s in b] for b in blocks.values()]
+
+
+def test_reread_tree(tmp_path):
+    site = page(tmp_path)
+    fake = Fake(OTHER)
+    n = S.reread_tree(site, tmp_path, fake, "second")
+    assert (n["reread"], n["pages_reread"], n["errors"], n["skipped"], n["regions"]) == (1, 1, 0, 0, 2)
+    regs, words, alto = files(site)
+    assert regs[0]["text"] == "The council met on Tues-day evening , and home"
+    assert words[0] == alto[0] == regs[0]["text"].split()                    # the three files agree
+    assert regs[0]["raw_text"] == GLM and "unconfirmed" in regs[0]["fixes"]
+    assert regs[0]["second_read"] == dict(model="second", kept=9, of=17, text=OTHER)
+    assert regs[1]["text"] == "Quiet news from the farm" and "second_read" not in regs[1]
+    assert S.reread_tree(site, tmp_path, fake, "second")["reread"] == 0 and fake.seen == 1       # once only
+
+
+def test_nothing_confirmed_blanks_the_region(tmp_path):
+    site = page(tmp_path)
+    S.reread_tree(site, tmp_path, Fake(""), "second")
+    regs, words, alto = files(site)
+    assert (regs[0]["text"], regs[0]["status"], regs[0]["raw_text"]) == ("", "unconfirmed", GLM)
+    assert len(words) == len(alto) == 1 and regs[0]["second_read"]["kept"] == 0
+
+
+def test_a_word_the_detector_read_stays(tmp_path):
+    site = page(tmp_path, read="mayor Paris queen")
+    S.reread_tree(site, tmp_path, Fake(""), "second")
+    regs, words, alto = files(site)
+    assert regs[0]["text"] == "mayor Paris queen" and words[0] == alto[0] == regs[0]["text"].split()
+
+
+def test_a_failed_read_changes_nothing(tmp_path):
+    site = page(tmp_path)
+    before = (site / "p.json").read_text()
+    n = S.reread_tree(site, tmp_path, Fake("", fail=True), "second")
+    assert n["failed"] == 1 and n["reread"] == 0 and (site / "p.json").read_text() == before
+
+
+@pytest.mark.parametrize("limit, n", [(None, 0), (.4, 1), (.05, 2)])
+def test_the_limit_can_be_set_afterwards(tmp_path, limit, n):
+    assert S.reread_tree(page(tmp_path, doubt=.5), tmp_path, Fake(OTHER), unsure=limit, dry_run=True)["reread"] == n
+
+
+def test_the_server_is_asked_only_when_wanted(monkeypatch):
+    import io
+    buf = io.BytesIO()
+    Image.new("L", (100, 50), 255).save(buf, "JPEG")
+    sent = []
+
+    def post(self, body):
+        sent.append(body)
+        return dict(choices=[dict(message=dict(content="a b"), finish_reason="stop",
+                                  logprobs=dict(content=[tok("a", -1), tok(" b", -1)]))])
+    monkeypatch.setattr(ServerReader, "_post", post)
+    r = ServerReader().read_all([buf.getvalue()])[0]
+    assert "logprobs" not in sent[0] and r == Read("a b")
+    r = ServerReader(unsure=.75).read_all([buf.getvalue()])[0]
+    assert sent[1]["logprobs"] and r == Read("a b", ["unsure"], 1.0)
+    assert ServerReader(unsure=1.5).read_all([buf.getvalue()])[0] == Read("a b", [], 1.0)
+
+
+def test_an_answer_that_is_none_or_cut_off_is_no_reading(monkeypatch, tmp_path):
+    import io
+    buf = io.BytesIO()
+    Image.new("L", (100, 50), 255).save(buf, "JPEG")
+    monkeypatch.setattr(ServerReader, "_post", lambda self, body: dict(
+        choices=[dict(message=dict(content=None), finish_reason="stop")]))
+    assert S.SecondReader().read_all([buf.getvalue()], max_error_share=1.0)[0].failed
+    site, fake = page(tmp_path), Fake("The council")
+    fake.read_all = lambda *a, **k: [Read("The council", ["truncated:0"])]
+    before = (site / "p.json").read_text()
+    assert S.reread_tree(site, tmp_path, fake)["failed"] == 1 and (site / "p.json").read_text() == before
+
+
+@pytest.mark.parametrize("stop", [1, 2, 3])
+def test_a_stop_between_the_files_is_made_good(monkeypatch, tmp_path, stop):
+    import os
+    site, real, n = page(tmp_path), os.replace, []
+
+    def replace(a, b):
+        n.append(b)
+        if len(n) == stop + 1:                             # the first is the pending file
+            raise KeyboardInterrupt
+        real(a, b)
+    monkeypatch.setattr("newspaper_ocr.fixes.os.replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        S.reread_tree(site, tmp_path, Fake(OTHER), workers=1)
+    monkeypatch.setattr("newspaper_ocr.fixes.os.replace", real)
+    S.reread_tree(site, tmp_path, Fake(GLM), workers=1)                    # another reading: the first one counts
+    regs, words, alto = files(site)
+    assert regs[0]["text"] == "The council met on Tues-day evening , and home"
+    assert words[0] == alto[0] == regs[0]["text"].split() and not list(site.glob("*.reread-pending"))
+
+
+def test_a_page_changed_after_a_stop_is_left_alone(tmp_path):
+    site = page(tmp_path)
+    (site / "p.reread-pending").write_text(json.dumps([["p.json", "0", "{}"]]))
+    before = (site / "p.json").read_text()
+    assert S.reread_tree(site, tmp_path, Fake(OTHER))["errors"] == 1 and (site / "p.json").read_text() == before
+
+
+def test_words_that_dont_match_leave_the_region(tmp_path):
+    site = page(tmp_path)
+    w = json.loads((site / "p.words.json").read_text())
+    w["regions"][0]["lines"][0].pop(1)
+    (site / "p.words.json").write_text(json.dumps(w))
+    n = S.reread_tree(site, tmp_path, Fake(GLM))
+    assert (n["skipped"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]

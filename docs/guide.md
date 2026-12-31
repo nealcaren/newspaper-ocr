@@ -1070,6 +1070,32 @@ shard finishes, so a script can check it (keep it outside the tree, where it wou
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
 
+**Reading doubtful regions again** (off unless asked for). On torn or blotted scans GLM-OCR can write fluent text that
+isn't printed. `run --unsure 0.75` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
+and `newspaper-ocr reread` reads those again with a second model, LightOnOCR-3, once GLM-OCR's server has stopped:
+
+```bash
+newspaper-ocr run ... --outdir out/ --unsure 0.75
+newspaper-ocr reread --print-vllm-command                  # start the second model with it
+newspaper-ocr reread out/ --images pages/ --server http://localhost:8001/v1
+```
+
+A word stays if the second model read nearly the same in the same place, or if docTR read it. The second model never adds
+a word. The text as it was is in `raw_text`, the second reading in `second_read`, and a region with nothing left has the
+status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places.
+A failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again.
+
+Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
+damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
+
+| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,818 before) |
+|---|---|---|---|
+| 0.5 | 3.1 s | 6.8 s | 1,505 |
+| 0.75 | not timed | not timed | 1,747 |
+| 1.0 | 2.2 s | not timed | 3,843 |
+
+It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
+
 **Checking a finished tree.** `newspaper-ocr verify` says whether every page is there and sound, and changes nothing:
 
 ```bash

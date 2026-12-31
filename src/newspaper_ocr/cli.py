@@ -483,6 +483,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--span-headlines/--no-span-headlines", default=None,
               help="A headline closes the stories above every column that starts right below it, even columns it "
                    "covers little of: for pages of stacked stories under centred headlines (overrides the profile)")
+@click.option("--unsure", type=click.FloatRange(min=0), default=None,
+              help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
+                   "(0: off; for `newspaper-ocr reread`)")
 @click.option("--mask-nested/--no-mask-nested", default=None,
               help="White out a headline or byline that lies inside another article's or ad's box from that box's "
                    "crop, so it is read once (overrides the profile)")
@@ -551,7 +554,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
-           print_vllm_command):
+           print_vllm_command, unsure):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
       vllm serve ...   # newspaper-ocr run --outdir x --print-vllm-command
@@ -569,7 +572,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
                                   mask_nested=mask_nested, join_boxes=join_boxes, gaps_first=gaps_first,
                                   mask_owned=mask_owned, read_mastheads=read_mastheads,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
-                                  page_order=page_order).items() if v is not None}
+                                  page_order=page_order, unsure=unsure).items() if v is not None}
     prof = P.get(profile_name, **over)
     if prof.reader == "local":                             # options that would be left unused without a word
         no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
@@ -687,6 +690,39 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
 
 
+@click.command(name="reread")
+@click.argument("site", type=click.Path(exists=True, file_okay=False), required=False)
+@click.option("--images", type=click.Path(exists=True, file_okay=False), default=None,
+              help="The run's --input-root: the page images")
+@click.option("--server", default="http://localhost:8001/v1", show_default=True, help="The second model's server")
+@click.option("--model-id", default=None, help="The model it serves, for the record and --print-vllm-command (default: "
+                                               "LightOnOCR-3-4B)")
+@click.option("--prompt", default="", help="Text sent with each image (LightOnOCR takes none)")
+@click.option("--unsure", type=click.FloatRange(min=0), default=None,
+              help="Read regions with more doubt than this again (default: those `run --unsure` flagged)")
+@click.option("--concurrency", type=click.IntRange(min=1), default=128, show_default=True, help="Requests in flight")
+@click.option("--workers", type=click.IntRange(min=1), default=8, show_default=True, help="Pages in hand at once")
+@click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
+@click.option("--dry-run", is_flag=True, help="Read and count, write nothing")
+@click.option("--log", "log_path", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per page")
+@click.option("--print-vllm-command", is_flag=True, help="Print the second model's vllm serve command and exit")
+def reread(site, images, server, model_id, prompt, unsure, concurrency, workers, shard, dry_run, log_path, print_vllm_command):
+    """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words both read."""
+    from newspaper_ocr import second_reader as S
+    model_id = model_id or S.MODEL_ID
+    if print_vllm_command:
+        click.echo(S.vllm_command(model_id))
+        return
+    if not site or not images:
+        raise click.UsageError("give SITE and --images")
+    reader = S.SecondReader(server, prompt=prompt, concurrency=concurrency)
+    counts = S.reread_tree(site, images, reader, model_id, unsure=unsure, workers=workers, dry_run=dry_run,
+                           shard=_parse_shard(shard) if shard else None, log_path=log_path)
+    click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
+    if counts["errors"] or counts["failed"]:
+        sys.exit(1)
+
+
 @click.command(name="verify")
 @click.argument("site", type=click.Path(exists=True, file_okay=False))
 @click.option("--expected", type=click.File("r"), default=None,
@@ -757,12 +793,12 @@ scheme, scheme_fix = run_profile, fix_site
 
 def entry():
     """The ``newspaper-ocr`` command: ``ndnp`` re-OCRs a batch, ``run`` reads pages with a profile on a GPU server,
-    ``queue`` shares a large run out to many GPUs, ``fix`` and ``check-alto`` clean finished files, ``verify`` checks a
-    finished tree; anything else OCRs pages."""
+    ``queue`` shares a large run out to many GPUs, ``fix`` and ``check-alto`` clean finished files, ``reread`` checks
+    doubtful regions with a second model, ``verify`` checks a finished tree; anything else OCRs pages."""
     from newspaper_ocr.queue_cli import queue
     # a page image literally named like a subcommand in the current folder is still a page
     sub = {"ndnp": ndnp, "check-alto": check_alto, "run": run_profile, "fix": fix_site, "verify": verify_tree,
-           "queue": queue}
+           "queue": queue, "reread": reread}
     old = {"scheme": "run", "scheme-fix": "fix"}           # their names before #140
     name = sys.argv[1] if len(sys.argv) > 1 else ""
     if name in old and not Path(name).is_file():
