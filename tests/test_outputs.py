@@ -145,6 +145,75 @@ def test_a_heading_keeps_its_words():
     assert _texts(out) == ([rest, COLUMN[0]],) + ([rest, COLUMN[0]],) * 3
 
 
+def test_a_heading_in_the_middle_of_a_line_does_not_break_it():
+    """Where the heading's words open a line of the other region, that region keeps its sentence whole."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    arts = [[_r("article", 10, 50, 500, 170)], [_r("headline", 10, 80, 205, 108)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts,
+                       {(0, 0): Read("\n".join(COLUMN)), (1, 0): Read("and heard reports")}, Det(det),
+                       page_path="p.jpg", repeats=True)
+    assert _texts(out)[0] == [" ".join(COLUMN), ""]
+
+
+def test_an_article_is_not_compared_with_its_own_heading():
+    """Its crop has the heading whited out, so the words it has there are printed twice."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    reads = {(0, 0): Read(COLUMN[0]), (0, 1): Read("\n".join(COLUMN))}
+    arts = [[_r("headline", 10, 50, 500, 82), _r("article", 10, 50, 500, 170)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), page_path="p.jpg", repeats=True)
+    assert _texts(out)[0] == [COLUMN[0], " ".join(COLUMN)] and out["repeated"] == 0
+
+
+def test_the_counts_and_the_layout_follow_the_files():
+    before, out = _column_page("article", [1, 2]), _column_page("article", [1, 2], repeats=True)
+    assert sum(before["sources"].values()) - sum(out["sources"].values()) == out["repeated"] == 12
+
+
+def _page_files(rows_by_region, statuses=None):
+    """The JSON, words.json and ALTO of regions over each other at the top left of a page: rows of (text, y)."""
+    from newspaper_ocr.formatters.alto import AltoFormatter
+    from newspaper_ocr.models import Line, PageLayout, Word
+    regs, js, wd = [], [], []
+    for i, rows in enumerate(rows_by_region):
+        lines, wl = [], []
+        for row, y in rows:
+            ws = [Word(BBox(20 + 60 * k, y, 74 + 60 * k, y + 20), t.rstrip("="), 1.0, "anchor")
+                  for k, t in enumerate(row.split())]
+            lines.append(Line(bbox=BBox(20, y, 500, y + 20), image=None, text=row, words=ws))
+        ends = [(a.words[-1], b.words[0]) for (row, _), a, b in zip(rows, lines, lines[1:]) if row.endswith("=")]
+        for a, b in ends:                            # "=": the word goes on in the next line
+            a.hyphen, b.hyphen, a.full, b.full = 1, 2, a.text + b.text, a.text + b.text
+        wl = [[[int(w.bbox.x0), int(w.bbox.y0), int(w.bbox.x1), int(w.bbox.y1), w.text, 100]
+               + ([w.full] if w.hyphen in (1, 2) else []) for w in ln.words] for ln in lines]
+        box = [10, rows[0][1] - 5, 510, rows[-1][1] + 25]
+        text = "\n".join(row for row, _ in rows)
+        regs.append(Region(bbox=BBox(*box), image=None, label="article", text=text.replace("=\n", ""), lines=lines))
+        js.append(dict(bbox=box, label="article", text=text.replace("=", "-"), status=(statuses or {}).get(i, "ok"), article=f"a{i}"))
+        wd.append(dict(i=i, lines=wl))
+    alto = AltoFormatter(units="pixel", file_name="p.jpg").format(
+        PageLayout(image=None, regions=regs, width=900, height=600))
+    return dict(regions=js), dict(regions=wd), alto
+
+
+def test_a_word_split_in_the_text_is_cut_whole():
+    """The text can have a word hyphenated across lines as its two halves, where the files have one word."""
+    from newspaper_ocr.fixes import fix_page
+    big = [(row, 60 + 30 * k) for k, row in enumerate(["the mayor of the city spoke Sec=", "ond of the ward men there"])]
+    small = big + [("tickets are for sale at the door", 120)]
+    doc, words, alto = _page_files([big + [("and " + COLUMN[3], 150), (COLUMN[2], 180)], small])
+    doc, words, alto, changes = fix_page(doc, words, alto, trim=False, repeats=True)
+    assert [c.get("skipped") for c in changes] == [None]
+    assert doc["regions"][1]["text"] == small[-1][0] and "Sec-\nond" in doc["regions"][0]["text"]
+    assert alto.count("HypPart") == 2 and len(words["regions"][1]["lines"]) == 1
+
+
+def test_a_failed_read_is_no_copy():
+    from newspaper_ocr.fixes import fix_page
+    big = [(row, 60 + 30 * k) for k, row in enumerate(COLUMN)]
+    doc, words, alto = _page_files([big, big[1:3]], {0: "looped"})
+    assert fix_page(doc, words, alto, trim=False, repeats=True)[3] == []
+
+
 def test_repeats_stay_without_a_word_detector():
     arts = [[_r("article", 10, 50, 500, 170)], [_r("article", 10, 80, 500, 140)]]
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT), (1, 0): Read(TEXT)}, None,

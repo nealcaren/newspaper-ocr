@@ -58,7 +58,8 @@ class Profile:
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
-    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO; else none) or "off"
+    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO, where repeats is off or no words are
+                                                # placed) or "off"
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
@@ -209,7 +210,7 @@ PROFILES = {
     # 2026-12-30u: a photograph described instead of read ("The image shows a street view ...") goes where docTR didn't
     # see it.
     # 2026-12-31: print that two regions read is left in one of them, in all three files, as check-alto does for the ALTO;
-    # a heading keeps its words.
+    # a heading keeps its words where they are lines of their own in the other region.  LoC's words aren't used for it.
     "newsprint-2026": Profile("newsprint-2026", "2026-12-31"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.

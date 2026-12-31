@@ -127,7 +127,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                      WC.get(w.source, 20)]                     # inside the page
                 if w.hyphen in (1, 2) and w.full:
                     x.append(w.full)
-                shown[id(w)] = tuple(x[:5])
+                shown[id(w)] = x
                 ws.append(x)
             lines.append(ws)
         wregs.append(dict(i=int(r.id), lines=lines))
@@ -157,11 +157,13 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     if not alto:
         out.pop("alto", None)
     placed = {}
-    kept = {w["i"]: {tuple(x[:5]) for ln in w["lines"] for x in ln} for w in out["words"]["regions"]}
+    kept = {id(x) for w in out["words"]["regions"] for ln in w["lines"] for x in ln}     # the fixer keeps the same lists
     for r in lay.regions:
         i, placed[int(r.id)] = int(r.id), r.lines
         if r.text != out["json"]["regions"][i]["text"]:   # a message or a repeat cut from a region: its words too
-            placed[i] = _only(r.lines, [shown[id(w)] in kept.get(i, ()) for ln in r.lines for w in ln.words])
+            stay = [id(shown[id(w)]) in kept for ln in r.lines for w in ln.words]
+            src.subtract(w.source for w, k in zip((w for ln in r.lines for w in ln.words), stay) if not k)
+            placed[i] = _only(r.lines, stay)
     out["layout"] = PageLayout(image=image, width=W, height=H, ordered=True, lines_detected=words is not None, regions=[
         Region(bbox=BBox(*r["bbox"]), image=None, label=r["label"], text=r["text"], status=r["status"], id=f"r{i}",
                confidence=1.0 if r["text"] else 0.0, lines=placed.get(i, []) if r["text"] else [])

@@ -9,7 +9,7 @@ few hundred requests in flight across many pages so the GPU never waits on one p
 2. **Reading** (the server): each page's crops are sent as soon as it is laid out, up to *pages_in_flight* pages at
    once, so the server's queue stays full (:mod:`.recognizers.server`); docTR work runs in its own threads meanwhile.
 3. **Duplicates**: with ``duplicates="loc"``, text read twice through overlapping boxes is removed against the LoC
-   ALTO beside the image (``<stem>.xml``), where there is one (:mod:`.duplicates`).
+   ALTO beside the image (``<stem>.xml``), where there is one (:mod:`.duplicates`), unless ``repeats`` does it.
 4. **Files** (:mod:`.outputs`): ``<stem>.json`` (site page JSON, written last: a page is done when it exists),
    ``<stem>.words.json`` (viewer word boxes) and ``<stem>.alto.xml`` (pixel ALTO), at the image's path below
    *input_root* under *outdir*; docTR word positions on the GPU.
@@ -1191,7 +1191,8 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
             return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                          and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
     census = None
-    if (profile.duplicates == "loc" and isinstance(p.source, Path)
+    # not where profile.repeats does it: each rule could take the other's copy
+    if (profile.duplicates == "loc" and not (profile.repeats and page_words is not None) and isinstance(p.source, Path)
             and (alto := _loc_alto(p.source)) is not None):
         census = alto_census(alto.read_bytes(), *p.size)
     dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,

@@ -857,7 +857,8 @@ modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
 - implausible text left out
-- duplicates removed against the LoC ALTO beside an image
+- print two regions read left in one of them; with that off (or no word positions), duplicates removed against the LoC
+  ALTO beside an image
 - docTR word positions
 
 For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
@@ -1045,7 +1046,8 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
   page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
-  keeps its words and the box around it loses them. A region left with nothing is blanked, with status `repeat`; the
+  keeps words that are lines of their own in the box around it, which loses them. A region that failed a check is no
+  copy, and an article isn't compared with its own headings, which its crop leaves out. A region left with nothing is blanked, with status `repeat`; the
   raw read stays in `raw_text`. It needs word positions, so not with `--no-words`.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
@@ -1419,7 +1421,8 @@ of a picture alone ("The image shows two people walking") are left, because a ca
 they are normally listed as suspects.
 
 **Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
-Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more. The
+Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more in
+the same order. A line with a number the word detector supports stays where the other block has another number. The
 larger box keeps them, unless it is much wider than the other and the smaller one holds a full column's width of text:
 a box across columns is often read row by row, so there the column's copy is the better one. Words only one block has
 stay where they are. The format doesn't change: blocks that lost nothing are written byte for byte as they were, IDs

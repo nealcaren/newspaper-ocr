@@ -399,12 +399,9 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
         toks = [norm_word(t) for t in r["text"].split()]
         strings = blocks.get(block_of.get(i))
-        have = [w[4] for w in ws], [c for _, c, *_ in strings or []]
-        if kind in ("message", "repeat"):            # a word hyphenated across lines is one of the text's
-            have = [t for _, t in _word_tokens(ws)], [t for _, t in _string_tokens(strings or [])]
         # either file may have lost the region already (a run interrupted before the page JSON was written)
-        if (wreg is not None and [norm_word(t) for t in have[0]] != toks) or \
-                (strings is not None and [norm_word(t) for t in have[1]] != toks):
+        if (wreg is not None and _in_text(_word_tokens(ws), [w[4] for w in ws], toks) is None) or \
+                (strings is not None and _in_text(_string_tokens(strings), [x[1] for x in strings], toks) is None):
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match"))
             return
         changes.append(dict(region=i, kind=kind, text=r["text"]))
@@ -416,20 +413,21 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             alto = _drop_block(alto, block_of[i])
 
     def cut(i, bid, gone, kind, said):
-        """Take the tokens *gone* of region *i*'s text from all three files, if they are the same tokens in each (a
-        word hyphenated across lines is one of them, both its halves); else report it."""
+        """Take the tokens *gone* of region *i*'s ALTO block from all three files, if they are the same tokens in each
+        (a word hyphenated across lines is one of them, both its halves); else report it."""
         nonlocal alto
         r, wreg = regions[i], _words_of(words_doc, i)
         ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
         strings = blocks.get(bid) or []
         toks = [norm_word(t) for t in (r.get("text") or "").split()]
         wtoks, stoks = _word_tokens(ws), _string_tokens(strings)
-        if [norm_word(t) for _, t in wtoks] != toks or [norm_word(t) for _, t in stoks] != toks:
+        at = _in_text(stoks, [x[1] for x in strings], toks)
+        if at is None or _in_text(wtoks, [w[4] for w in ws], toks) != at:
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match", text=said))
             return
         changes.append(dict(region=i, kind=kind, text=said, whole=False))
         _record_fix(r, kind)
-        r["text"] = verdict.drop_tokens(r["text"], gone)
+        r["text"] = verdict.drop_tokens(r["text"], {x for k in gone for x in at[k]})
         flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
         drop = {flat[x] for k in gone for x in wtoks[k][0]}
         wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
@@ -504,10 +502,20 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         from newspaper_ocr.page_checks import mark_repeats, parse_alto
         blocks, found = _alto_blocks(alto), parse_alto(alto)
         region_of = {b: i for i, b in block_of.items()}
-        mark_repeats(found, heads={b for i, b in block_of.items() if regions[i].get("label") in HEADINGS})
+
+        def apart(a, b):
+            """A failed read's words may be left out later, so they are no copy; and an article's box is read with its
+            own headings whited out, so what looks the same there is printed twice."""
+            r, q = regions[region_of[a]], regions[region_of[b]]
+            own = r.get("article") is not None and r.get("article") == q.get("article")
+            labels = r.get("label"), q.get("label")
+            return (r.get("status", "ok") != "ok" or q.get("status", "ok") != "ok"
+                    or own and "article" in labels and any(x in HEADINGS for x in labels))
+        found = [b for b in found if b.id in region_of]
+        mark_repeats(found, {b for b, i in region_of.items() if regions[i].get("label") in HEADINGS}, apart)
         for b in found:
-            i, gone = region_of.get(b.id), {k for k, t in enumerate(b.tokens) if t.gone}
-            if i is None or not gone:
+            i, gone = region_of[b.id], {k for k, t in enumerate(b.tokens) if t.gone}
+            if not gone:
                 continue
             if len(gone) == len(b.tokens):
                 blank(i, regions[i], "repeat", "repeat")
@@ -515,6 +523,20 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
                 cut(i, b.id, gone, "repeat", " ".join(b.tokens[k].words[0].full or b.tokens[k].words[0].text
                                                       for k in sorted(gone)))
     return doc, words_doc, alto, changes
+
+
+def _in_text(tokens: list, printed: list, toks: list) -> list | None:
+    """Where each of *tokens* (:func:`_tokens`; *printed* the words as printed) is in a text of the words *toks*: a word
+    hyphenated across lines is one of its words, or its two halves.  None if they aren't the same words."""
+    out, k = [], 0
+    for idx, whole in tokens:
+        halves = [norm_word(printed[x]) for x in idx]
+        n = 1 if toks[k:k + 1] == [norm_word(whole)] else len(halves) if toks[k:k + len(halves)] == halves else 0
+        if not n:
+            return None
+        out.append(range(k, k + n))
+        k += n
+    return out if k == len(toks) else None
 
 
 def _alto_blocks(alto: str) -> dict:
@@ -540,9 +562,9 @@ def is_our_pixel_alto(alto: str) -> bool:
 
 def _drop_strings(alto: str, ids: list) -> str:
     """The ALTO without these Strings, the space or hyphen beside each, and any TextLine left empty."""
-    for sid in ids:
-        alto = re.sub(r'(?:<SP\b[^>]*/>\s*)?<String\b[^>]*\bID=(["\'])%s\1[^>]*/>(?:\s*<HYP\b[^>]*/>)?'
-                      % re.escape(sid), "", alto, count=1)
+    ids = set(ids)
+    alto = re.sub(r'(?:<SP\b[^>]*/>\s*)?<String\b[^>]*\bID=(["\'])([^"\']*)\1[^>]*/>(?:\s*<HYP\b[^>]*/>)?',
+                  lambda m: "" if m[2] in ids else m[0], alto)
     alto = re.sub(r'(<TextLine\b[^>]*>\s*)(?:<SP\b[^>]*/>\s*)+', r"\1", alto)        # a line left opening with a space
     alto = re.sub(r'(?:\s*<SP\b[^>]*/>)+(\s*</TextLine>)', r"\1", alto)            # or ending with one
     alto = re.sub(r'(<SP\b[^>]*/>)(?:\s*<SP\b[^>]*/>)+', r"\1", alto)               # two spaces in a row
