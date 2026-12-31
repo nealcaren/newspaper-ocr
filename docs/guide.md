@@ -375,12 +375,26 @@ error instead of pushing the whole machine into swap. Raise or remove the cap wi
 
 ### Bundled Fine-Tuned Model
 
-The package ships with `news_combo_fast` — a quantized Tesseract model (1.4MB) fine-tuned on ~60K lines of pre-1930 historical newspaper text. It achieves **2.9% CER** vs 9.0% for the stock `eng` model, with no speed penalty.
+The package ships with `news_combo_fast` — a quantized Tesseract model (1.4MB) fine-tuned on ~60K lines of pre-1930 historical newspaper text. On tight crops of single lines it achieves **2.9% CER** vs 9.0% for the stock `eng` model, with no speed penalty. On whole regions it needs small print enlarged (below).
 
 ```python
 # Use the fine-tuned model (recommended for historical newspapers)
 pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
 ```
+
+### Small print (Tesseract)
+
+Tesseract takes letters to be at least 10 px high, and body type on a 2,800 px page is about that size. In region mode
+`tesseract` and `tesserocr` therefore measure each region's print and enlarge it, up to 3×, to an x-height of 28 px for
+`news_combo_fast` and 16 px for other models. Larger print is left as it is. On 229 article blocks from Dangerous Press
+pages, words that differ from GLM-OCR's read:
+
+| Model | As scanned | Enlarged |
+|-------|-----------|----------|
+| `news_combo_fast` | 61.0% (it returned half the words) | 10.7% |
+| `eng` | 14.9% | 11.8% |
+
+`TesseractRecognizer(upscale=False)` turns it off. Lines read one at a time (`mode="line"`) are not enlarged.
 
 ### Kraken Backend
 
@@ -738,6 +752,15 @@ of letter-like noise. `picture_text_filter` (default `"auto"`: on for line
 recognizers such as Tesseract) blanks a picture's read when under 30% of its
 words occur in the page's other text; real copy inside an illustrated ad mostly
 shares the page's words and is kept. The original read stays in `text_primary`.
+
+### Smudges and column rules (Tesseract)
+
+Tesseract reads specks, smudges and column rules as letters. In region mode each word it places is checked against the
+ink under it: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
+two words, or is a dash beside one; a word Tesseract is less than sure of is dropped when its ink is only a line or a speck. On
+72 pages this cut false text from 5.8 to 1.9 per 1,000 words with `eng` and from 0.9 to 0.6 with `news_combo_fast`, and
+lost about 1 good word in 20,000. It also drops some real punctuation that stands alone (41 of 236). The original read stays in
+`text_primary`; `Pipeline(stray_mark_filter=False)` turns it off.
 
 ## Phase 3: Post-Processing
 

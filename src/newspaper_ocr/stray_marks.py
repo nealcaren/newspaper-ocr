@@ -1,0 +1,112 @@
+"""Drop Tesseract words that are only a smudge, a speck or a column rule.
+
+Tesseract reads marks as letters: a column rule comes out as ``|`` or ``l``, a
+speck as ``.`` or ``'``.  Its trainer refuses examples without text, so a model
+can't be taught that a lone mark says nothing.  :func:`drop_stray_marks` looks
+at each word Tesseract placed (``Region.read_words``) and at the ink under it,
+and drops
+
+* a word with no letter or digit, unless it is one of ``KEEP`` (``&``, ``$``,
+  fractions, rows of dots), stands between two words, or is a dash beside one;
+* a word Tesseract is less than sure of, when all the ink under it is a line or
+  a speck.
+
+On 72 held-out Dangerous Press pages this cut false text from 5.8 to 1.9 per
+1,000 words with ``eng`` and from 0.9 to 0.6 with ``news_combo_fast``.  On the
+tuning pages it lost about 1 good word in 20,000.  It drops some real punctuation that stands alone (41 of 236).  The
+ink and the type size are measured on the whole page: on single crops it lost
+20 times as many good words.
+"""
+from __future__ import annotations
+
+import re
+
+import cv2
+import numpy as np
+
+from newspaper_ocr.models import PageLayout
+from newspaper_ocr.print_size import ink_mask
+
+_DASH = re.compile(r"[-–—~_=]+")
+KEEP = re.compile(r"[&$½¼¾]|^\.{2,}$")
+#: A word is judged by its ink only below this Tesseract confidence (0-100), by model.
+CUTOFF = {"news_combo_fast": 90.0, "eng": 96.0}
+DEFAULT_CUTOFF = 90.0
+#: Type height (px) assumed on a page with no word of three letters.
+DEFAULT_HEIGHT = 18.0
+
+
+def _has_text(text: str) -> bool:
+    return any(c.isalnum() for c in text)
+
+
+def _ink_pieces(gray: np.ndarray) -> np.ndarray:
+    s = cv2.connectedComponentsWithStats(ink_mask(gray), connectivity=8)[2][1:]
+    return np.c_[s[:, 0], s[:, 1], s[:, 0] + s[:, 2], s[:, 1] + s[:, 3]]
+
+
+def _only_marks(pieces: np.ndarray, box, h: float) -> bool:
+    """Whether no ink piece touching *box* could be a letter of type *h* px high."""
+    x0, y0, x1, y1 = box
+    c = pieces[(np.minimum(pieces[:, 2], x1) > np.maximum(pieces[:, 0], x0))
+               & (np.minimum(pieces[:, 3], y1) > np.maximum(pieces[:, 1], y0))]
+    w, t = c[:, 2] - c[:, 0], c[:, 3] - c[:, 1]
+    upright = (t > 2.5 * h) & (w < .6 * h)
+    flat = (w > 3 * h) & (t < .4 * h)
+    speck = (t < .4 * h) & (w < .6 * h)
+    return bool((upright | flat | speck).all())      # no ink at all counts too
+
+
+def _keep(words, pieces, h: float, cutoff: float) -> list[bool]:
+    """For each of *words* (one region's, in reading order), whether to keep it."""
+    def beside(i, j):
+        if not 0 <= j < len(words) or words[j].line != words[i].line or not _has_text(words[j].text):
+            return False
+        a, b = (words[j], words[i]) if j < i else (words[i], words[j])
+        return b.box[0] - a.box[2] < 1.5 * h
+
+    out = []
+    for i, w in enumerate(words):
+        if _has_text(w.text):
+            out.append(not (w.confidence < cutoff and _only_marks(pieces, w.box, h)))
+        else:
+            left, right = beside(i, i - 1), beside(i, i + 1)
+            out.append(bool(KEEP.search(w.text) or (left and right)
+                            or (_DASH.fullmatch(w.text) and (left or right))))
+    return out
+
+
+def join_words(words) -> str:
+    """Tesseract's plain text for *words*: a line per line, a blank line between paragraphs."""
+    out, last = [], None
+    for w in words:
+        if last is not None:
+            out.append(" " if w.line == last else "\n" if w.line[:2] == last[:2] else "\n\n")
+        out.append(w.text)
+        last = w.line
+    return "".join(out)
+
+
+def drop_stray_marks(layout: PageLayout, model: str = "") -> PageLayout:
+    """Drop the stray marks from every region with ``read_words``; the read stays in ``text_primary``.
+
+    Regions whose text is no longer the words Tesseract placed are left alone.
+    """
+    regions = [r for r in layout.regions if r.read_words and r.text == join_words(r.read_words)]
+    if not regions:
+        return layout
+    pieces = _ink_pieces(np.asarray(layout.image.convert("L")))
+    heights = [w.box[3] - w.box[1] for r in regions for w in r.read_words
+               if sum(c.isalnum() for c in w.text) >= 3]
+    h = float(np.median(heights)) if heights else DEFAULT_HEIGHT
+    cutoff = CUTOFF.get(model, DEFAULT_CUTOFF)
+    for r in regions:
+        keep = _keep(r.read_words, pieces, h, cutoff)
+        if all(keep):
+            continue
+        r.text_primary = r.text_primary or r.text
+        r.read_words = [w for w, k in zip(r.read_words, keep) if k]
+        r.text = join_words(r.read_words)
+        if not r.text:
+            r.confidence = 0.0
+    return layout

@@ -59,6 +59,7 @@ class Pipeline:
         text_census: bool | str = "auto",
         layout_overlaps: str = "auto",
         page_order: bool = False,
+        stray_mark_filter: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -235,6 +236,10 @@ class Pipeline:
         if picture_text_filter == "auto":
             picture_text_filter = isinstance(self.recognizer, LineRecognizer)
         self.picture_text_filter = bool(picture_text_filter)
+
+        # Drop the smudges, specks and column rules Tesseract reads as letters
+        # (see stray_marks).  Only regions with Tesseract's word boxes are touched.
+        self.stray_mark_filter = stray_mark_filter
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
         # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
@@ -1063,6 +1068,10 @@ class Pipeline:
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
 
+        if self.stray_mark_filter:
+            from newspaper_ocr.stray_marks import drop_stray_marks
+            layout = drop_stray_marks(layout, getattr(self.recognizer, "model", ""))
+
         # Text cleaning (dehyphenation, line joining) only for line-level recognizers.
         # Region-level recognizers (GLM-OCR, VLMs) already return clean text.
         if isinstance(self.recognizer, LineRecognizer):
@@ -1259,9 +1268,10 @@ class Pipeline:
 
     def __setstate__(self, state):
         import threading
-        # a Pipeline pickled before word geometry existed lacks these fields
+        # a Pipeline pickled before these settings existed lacks their fields
         state.setdefault("word_detector", None)
         state.setdefault("text_census", "auto")
+        state.setdefault("stray_mark_filter", True)
         self.__dict__.update(state)
         self._local = threading.local()
 
