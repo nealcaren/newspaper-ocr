@@ -1,5 +1,7 @@
 """Another layout model for AsYoloDetector (layout_model) and its unsure boxes (weak_boxes)."""
 import json
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -229,3 +231,57 @@ def test_the_command_takes_both(model, tmp_path, monkeypatch):
                                              "--layout-model", str(model), "--weak-boxes"])
     assert r.exit_code == 0, r.output
     assert (Path(seen["p"].layout_model), seen["p"].weak_boxes) == (model, True)
+
+
+NAME = "newsprint-layout-yolov8m"
+
+
+def test_a_published_model_by_name(model, tmp_path, monkeypatch):
+    repo, filename, revision, sha256 = Y.PUBLISHED_LAYOUT_MODELS[NAME]
+    asked = []
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = lambda **kw: asked.append(kw) or str(model)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(Y, "_DEFAULT_CACHE_DIR", tmp_path / "models")
+    prof = P.get("newsprint-2026", layout_model=NAME)
+    assert prof.weak_boxes and prof.settings()["layout_model"] == f"{filename}@{sha256[:12]}" and not asked   # no download
+    det = Y.AsYoloDetector(layout_model=prof.layout_model, weak_boxes=prof.weak_boxes, skip_lines=True)
+    assert [s for *_, s in _found(det)] == ["", "", "weak"]
+    assert asked == [dict(repo_id=repo, filename=filename, revision=revision)]
+    # a copy in the model folder is used as it is
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / filename).write_bytes(b"model")
+    Y.AsYoloDetector(layout_model=NAME, skip_lines=True)
+    assert len(asked) == 1
+
+
+def test_a_published_model_that_cant_be_had_is_an_error_not_another_model(model, tmp_path, monkeypatch):
+    hub = types.ModuleType("huggingface_hub")
+
+    def offline(**kw):
+        raise OSError("offline")
+
+    hub.hf_hub_download = offline
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(Y, "_DEFAULT_CACHE_DIR", tmp_path / "models")
+    with pytest.raises(FileNotFoundError, match="hf download NealCaren/newsprint-layout-yolov8m"):
+        Y.AsYoloDetector(layout_model=NAME, skip_lines=True)
+
+
+def test_weak_boxes_follow_the_layout_model(model):
+    plain = P.get("newsprint-2026")
+    for default in ("american-stories", "", None):
+        assert P.get("newsprint-2026", layout_model=default) == plain
+    assert not P.get("newsprint-2026", layout_model=str(model)).weak_boxes          # another model: only if asked for
+    assert P.get("newsprint-2026", layout_model=str(model), weak_boxes=True).weak_boxes
+    assert not P.get("newsprint-2026", layout_model=NAME, weak_boxes=False).weak_boxes
+
+
+def test_the_layout_model_option(model):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import run_profile
+    run = lambda m: CliRunner().invoke(run_profile, ["--layout-model", m, "--print-vllm-command"])   # noqa: E731
+    for m in (NAME, "american-stories", str(model)):
+        assert run(m).exit_code == 0, run(m).output
+    bad = run("newsprint-layout-yolov9")
+    assert bad.exit_code == 2 and "does not exist" in bad.output

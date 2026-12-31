@@ -461,6 +461,14 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
         sys.exit(1)
 
 
+def _layout_model(ctx, param, value):
+    """--layout-model: a published model's name, or a file that is there."""
+    from newspaper_ocr.detectors.as_yolo import AMERICAN_STORIES, PUBLISHED_LAYOUT_MODELS
+    if value is None or value == AMERICAN_STORIES or value in PUBLISHED_LAYOUT_MODELS:
+        return value
+    return click.Path(exists=True, dir_okay=False).convert(value, param, ctx)
+
+
 @click.command(name="run")
 @click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
 @click.option("--outdir", default=None, type=click.Path(file_okay=False),
@@ -500,11 +508,13 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="White out print that two regions show from the crop of one of them, so it is read once (off in the named profiles)")
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
               help="Read mastheads and running headers too, but not page numbers (off in the named profiles)")
-@click.option("--layout-model", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="An ONNX layout model with American Stories' labels to use instead of the published one")
+@click.option("--layout-model", callback=_layout_model, default=None,
+              help="Another layout model: newsprint-layout-yolov8m (downloaded when first used), american-stories "
+                   "(the default), or an ONNX file "
+                   "with American Stories' labels")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
-              help="Keep a layout model's unsure boxes only where little is covered: for the tuned YOLOv8m given as "
-                   "--layout-model (off in the named profiles)")
+              help="Keep a layout model's unsure boxes only where little is covered: for newsprint-layout-yolov8m (on "
+                   "with it, off with any other --layout-model)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")

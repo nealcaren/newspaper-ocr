@@ -77,7 +77,7 @@ class Profile:
     mask_owned: bool = False                    # print two regions show whited out of one's crop (covers mask_nested)
     read_mastheads: bool = False                # mastheads and running headers read, not page numbers
     # another layout model with American Stories' labels; each recorded only where it is set
-    layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
+    layout_model: str = ""                      # its published name or its ONNX file ("": American Stories'; recorded with its sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
     repeats: bool = True                        # print two regions read left in one of them, as check-alto
     # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
@@ -136,7 +136,9 @@ class Profile:
         changed = {k: v for k, v in asdict(self).items() if base is not None and getattr(base, k) != v}
         out = dict(asdict(self), changed=changed)
         if self.layout_model:                              # not where it lies on this machine
-            out["layout_model"] = changed["layout_model"] = self.layout_model_id()
+            out["layout_model"] = self.layout_model_id()
+            if "layout_model" in changed:
+                changed["layout_model"] = out["layout_model"]
         # "reader" as it was before there was another; a server's own settings only where there is one
         for k in ("reader",) if self.reader == "server" else SERVER_SETTINGS:
             del out[k]
@@ -228,4 +230,10 @@ PROFILES = {
 def get(name: str, **overrides) -> Profile:
     if name not in PROFILES:
         raise ValueError(f"unknown profile {name!r}; known: {sorted(PROFILES)}")
+    if "layout_model" in overrides:
+        from newspaper_ocr.detectors.as_yolo import AMERICAN_STORIES, PUBLISHED_LAYOUT_MODELS
+        model = str(overrides["layout_model"] or "")
+        model = overrides["layout_model"] = "" if model == AMERICAN_STORIES else model
+        # the published models need their weak boxes picked; another one gives every box unless that is asked for
+        overrides.setdefault("weak_boxes", model in PUBLISHED_LAYOUT_MODELS)
     return PROFILES[name].with_(**overrides) if overrides else PROFILES[name]
