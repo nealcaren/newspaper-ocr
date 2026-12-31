@@ -3,7 +3,7 @@
 ``newsprint-2026`` is as-reocr's production scheme (``gated/METHODS_hfocr.md``): AS YOLO with boxes kept, ads read,
 American Stories articles with their own headlines masked, 12-px grey crops, GLM-OCR on vLLM (MTP 2,
 ``--max-num-seqs 512``, 384 requests in flight), 1000-px bands, 250-px strip re-reads, the reply capped by crop area,
-implausible text left out, duplicates removed against LoC's words where a page has them, docTR word positions
+implausible text left out, print two boxes read left in one of them, docTR word positions
 (fast_base inside the regions, the 1865-1870 reader pinned).  ``scale`` is the one value set per collection until
 ``auto`` is calibrated: 1 for Chronicling America's JP2s (words ~19 px tall), 2 for Dangerous Press (~15 px; type F1
 against silver 0.803 -> 0.829).
@@ -19,8 +19,7 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "join_boxes", "gaps_first", "mask_owned", "read_mastheads", "layout_model",
-         "weak_boxes")
+ADDED = ("furniture", "page_order", "read_mastheads", "layout_model", "weak_boxes")
 
 
 @dataclass(frozen=True)
@@ -58,23 +57,16 @@ class Profile:
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
-    duplicates: str = "loc"                     # "loc" (pages with LoC ALTO, where repeats is off or no words are
-                                                # placed) or "off"
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
     # added later (last, so positional arguments keep their meaning)
     span_headlines: bool = False                # a headline spans every column that starts right below it
-    mask_nested: bool = False                   # another article's heading inside a box whited out of its crop
     messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
     page_order: bool = False                    # the page's heading first; a wide caption doesn't break the columns
-    # against reading print twice (newspaper_ocr.print_once); each recorded only where it is set
-    join_boxes: bool = False                    # boxes on the same print put together before the layout is made
-    gaps_first: bool = False                    # with join_boxes: columns' gaps found from the boxes as detected
-    mask_owned: bool = False                    # print two regions show whited out of one's crop (covers mask_nested)
     read_mastheads: bool = False                # mastheads and running headers read, not page numbers
     # another layout model with American Stories' labels; each recorded only where it is set
     layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
@@ -91,8 +83,6 @@ class Profile:
             raise ValueError(f'measure_per must be "issue" or "page"; got {self.measure_per!r}')
         if isinstance(self.measure_regions, bool) or not isinstance(self.measure_regions, int) or self.measure_regions < 1:
             raise ValueError(f"measure_regions must be a whole number >= 1; got {self.measure_regions!r}")
-        if self.duplicates not in ("loc", "off"):
-            raise ValueError(f'duplicates must be "loc" or "off"; got {self.duplicates!r}')
         if self.markup not in ("plain", "keep"):
             raise ValueError(f'markup must be "plain" or "keep"; got {self.markup!r}')
         if self.foreign_scripts not in ("all", "cjk", "none"):

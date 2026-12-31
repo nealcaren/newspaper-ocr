@@ -8,9 +8,7 @@ few hundred requests in flight across many pages so the GPU never waits on one p
    per region with the article's own headlines masked (:mod:`.crops`).
 2. **Reading** (the server): each page's crops are sent as soon as it is laid out, up to *pages_in_flight* pages at
    once, so the server's queue stays full (:mod:`.recognizers.server`); docTR work runs in its own threads meanwhile.
-3. **Duplicates**: with ``duplicates="loc"``, text read twice through overlapping boxes is removed against the LoC
-   ALTO beside the image (``<stem>.xml``), where there is one (:mod:`.duplicates`), unless ``repeats`` does it.
-4. **Files** (:mod:`.outputs`): ``<stem>.json`` (site page JSON, written last: a page is done when it exists),
+3. **Files** (:mod:`.outputs`): ``<stem>.json`` (site page JSON, written last: a page is done when it exists),
    ``<stem>.words.json`` (viewer word boxes) and ``<stem>.alto.xml`` (pixel ALTO), at the image's path below
    *input_root* under *outdir*; docTR word positions on the GPU.
 
@@ -303,19 +301,14 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             detector = _DETECTOR[1]
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
-        regions = A.layout(img, detector, span_headlines=profile.span_headlines, join_boxes=profile.join_boxes,
-                           gaps_first=profile.gaps_first, page_order=profile.page_order)
+        regions = A.layout(img, detector, span_headlines=profile.span_headlines, page_order=profile.page_order)
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines,
                           furniture=profile.furniture, mastheads=profile.read_mastheads)
-        owned = None
-        if profile.mask_owned:
-            from newspaper_ocr.print_once import owned_print
-            arts, owned = owned_print(img, arts)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask,
                         mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
-                        reach=profile.reach, mask_nested=profile.mask_nested, owned=owned)
+                        reach=profile.reach)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
@@ -413,13 +406,8 @@ def _cut_crops(p, profile: Profile):
     from newspaper_ocr.crops import crops as cut
     t0 = time.monotonic()
     try:
-        img, owned = load_page(p.source, profile), None
-        if profile.mask_owned:                             # the regions stored are those left: only the masks are new
-            from newspaper_ocr.print_once import owned_print
-            _, owned = owned_print(img, p.articles)
-        c = cut(img, p.articles, pad=profile.pad, mask=profile.mask,
-                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach,
-                mask_nested=profile.mask_nested, owned=owned)
+        c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask,
+                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach)
         for x in c:
             x.region = None
         p.crops = c
@@ -431,14 +419,12 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "mask_neighbours",
-                   "span_headlines", "mask_nested", "furniture", "join_boxes", "gaps_first", "mask_owned", "read_mastheads",
-                   "layout_model", "weak_boxes", "page_order")
+                   "span_headlines", "furniture", "read_mastheads", "layout_model", "weak_boxes", "page_order")
 #: What a layout setting added later meant for shards written before it existed.
-LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "mask_nested": False,
-                 "furniture": False, "join_boxes": False, "gaps_first": False, "mask_owned": False,
-                 "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False}
+LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "furniture": False, "read_mastheads": False,
+                 "layout_model": "", "weak_boxes": False, "page_order": False}
 #: Layout settings since removed, by the value that was the same as not having them: a shard made with another is refused.
-LAYOUT_GONE = {"pad_frac": None}
+LAYOUT_GONE = {"pad_frac": None, "mask_nested": False, "join_boxes": False, "gaps_first": False, "mask_owned": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 
@@ -745,14 +731,6 @@ def _write(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-
-
-def _loc_alto(source: Path):
-    from newspaper_ocr.ndnp import is_alto
-    for x in sorted(source.parent.glob(source.stem + ".*")):
-        if x.suffix.lower() == ".xml" and x.stem == source.stem and is_alto(x):
-            return x
-    return None
 
 
 @dataclass
@@ -1177,9 +1155,8 @@ def _finish_with_words(p, reads, profile, outdir, root, image_source="", alto_su
 
 def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image_source: str = "",
            file_name: str = "") -> tuple[dict, int]:
-    """A read page's outputs (:func:`~newspaper_ocr.outputs.page_outputs`) and how many duplicate tokens were removed:
+    """A read page's outputs (:func:`~newspaper_ocr.outputs.page_outputs`) and how many repeated words were removed:
     the rules on its reads (*mine*, one per crop), then its words placed.  *name* starts its articles' ids."""
-    from newspaper_ocr.duplicates import alto_census
     from newspaper_ocr.outputs import page_outputs
     from newspaper_ocr.verdict import before_words
     by_key = {(c.article, c.box): r for c, r in zip(p.crops, mine)}
@@ -1190,19 +1167,14 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
             # inside a region as DoctrWords keeps a word for it (3 px of tolerance)
             return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                          and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
-    census = None
-    # not where profile.repeats does it: each rule could take the other's copy
-    if (profile.duplicates == "loc" and not (profile.repeats and page_words is not None) and isinstance(p.source, Path)
-            and (alto := _loc_alto(p.source)) is not None):
-        census = alto_census(alto.read_bytes(), *p.size)
-    dup = before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
-                       census=census, trim_spill=profile.trim_spill)
+    before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
+                 trim_spill=profile.trim_spill)
     scale = {"crop_scale": p.scale} if profile.scale == "auto" else {}
     out = page_outputs(img, p.articles, by_key, page_words, article_ids=[f"{name}/a{i}" for i in range(len(p.articles))],
                        page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
                        file_name=file_name, alto_settings=profile.alto_settings(p.scale),
                        describe=profile.blank_descriptions, messages=profile.messages, repeats=profile.repeats)
-    return out, dup + out.pop("repeated", 0)
+    return out, out.pop("repeated", 0)
 
 
 def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):

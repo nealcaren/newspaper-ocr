@@ -57,8 +57,8 @@ def test_an_open_image_has_no_alto_beside_it(run_out, tmp_path):
 
 def test_a_jp2_is_read_small_and_measured_large(run_out, tmp_path):
     Image.new("RGB", (2 * G.SIZE[0], 2 * G.SIZE[1]), "white").save(tmp_path / "big.jp2")
-    small = _pipe(duplicates="off").analyze(tmp_path / "src" / "page_01.png")
-    big = _pipe(duplicates="off").analyze(tmp_path / "big.jp2")
+    small = _pipe().analyze(tmp_path / "src" / "page_01.png")
+    big = _pipe().analyze(tmp_path / "big.jp2")
     assert (big.width, big.height) == big.image.size == (2 * G.SIZE[0], 2 * G.SIZE[1])
     assert [r.text for r in big.regions] == [r.text for r in small.regions]
 

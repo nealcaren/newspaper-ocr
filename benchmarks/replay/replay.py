@@ -6,7 +6,7 @@ GPU, server, page images or downloads, and must write exactly the files that wer
 
     # on the GPU node, with the profile's server up
     python replay.py record e15/*.jp2 --input-root e15 --out rec/e15 --server http://localhost:8000/v1
-    python replay.py record --from-parquet dp.parquet --scale 2 --duplicates off --out rec/dp47 --server ...
+    python replay.py record --from-parquet dp.parquet --scale 2 --out rec/dp47 --server ...
     # anywhere, on the code under test (PYTHONPATH=<checkout>/src)
     python replay.py check rec/e15 rec/dp47
 
@@ -19,7 +19,7 @@ loops).  That needs ``full.parquet``, and the Pillow version of the recording, w
 
 A recording is a folder: ``meta.json``, ``pages.parquet`` (layouts, with a key for each crop), ``reads.json.gz``,
 ``words.json.gz`` and ``calls.json.gz`` (the regions they were asked for),
-``alto/`` (the LoC ALTO beside the images, if any), ``expected/``, and for ``--requests``
+``expected/``, and for ``--requests``
 ``replies.json.gz`` and ``full.parquet`` (the crops, ~1.5 MB a page: leave it out when sharing the rest).
 """
 from __future__ import annotations
@@ -241,13 +241,6 @@ def record(out, pages=(), *, parquet=None, input_root=None, url="http://localhos
     counts = runner.write_crops(pages, out / "full.parquet", prof, input_root=input_root, workers=workers,
                                 detector=detector, parquet=parquet, max_error_share=0)
     sizes = _slim(out / "full.parquet", out / "pages.parquet")
-    (out / "alto").mkdir()
-    for p in pages:
-        alto = runner._loc_alto(p)
-        if alto is not None:
-            to = (out / "alto" / runner._page_rel(p, input_root)).with_suffix(".xml")
-            to.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(alto, to)
     if words is None:
         from newspaper_ocr.word_geometry import DoctrWords
         words = DoctrWords(det_arch=prof.det_arch, reco_arch=prof.reco_arch, scope=prof.word_scope)
@@ -276,6 +269,7 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
     from newspaper_ocr import runner
     rec = Path(rec)
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
+    meta["settings"].pop("duplicates", None)               # a setting since removed, in older recordings
     sizes = meta["sizes"]
     saved = _load(rec / "words.json.gz")
     if not (rec / "calls.json.gz").exists():
@@ -283,7 +277,7 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
     calls = _load(rec / "calls.json.gz")
     with tempfile.TemporaryDirectory() as tmp:
         new = Path(keep) if keep else Path(tmp) / "new"
-        root = (rec / "alto").resolve()
+        root = rec.resolve()
 
         def blank(source, profile):                        # only the size is used: the words are recorded
             rel = source.rel if isinstance(source, runner.PageRef) else Path(source).resolve().relative_to(root).as_posix()
@@ -328,7 +322,6 @@ def main(argv=None) -> int:
     r.add_argument("--out", required=True)
     r.add_argument("--server", default="http://localhost:8000/v1")
     r.add_argument("--scale", type=int, default=1)
-    r.add_argument("--duplicates", choices=("loc", "off"), default="loc")
     r.add_argument("--workers", type=int, default=4)
     c = sub.add_parser("check")
     c.add_argument("recordings", nargs="+")
@@ -340,7 +333,7 @@ def main(argv=None) -> int:
         if bool(a.pages) == bool(a.from_parquet):
             ap.error("give page images or --from-parquet")
         meta = record(a.out, a.pages, parquet=a.from_parquet, input_root=a.input_root, url=a.server,
-                      settings=dict(scale=a.scale, duplicates=a.duplicates), workers=a.workers)
+                      settings=dict(scale=a.scale), workers=a.workers)
         print(f"{a.out}: {meta['pages']} pages, {meta['regions']} regions, {meta['failed_reads']} failed reads")
         a.recordings, a.requests, a.keep, a.update = [a.out], False, None, False
     elif a.keep and len(a.recordings) > 1:

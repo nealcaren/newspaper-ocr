@@ -850,15 +850,14 @@ unaffected. vLLM's batch-invariant mode (`VLLM_BATCH_INVARIANT=1`) removes it at
 
 `newspaper-ocr run` runs `newsprint-2026`, as-reocr's production scheme for Chronicling America and Dangerous Press
 (issue #110). It doesn't use `Pipeline`. The code is in `newspaper_ocr.runner`, `.profiles`, `.crops`,
-`.recognizers.server`, `.recognizers.local`, `.verdict`, `.duplicates`, `.outputs` and `.fixes`. (This command was `newspaper-ocr scheme` and the
+`.recognizers.server`, `.recognizers.local`, `.verdict`, `.outputs` and `.fixes`. (This command was `newspaper-ocr scheme` and the
 modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still work for now, with a
 `DeprecationWarning` on the old imports, so Python run with `-W error` needs the new ones.) What it does:
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
 - implausible text left out
-- print two regions read left in one of them; with that off (or no word positions), duplicates removed against the LoC
-  ALTO beside an image
+- print two regions read left in one of them (not with `--no-words`)
 - docTR word positions
 
 For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
@@ -869,7 +868,7 @@ newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ --ser
     --shard 3/50 --skip-existing --log out/log-3.jsonl      # --scale 2 for Dangerous Press
 ```
 
-Every output records the profile, its version and any value changed on the command line (`--scale`, `--duplicates`,
+Every output records the profile, its version and any value changed on the command line (`--scale`,
 `--concurrency`). **Scale.** The profile reads crops at 1×. Low-resolution collections like Dangerous Press (pages about 2,100 px wide, body type about 15 px tall) should use `--scale 2` (+2.6 type F1 on DP), or `--scale auto` once its measurement is fast enough. `--scale auto` enlarges a page's crops 2× when the median height of its docTR words (3+ characters) is under 17 px. The height is measured during layout, on the CPU: docTR detection alone (word boxes at least 1.5× as wide as tall; no recognizer) on windows of up to 1024 px square of the page's 3 largest article regions (ads and display blocks read larger type), once per issue folder (`measure_per`), in `--measure-workers` processes of their own (2). Layout workers are single-threaded at about 2.4 GB each, and `--layout-only` warns when workers × memory exceeds the Slurm job's limit. It travels with the page and in crop shards, so the GPU side reads straight away. Shards made without heights fall back to detecting each page on the GPU before reading. This is provisional: it rests on Dangerous Press (~15 px, +2.6 F1 at 2×) and the 1865–1890 E15 pages (~19 px, +0.2 points for 2.2× the reading time). JPEG 2000 pages are read at reduce 1 (`jp2_reduce`), and all coordinates are in that image's
 pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs less 4). Pages stream:
 - each page's crops go to the server as soon as its layout is done
@@ -937,7 +936,7 @@ Pages can also come from Hugging Face image shards (`--from-parquet SHARD.parque
 path). The dataset path names the outputs, so Dangerous Press drops into its site layout:
 
 ```bash
-newspaper-ocr run --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto --duplicates off \
+newspaper-ocr run --from-parquet src/shard_0012.parquet --outdir OUT/site --scale auto \
     --alto-suffix .xml --image-source hf://NealCaren/newspaper-pages/ --doctr-workers 4 --skip-existing
 ```
 
@@ -952,7 +951,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `mask_neighbours`, `span_headlines`, `mask_nested`, `furniture`, `join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `mask_neighbours`, `span_headlines`, `furniture`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -965,38 +964,15 @@ but can't take in the first line below it. On Dangerous Press (47 silver pages, 
 and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
 before this read as unmasked, so `--no-mask-neighbours` to use them.
 
-**Headings inside other boxes** (`mask_nested`, off until tested on more pages; `--mask-nested`): an article's own
-headlines are whited out of its box's crop, but a headline or byline that joined another article, or that lies in an ad,
-was read from its own crop and again with the box around it. With this on, it is whited out of the larger box's crop.
-It applies to a heading with at least 80% of its box inside an article or ad box 1.3 times its size or more, and only
-when its edges appear to run through blank paper: blanking a box that cuts through a line or a word would lose it, so
-those, and headings that are very faint or on a dark ground, are left, for `check-alto` to find the repeat in the finished text. The check can
-still be fooled: by an edge in a very wide gap between two letters, by print faded on one side only, or by light print
-on a grey ground with a dark rule in it. Duplicate removal doesn't know what was whited out, so in an ad it can take a
-heading's words out of a sentence that repeats them. As with an article's own headlines, the text is then read only from the heading's own crop: if that read comes
-back empty, the heading is lost. The heading keeps its own
-place in the reading order and leaves the box's text. Article boxes inside other boxes are not touched. It changes the
-crops, so crop shards must be made with the same value.
+**Mastheads and running headers** (`read_mastheads`, off; `--read-mastheads`): they are read, each an article of its
+own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
+It changes the articles and crops, so crop shards must be made with the same value.
 
-**Print in two boxes** (`join_boxes`, `gaps_first`, `mask_owned`, `read_mastheads`; all off until tested on more
-newspapers): the layout keeps every box as detected, so print inside two of them is read twice. Four settings, each its
-own, for use together:
-
-- `join_boxes` (`--join-boxes`): of two article, ad, table or caption boxes, the smaller goes when 70% of it is inside
-  the larger, which grows to take in what stuck out (not over the next column, nor over a third box). The smaller of
-  two heading boxes goes when 80% of it is inside the larger.
-- `gaps_first` (`--gaps-first`): the gaps the layout fills in columns are found from the boxes as detected. Without it, a
-  box that `join_boxes` takes out can be the one that showed how wide a column is, and the gap under it is then filled
-  too narrow and cuts off the lines. It does nothing without `join_boxes`.
-- `mask_owned` (`--mask-owned`): print that two regions still share is whited out of one's crop, where the cut runs
-  through blank paper (elsewhere both keep it). A filled gap gives way to a detected box, a body to a heading, and a
-  larger box to a smaller one; a region with under 4% of its ink left goes. It does what `mask_nested` does, by its own
-  test of the edges, so `mask_nested` adds nothing to it.
-- `read_mastheads` (`--read-mastheads`): mastheads and running headers are read, each an article of its own; page numbers
-  aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
-
-They need only the boxes and the page image, never LoC's words. They change the articles and crops, so crop shards must
-be made with the same values. An output records those that are on.
+**Print in two boxes**: the layout keeps every box as detected, so print inside two of them is read twice, and the
+repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
+`--no-words`. The settings that worked on the boxes and crops instead (`join_boxes`, `gaps_first`, `mask_owned`,
+`mask_nested`), and the rule that used LoC's words (`duplicates`), are gone: with this one on, the settings
+added almost nothing, and LoC's words found fewer repeats.
 
 **Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
 YOLO model that has American Stories' labels; a file with other labels is refused. A YOLO checkpoint becomes such a file
@@ -1006,8 +982,7 @@ of its sha256, not its path, so the CPU and GPU halves can keep it in different 
 `weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are those
 of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
 0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
-the boxes kept so far and it holds more than half of none of them. With `mask_owned`, a weak box gives way to a sure
-one whatever their sizes. Without `weak_boxes` the tuned model's boxes overlap far too much. The published model has
+the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap far too much. The published model has
 other confidences, so don't use `weak_boxes` with it. With it on, a column over 70% of the page's height isn't looked
 at a second time, as in the trial that measured these values.
 
@@ -1117,7 +1092,7 @@ all its pages sound.
 
 ```bash
 # once: what to read, and the `run` settings (after --) that every worker must share
-newspaper-ocr queue init Q --files-from pages.txt --pages-per-shard 2000 -- --scale 2 --duplicates off
+newspaper-ocr queue init Q --files-from pages.txt --pages-per-shard 2000 -- --scale 2
 # CPU jobs, as many as you like: layout and crops
 newspaper-ocr queue layout Q --input-root pages/ --crops crops/ -- --workers 14
 # one per GPU, beside its own vLLM: take shards whose crops are there, until none is left
