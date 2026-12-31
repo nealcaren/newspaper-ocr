@@ -9,7 +9,6 @@ import test_verdict_golden as G
 
 from newspaper_ocr import verdict
 from newspaper_ocr import crops as articles
-from newspaper_ocr import fixes
 from newspaper_ocr.word_geometry import has_wordfreq
 
 pytest.importorskip("pyarrow")
@@ -33,7 +32,7 @@ def rec(tmp_path, monkeypatch):
     meta = R.record(tmp_path / "rec", [src / "page_01.png"], input_root=tmp_path / "src", workers=0,
                     detector=G.Layout(), reader=G.Server(concurrency=2), words=G.Words())
     assert (meta["pages"], meta["regions"], meta["failed_reads"]) == (1, len(G.REGIONS), 1)
-    shutil.rmtree(tmp_path / "src")                            # a replay needs neither the images nor their ALTO
+    shutil.rmtree(tmp_path / "src")                            # a replay needs no images
     return tmp_path / "rec"
 
 
@@ -41,13 +40,23 @@ def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
     assert R.check(rec) == []
     doc = json.loads((rec / "expected" / "default" / "sn1" / "page_01.json").read_text(encoding="utf-8"))
     assert any("repeat" in r.get("fixes", []) for r in doc["regions"])
-    assert (rec / "alto" / "sn1" / "page_01.xml").exists()     # the LoC ALTO came along
     (rec / "full.parquet").rename(rec / "away")                # not needed without --requests
     assert R.main(["check", str(rec)]) == 0
     monkeypatch.setattr(verdict, "implausible", lambda *a: False)
     diff = R.check(rec)
     assert diff and all("page_01" in f for f in diff)
     assert R.main(["check", str(rec)]) == 1
+
+
+def test_an_older_recording_with_a_setting_since_removed(rec):
+    meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
+    meta["settings"] |= dict(duplicates="off", mask_nested=False, join_boxes=False, gaps_first=False, mask_owned=False)
+    (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert R.check(rec) == []
+    meta["settings"]["mask_owned"] = True                               # its crops were cut otherwise
+    (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="mask_owned"):
+        R.check(rec)
 
 
 def test_words_when_a_rule_blanks_more_or_less(rec, monkeypatch, capsys):

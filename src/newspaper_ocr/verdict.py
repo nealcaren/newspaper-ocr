@@ -6,16 +6,16 @@ A scheme page goes through them in two phases, around word placement:
 
 1. ``plain``: GLM's markdown and LaTeX to plain text (:func:`~newspaper_ocr.markup.to_plain`)
 2. ``foreign_script`` / ``foreign_strip``: a foreign script on a Latin page (:func:`foreign_fixes`)
-3. ``duplicates:n=N``: text read twice through overlapping boxes (:mod:`newspaper_ocr.duplicates`)
-4. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
-5. ``implausible``: more text than the crop can hold (:func:`implausible`)
+3. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
+4. ``implausible``: more text than the crop can hold (:func:`implausible`)
 
 **After words**, for the rules that need to know what docTR saw:
 
-6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
-8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO)
-9. the ``overfull`` flag (:func:`overfull`), from the text that is left
+5. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
+6. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+7. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
+   ``repeats``, in :mod:`newspaper_ocr.fixes`, comes after it)
+8. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -42,7 +42,6 @@ printed caption has them).  Such a region gets status ``described`` and no text,
 from __future__ import annotations
 
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 
 from newspaper_ocr import messages
@@ -240,12 +239,11 @@ def _change(read, text: str, fix: str, raw: str | None = None) -> None:
     read.text = text
 
 
-def before_words(articles: list[list], reads: dict, *, markup: str = "keep", foreign_scripts="none", census=None,
-                 trim_spill: bool = False) -> int:
-    """The rules that run on a page's reads before its words are placed (1 to 4 of the module docstring), applied to
+def before_words(articles: list[list], reads: dict, *, markup: str = "keep", foreign_scripts="none",
+                 trim_spill: bool = False) -> None:
+    """The rules that run on a page's reads before its words are placed (1 to 3 of the module docstring), applied to
     *reads* ({(article, box): :class:`~newspaper_ocr.recognizers.server.Read`}) in place.  *markup*,
-    *foreign_scripts* and *trim_spill* are the profile's settings; *census* is the page's printed words for the
-    duplicates rule, or None to leave it out.  Returns how many duplicate tokens were removed."""
+    *foreign_scripts* and *trim_spill* are the profile's settings."""
     if markup == "plain":                          # GLM's markdown and LaTeX to plain text, as the page command
         from newspaper_ocr.markup import to_plain
         for r in reads.values():
@@ -255,17 +253,6 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
-    dup = 0
-    if census:
-        from newspaper_ocr.duplicates import remove_duplicates
-        texts, found = remove_duplicates(articles, {k: r.text for k, r in reads.items()}, census)
-        removed = Counter()
-        for x in found["runs"]:
-            removed[x["key"]] += x["tokens"]
-        for k, r in reads.items():
-            if texts[k] != r.text:
-                _change(r, texts[k], f"duplicates:n={removed[k]}")
-        dup = sum(x["tokens"] for x in found["runs"])
     if trim_spill:                                 # a heading's spill of the line below it
         keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
@@ -273,7 +260,6 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
                 for k, g in zip(keys, (g for art in articles for g in art))]
         for i, k in find_spills(regs).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
-    return dup
 
 
 @dataclass

@@ -51,7 +51,7 @@ def queue():
     """Share a large run out to many GPUs, each worker taking the next shard nobody has.
 
     \b
-      newspaper-ocr queue init Q --files-from pages.txt -- --scale 2 --duplicates off
+      newspaper-ocr queue init Q --files-from pages.txt -- --scale 2
       newspaper-ocr queue layout Q --input-root pages/ --crops crops/ -- --workers 8       # CPU jobs, as many as you like
       newspaper-ocr queue work Q --input-root pages/ --crops crops/ --outdir out/ -- --doctr-workers 4     # one per GPU
       newspaper-ocr queue status Q

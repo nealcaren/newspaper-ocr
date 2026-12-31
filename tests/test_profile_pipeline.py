@@ -48,17 +48,17 @@ def test_reads_a_page_as_run_does(run_out, tmp_path):
     assert _pipe().ocr(page) == "\n\n".join(r["text"] for r in doc["regions"] if r["text"])
 
 
-def test_an_open_image_has_no_alto_beside_it(run_out, tmp_path):
+def test_an_open_image_with_repeats_off(run_out, tmp_path):
     with Image.open(tmp_path / "src" / "page_01.png") as im:
         layout = _pipe(repeats=False).analyze(im.convert("L"))
-    assert sum(G.DOUBLED in r.text for r in layout.regions) == 2            # nothing to tell the double from
+    assert sum(G.DOUBLED in r.text for r in layout.regions) == 2            # the double stays
     assert (layout.width, layout.height) == G.SIZE and layout.image.mode == "RGB"
 
 
 def test_a_jp2_is_read_small_and_measured_large(run_out, tmp_path):
     Image.new("RGB", (2 * G.SIZE[0], 2 * G.SIZE[1]), "white").save(tmp_path / "big.jp2")
-    small = _pipe(duplicates="off").analyze(tmp_path / "src" / "page_01.png")
-    big = _pipe(duplicates="off").analyze(tmp_path / "big.jp2")
+    small = _pipe().analyze(tmp_path / "src" / "page_01.png")
+    big = _pipe().analyze(tmp_path / "big.jp2")
     assert (big.width, big.height) == big.image.size == (2 * G.SIZE[0], 2 * G.SIZE[1])
     assert [r.text for r in big.regions] == [r.text for r in small.regions]
 
