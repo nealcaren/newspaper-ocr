@@ -857,7 +857,8 @@ modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
 - implausible text left out; numbers that count on for 80 or more left out where docTR did not read them
-- duplicates removed against the LoC ALTO beside an image
+- print two regions read left in one of them; with that off (or no word positions), duplicates removed against the LoC
+  ALTO beside an image
 - docTR word positions
 
 For each page it writes the site JSON, the viewer's `words.json` and pixel ALTO.
@@ -1035,13 +1036,19 @@ layouts; a blind AI check of the scans preferred the new order in 53, the old in
 mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
-does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
+does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
+read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
 trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
+- `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
+  page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
+  keeps words that are whole lines of the box around it, which loses them, and otherwise gives them up. A failed read is
+  no copy, and an article isn't compared with its own headings, which its crop leaves out. A region left with nothing is blanked, with status `repeat`; the
+  raw read stays in `raw_text`. It needs word positions, so not with `--no-words`.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
 
@@ -1414,7 +1421,9 @@ of a picture alone ("The image shows two people walking") are left, because a ca
 they are normally listed as suspects.
 
 **Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
-Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more. The
+Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more in
+the same order where the other block has something printed at half their places. A line with a number
+stays where the other block has another number, unless the word detector supports only the other. The
 larger box keeps them, unless it is much wider than the other and the smaller one holds a full column's width of text:
 a box across columns is often read row by row, so there the column's copy is the better one. Words only one block has
 stay where they are. The format doesn't change: blocks that lost nothing are written byte for byte as they were, IDs

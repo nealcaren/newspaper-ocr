@@ -40,7 +40,8 @@ def rec(tmp_path, monkeypatch):
 def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
     assert R.check(rec) == []
     doc = json.loads((rec / "expected" / "default" / "sn1" / "page_01.json").read_text(encoding="utf-8"))
-    assert any("duplicates:n=3" in r.get("fixes", []) for r in doc["regions"])       # the LoC ALTO came along
+    assert any("repeat" in r.get("fixes", []) for r in doc["regions"])
+    assert (rec / "alto" / "sn1" / "page_01.xml").exists()     # the LoC ALTO came along
     (rec / "full.parquet").rename(rec / "away")                # not needed without --requests
     assert R.main(["check", str(rec)]) == 0
     monkeypatch.setattr(verdict, "implausible", lambda *a: False)

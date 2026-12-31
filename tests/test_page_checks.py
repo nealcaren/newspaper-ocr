@@ -344,3 +344,25 @@ def test_check_files_logs_messages_with_their_page(tmp_path):
     assert tot["messages"] == 11 and rec["file"] == "paper/1920/1920-05-01/page_02.xml"
     assert [(m["block"], m["text"]) for m in rec["messages"]] == [("TB.2", [BLURRY])]
     assert BLURRY.split()[2] not in (tmp_path / "out/paper/1920/1920-05-01/page_02.xml").read_text()
+
+
+def test_print_in_another_order_is_not_a_repeat():
+    """Phrases of a notice that stand elsewhere in the larger box, one here and one there, are print of its own."""
+    lots = ["one lot of land known as", "part of the Stewart farm and", "bounded by lands of John Hill",
+            "sold on the first Monday next"]
+    mine = ["one lot of land sold on", "the first part of the Stewart"]
+    xml = _alto(_region(lots * 2, 100, 100), _region(mine, 100, 285, height=8))
+    assert _blocks(remove_repeats(xml)[0])["TB.2"] == " ".join(mine)
+    # the same words in the larger box's order, though at another height, are a repeat
+    xml = _alto(_region(lots * 2, 100, 100), _region(lots[1:3], 100, 285, height=8))
+    assert "TB.2" not in _blocks(remove_repeats(xml)[0])
+
+
+def test_a_number_the_detector_read_does_not_go_for_another():
+    rows = ["a good house and lot on", "Main street for $360 cash down", "apply to the owner at once"]
+    right = [rows[0], rows[1].replace("$360", "$300"), rows[2]]
+    clean = _blocks(remove_repeats(_alto(_region(rows, 100, 100), _region(right[:2], 100, 100)))[0])
+    assert clean == {"TB.1": " ".join(rows), "TB.2": right[1]}
+    # read by the model alone it is a misreading, and goes
+    other = _region(right[:2], 100, 100, wc=0.8)
+    assert list(_blocks(remove_repeats(_alto(_region(rows, 100, 100), other))[0])) == ["TB.1"]
