@@ -1128,3 +1128,20 @@ def test_page_order_keeps_every_box():
             boxes.append((int(x), int(y), int(x + w), int(y + h), str(rng.choice(labels))))
         for keep in ("keep", "merge"):
             assert sorted(_paged(boxes, overlaps=keep)) == list(range(n))
+
+
+def test_the_gap_under_a_wide_ad_keeps_the_columns_full_width():
+    """Three columns.  A two-column ad on top holds a one-column box, the only one that shows how wide the middle
+    column is; under it only a narrow heading was found."""
+    page = Image.new("RGB", (1500, 2000), "white")
+    for c in range(3):
+        for y in range(60, 1927, 24):
+            for x in range(60 + c * 480, 457 + c * 480, 6):
+                page.paste((30, 30, 30), (x, y, x + 3, y + 13))
+    boxes = [("cartoon_or_advertisement", 50, 50, 1015, 400), ("article", 530, 60, 1015, 395),
+             ("headline", 640, 420, 900, 460), ("article", 50, 415, 535, 1000), ("article", 50, 1005, 535, 1950),
+             ("article", 1010, 50, 1500, 900), ("article", 1010, 905, 1500, 1950)]
+    regions = [Region(bbox=BBox(*b), image=None, label=label, confidence=1.0) for label, *b in boxes]
+    layout = PageLayout(image=page, regions=regions, width=1500, height=2000)
+    got = [g.bbox.to_tuple() for g in LayoutProcessor(overlaps="keep").process(layout).regions if g.source == "gap"]
+    assert got == [(530, 460, 1015, 1950)]

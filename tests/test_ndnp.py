@@ -434,13 +434,6 @@ def test_with_the_ndnp_profile(tmp_path, monkeypatch):
     assert profiles.get("ndnp-2026", furniture=False).settings()["changed"] == {"furniture": False}
 
 
-def test_an_old_page_without_a_size_has_no_census():
-    from newspaper_ocr.duplicates import alto_census
-    old = _old_alto(2400, 3600)
-    assert [w.text for w in alto_census(old.encode(), 600, 900)] == ["Tobacco"]
-    assert alto_census(old.replace(' WIDTH="2400" HEIGHT="3600"', "").encode(), 600, 900) == []
-
-
 def test_a_dead_server_stops_the_batch(tmp_path):
     from newspaper_ocr.recognizers.server import ServerFailing
     src, log = tmp_path / "batch", tmp_path / "log.jsonl"

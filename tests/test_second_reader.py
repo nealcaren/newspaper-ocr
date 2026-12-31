@@ -296,3 +296,12 @@ def test_answers_cut_off_dont_stop_the_run(tmp_path):
     fake.read_all = lambda jpegs, *a, **k: [Read("", ["truncated:0"]) for _ in jpegs]
     n = S.reread_tree(site, tmp_path, fake)
     assert (n["pages"], n["failed"], n["unanswered"], n["reread"]) == (31, 31, 0, 0)
+
+
+@pytest.mark.parametrize("name", ["mask_owned", "mask_nested"])
+def test_pages_cut_with_a_setting_since_removed_are_refused(name):
+    doc = {"pipeline": {"profile": "newsprint-2026", "settings": {name: False}}, "regions": []}
+    assert S._page_profile(doc).name == "newsprint-2026"
+    doc["pipeline"]["settings"][name] = True
+    with pytest.raises(ValueError, match=name):
+        S._page_profile(doc)

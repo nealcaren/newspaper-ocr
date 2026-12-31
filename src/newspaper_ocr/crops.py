@@ -87,13 +87,12 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     return arts
 
 
-def layout(image, detector=None, processor=None, span_headlines: bool = False, join_boxes: bool = False,
-           gaps_first: bool = False, page_order: bool = False):
+def layout(image, detector=None, processor=None, *, span_headlines: bool = False, join_boxes: bool = False,
+           page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
     (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
     *page_order* are the default processor's.  With *join_boxes*, boxes on the same print are put together first
-    (:func:`~newspaper_ocr.print_once.join_boxes`); with *gaps_first* too, the gaps in columns are those of the boxes as
-    detected, so that taking a box out can't make a gap narrower, shorter, or lose it."""
+    (:func:`~newspaper_ocr.print_once.join_boxes`)."""
     if detector is None:
         from newspaper_ocr.detectors.as_yolo import AsYoloDetector
         detector = AsYoloDetector(skip_lines=True)
@@ -101,15 +100,10 @@ def layout(image, detector=None, processor=None, span_headlines: bool = False, j
         from newspaper_ocr.layout_processor import LayoutProcessor
         processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines, page_order=page_order)
     found = detector.detect(image)
-    if not join_boxes:
-        return processor.process(found).regions
-    from dataclasses import replace
-    from newspaper_ocr.print_once import join_boxes as join
-    joined = replace(found, regions=join(found.regions, found.width, found.height, found.image))
-    if not gaps_first:
-        return processor.process(joined).regions
-    gaps = [g for g in processor.process(replace(found, regions=list(found.regions))).regions if g.source == "gap"]
-    return processor.process(joined, gaps=gaps).regions
+    if join_boxes:
+        from newspaper_ocr.print_once import join_boxes as join
+        found.regions = join(found.regions, found.width, found.height, found.image)
+    return processor.process(found).regions
 
 
 def kind(label: str) -> str:
@@ -163,7 +157,7 @@ class Crop:
     jpeg: bytes
 
 
-#: :func:`nested_headings`: a heading is inside a box when this share of its area is...
+#: :func:`nested_furniture`: a page number is inside a box when this share of its area is...
 NESTED_INSIDE = 0.8
 #: ...the box is at least this many times its size...
 NESTED_LARGER = 1.3
@@ -173,10 +167,10 @@ NESTED_EDGE_INK = 0.005
 
 
 def _clean_edges(page, box, region) -> bool:
-    """Whether a heading's box cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
+    """Whether a small box (a page number's) cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
     must run together within 3 px of the top edge and of the bottom one.  Beside it a strip a third of its height (4 to
     24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is
-    told from the paper by the heading's own contrast, so faded print counts; a heading too faint to tell, printed light
+    told from the paper by the box's own contrast, so faded print counts; a box too faint to tell, printed light
     on dark, or on a ground darker than the page's paper is never clean."""
     import numpy as np
     x0, x1 = max(0, box.x0), min(page.width, box.x1)
@@ -205,16 +199,16 @@ def _clean_edges(page, box, region) -> bool:
                for strip in (beside[:, :x0 - left], beside[:, x1 - left:]))
 
 
-def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
-    """The boxes among *others* (regions of other articles) that are headlines or bylines inside *region*, an article
-    or ad box (or a page number or running header inside a masthead): each is read from its own crop, so *region*'s
-    would read it a second time.  Only a heading whose edges
-    are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
-    inner = HEADS if region.label in ("article", AD) else FURNITURE if region.label in FURNITURE else ()
+def nested_furniture(page, region, others) -> list[tuple[int, int, int, int]]:
+    """The boxes among *others* (regions of other articles) that are page numbers, running headers or mastheads inside
+    *region*, itself one of these (else none): each is read from its own crop, so *region*'s would read it a second time.  Only one
+    whose edges are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
+    if region.label not in FURNITURE:
+        return []
     b, out = region.bbox, []
     size = (b.x1 - b.x0) * (b.y1 - b.y0)
     for h in others:
-        if h.label not in inner:
+        if h.label not in FURNITURE:
             continue
         c = h.bbox
         area = max(1, (c.x1 - c.x0) * (c.y1 - c.y0))
@@ -225,18 +219,14 @@ def nested_headings(page, region, others) -> list[tuple[int, int, int, int]]:
 
 
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
-          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150,
-          mask_nested: bool = False, owned: dict | None = None, only=None) -> list[Crop]:
+          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150, *, only=None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
     inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
     With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
     (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there.
-    With *mask_nested*, a headline or byline of another article that lies inside an article or ad box is whited out of
-    that box's crop too (:func:`nested_headings`), so it is read once, from its own crop.
-    With *owned* (:func:`~newspaper_ocr.print_once.owned_print`), what it gives each region is whited out of its crop
-    instead: those headings and any other print that another region reads.
+    A page number or running header inside a masthead is whited out of the masthead's crop (:func:`nested_furniture`).
     *only* (a test on a region) leaves out the crops of the others."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
@@ -256,10 +246,7 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
             if g.label == "article":
                 heads += [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in moved.get(id(g), ())
                           if not any(h is x for x in art)]
-            if owned is not None:
-                heads += owned.get(id(g), [])
-            elif mask_nested or g.label in FURNITURE:
-                heads += nested_headings(page, g, (h for other in articles if other is not art for h in other))
+            heads += nested_furniture(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
                                                                 neighbours=others)))

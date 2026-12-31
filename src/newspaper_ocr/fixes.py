@@ -524,7 +524,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         alto = without(alto, gone_from) if gone_from else alto
         gone_from.clear()
     if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
-        blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
+        blocks = _alto_blocks(alto)                  # from what the rules above left; only repeats come later
         region_of = {b: i for i, b in block_of.items()}
         pictures = {b: regions[i].get("text") for i, b in block_of.items() if regions[i].get("label") in PICTURE_LABELS}
         found = verdict.message_spans(alto, pictures, counting,
