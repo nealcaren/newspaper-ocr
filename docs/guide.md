@@ -1085,16 +1085,17 @@ a word. The second reading is in `second_read`; where words went, the text as it
 nothing left has the status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places. A
 failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
 need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
-don't have the same words is left alone and counted as an error.
+don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
+reading failed or a page was left alone; run it again to try those once more.
 
 Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
 damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
 
-| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,418 before) |
+| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,540 before) |
 |---|---|---|---|
-| 0.5 | 3.1 s | 6.8 s | 1,254 |
-| 0.75 | not timed | not timed | 1,485 |
-| 1.0 | 2.2 s | not timed | 3,568 |
+| 0.5 | 3.1 s | 6.8 s | 1,265 |
+| 0.75 | not timed | not timed | 1,499 |
+| 1.0 | 2.2 s | not timed | 3,592 |
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 
