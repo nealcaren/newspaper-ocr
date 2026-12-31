@@ -44,7 +44,7 @@ STRAY = "The steamer船 Dallas left the wharf at noon with forty passengers"
 CHATTER = "This image contains no text."
 INVENTED = "An invented paragraph of fluent text on a speck of dirt."
 DOUBLED = "MARKET REPORT TODAY"
-#: Three rules change this one, so the saved ``fixes`` hold their order: markup, foreign script, duplicates.
+#: Three rules change this one, so the saved ``fixes`` hold their order: markup, foreign script, repeat.
 TABLE = DOUBLED + "\n**Wheat** closed higher船 and corn was steady at the close"
 
 #: name: (label, box, reply; None: the request fails).  Every width differs: the server knows a crop by it.
@@ -110,12 +110,7 @@ class Server(ServerReader):
 
 
 def write_source(src: Path) -> None:
-    """The page image, with the LoC ALTO of its market headline beside it."""
     Image.new("RGB", SIZE, "white").save(src / "page_01.png")
-    strings = "".join(f'<String CONTENT="{d.text}" HPOS="{d.x0}" VPOS="{d.y0}" WIDTH="{d.x1 - d.x0}" '
-                      f'HEIGHT="{d.y1 - d.y0}"/>' for d in DETECTED if d.text in DOUBLED.split())
-    (src / "page_01.xml").write_text(f'<alto><Layout><Page WIDTH="{SIZE[0]}" HEIGHT="{SIZE[1]}"><PrintSpace><TextBlock>'
-                                     f"<TextLine>{strings}</TextLine></TextBlock></PrintSpace></Page></Layout></alto>")
 
 
 def _read(tmp_path, monkeypatch, **settings) -> Path:
@@ -130,7 +125,7 @@ def _read(tmp_path, monkeypatch, **settings) -> Path:
     out = tmp_path / "out"
     s = runner.run([src / "page_01.png"], out, P.get("newsprint-2026", **settings), workers=0, detector=Layout(),
                    reader=Server(concurrency=2), words=Words())
-    assert s.counts == {"ok": 1}
+    assert s.counts == {"ok": 1} and s.dup_tokens == (3 if settings.get("repeats", True) else 0)
     return out
 
 
@@ -180,7 +175,7 @@ def _by_raw(out: Path) -> dict:
     return {r.get("raw_text") or r["text"]: r for r in doc["regions"]}
 
 
-OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False,
+OFF = dict(markup="keep", foreign_scripts="none", trim_spill=False, messages=False,
            repeats=False)
 needs_wordfreq = pytest.mark.skipif(not has_wordfreq(), reason="needs wordfreq")
 
@@ -208,20 +203,6 @@ def test_every_rule_on(tmp_path, monkeypatch):
     r = _by_raw(out)
     assert (r[DESCRIBED]["status"], r[DESCRIBED]["text"]) == ("described", "")
     _compare("all_rules", out)
-
-
-@needs_wordfreq
-def test_only_one_rule_takes_a_double(tmp_path, monkeypatch):
-    """LoC's words are used only where `repeats` is off: each rule could take the copy the other left."""
-    for name, change, fix in (("a", dict(), "repeat"), ("b", dict(duplicates="off"), "repeat"),
-                              ("c", dict(repeats=False), "duplicates:n=3")):
-        (tmp_path / name).mkdir()
-        with monkeypatch.context() as m:
-            out = _read(tmp_path / name, m, **change)
-        _consistent(out)
-        r = _by_raw(out)
-        assert r[DOUBLED]["text"] == DOUBLED and "fixes" not in r[DOUBLED]           # the heading keeps its words
-        assert r[TABLE]["fixes"] == ["plain", "foreign_strip", fix] and DOUBLED not in r[TABLE]["text"]
 
 
 @needs_wordfreq

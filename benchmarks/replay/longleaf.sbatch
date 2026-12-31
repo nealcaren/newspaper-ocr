@@ -49,7 +49,7 @@ record() {   # name, page list, image folder, options
   "$PY" "$REPO/benchmarks/replay/replay.py" check "$OUT/$name" --requests
 }
 record e15 "$W/parity/e15_pages.txt" "$W/parity/e15"
-record dp47 "$W/parity/dp_pages.txt" "$W/parity/dp" --scale 2 --duplicates off
+record dp47 "$W/parity/dp_pages.txt" "$W/parity/dp" --scale 2
 # the part that travels: everything but the crops and the raw replies
 tar -C "$OUT" --exclude=full.parquet --exclude=replies.json.gz -czf "$OUT/recordings.tar.gz" e15 dp47 commit.txt
 ls -lh "$OUT" "$OUT"/*/

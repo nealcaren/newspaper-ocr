@@ -1,4 +1,5 @@
 """The scheme's profile and batch runner (newspaper_ocr.profiles, .runner)."""
+import dataclasses
 import base64
 import io
 import json
@@ -8,6 +9,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr import crops as A
 from newspaper_ocr import profiles as P
 from newspaper_ocr import runner
 from newspaper_ocr.recognizers.server import ServerReader
@@ -132,37 +134,6 @@ def test_server_failure_stops_the_run(tmp_path):
     assert not list((tmp_path / "out").glob("*.json")) if (tmp_path / "out").exists() else True
 
 
-def test_loc_duplicates(tmp_path):
-    pages = _pages(tmp_path, 1)
-    # LoC ALTO beside the image: the article box also reads the headline's line (overlapping kept boxes)
-
-    class Overlap(Det):
-        def detect(self, image):
-            lay = super().detect(image)
-            lay.regions[2] = Region(bbox=BBox(20, 40, 580, 300), image=image.crop((20, 40, 580, 300)), label="table",
-                                    text="x", confidence=0.9)
-            return lay
-    words = "BRIDGE BONDS TODAY".split()
-    strings = "".join(f'<String CONTENT="{w}" HPOS="{40 + 100 * i}" VPOS="50" WIDTH="90" HEIGHT="20"/>'
-                      for i, w in enumerate(words))
-    pages[0].with_suffix(".xml").write_text(f'<alto><Layout><Page WIDTH="600" HEIGHT="400"><PrintSpace><TextBlock>'
-                                            f'<TextLine>{strings}</TextLine></TextBlock></PrintSpace></Page></Layout></alto>')
-
-    class S(Server):
-        def _post(self, body):
-            url = body["messages"][0]["content"][0]["image_url"]["url"]
-            h = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).height
-            text = "BRIDGE BONDS TODAY" if h < 100 else "BRIDGE BONDS TODAY\nmore text below"
-            return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
-    out = tmp_path / "out"
-    s = runner.run(pages, out, P.get("newsprint-2026"), workers=0, detector=Overlap(), reader=S(concurrency=2),
-                   words=None)
-    doc = json.loads((out / "0000.json").read_text())
-    assert s.dup_tokens == 3 and doc["regions"][1]["text"].strip() == "more text below"
-    assert doc["regions"][1]["raw_text"] == "BRIDGE BONDS TODAY\nmore text below"
-    assert doc["regions"][1]["fixes"] == ["duplicates:n=3"] and "raw_text" not in doc["regions"][0]
-
-
 def test_cli(tmp_path, monkeypatch):
     from click.testing import CliRunner
     from newspaper_ocr import cli
@@ -201,7 +172,7 @@ def test_names_collisions_and_reduce(tmp_path):
     assert s.counts == {"ok": 2} and (tmp_path / "o" / "page.001.json").exists() and (tmp_path / "o" / "page.002.json").exists()
     assert (tmp_path / "new" / "log.jsonl").exists()                  # its folder made
     with pytest.raises(ValueError):                                   # an option since removed: not read as "off"
-        P.get("newsprint-2026", duplicates="detected")
+        P.get("newsprint-2026", duplicates="loc")
     # JPEG 2000 at the profile's reduce level
     Image.new("RGB", (800, 600), "white").save(tmp_path / "p.jp2", "JPEG2000")
     assert runner.load_page(tmp_path / "p.jp2", prof).size == (400, 300)
@@ -545,7 +516,7 @@ def test_dangerous_press_parquet_pages(tmp_path):
     src = _image_shard(tmp_path)
     out = tmp_path / "site"
     log = tmp_path / "log.jsonl"
-    s = runner.run([], out, P.get("newsprint-2026", scale=2, duplicates="off"), parquet=[src], workers=0, detector=Det(),
+    s = runner.run([], out, P.get("newsprint-2026", scale=2), parquet=[src], workers=0, detector=Det(),
                    reader=Server(scale=2, concurrency=2), words=Words(), alto_suffix=".xml", log_path=log,
                    image_source="hf://NealCaren/newspaper-pages/")
     assert s.counts == {"ok": 3}
@@ -557,7 +528,7 @@ def test_dangerous_press_parquet_pages(tmp_path):
     assert "<fileName>page_01.jpg</fileName>" in (stem.parent / "page_01.xml").read_text()
     assert not list(out.rglob("*.alto.xml"))
     assert json.loads(log.read_text().splitlines()[0])["source"].startswith("muskogee-cimeter/")
-    s = runner.run([], out, P.get("newsprint-2026", scale=2, duplicates="off"), parquet=[src], workers=0, detector=Det(),
+    s = runner.run([], out, P.get("newsprint-2026", scale=2), parquet=[src], workers=0, detector=Det(),
                    reader=Server(scale=2, concurrency=2), words=Words(), alto_suffix=".xml", skip_existing=True)
     assert s.counts == {"skipped": 3}
 
@@ -565,7 +536,7 @@ def test_dangerous_press_parquet_pages(tmp_path):
 def test_parquet_split_and_doctr_processes(tmp_path):
     src = _image_shard(tmp_path)
     shard = tmp_path / "crops.parquet"
-    prof = P.get("newsprint-2026", duplicates="off")
+    prof = P.get("newsprint-2026")
     assert runner.write_crops([], shard, prof, parquet=[src], workers=0, detector=Det()) == {"ok": 3}
     # the GPU half needs no image files: the shard carries them
     s = runner.run([], tmp_path / "a", prof, crops=[shard], reader=Server(concurrency=2), words=Words(),
@@ -704,22 +675,24 @@ def test_out_of_memory_in_two_threads_at_once():
     assert out == {"a": ["a"], "b": ["b"]} and _t.monotonic() - t0 < 10     # no 30-s standoff
 
 
-def test_a_shard_made_with_a_setting_since_removed(tmp_path):
-    """pad_frac: a shard from before it went is read where it was off, and refused where its crops were cut with it."""
+@pytest.mark.parametrize("name, off, on", [("pad_frac", None, 0.5), ("mask_nested", False, True),
+                                           ("gaps_first", False, True), ("mask_owned", False, True)])
+def test_a_shard_made_with_a_setting_since_removed(tmp_path, name, off, on):
+    """A shard from before a setting went is read where it was off, and refused where its crops were cut with it."""
     pq = pytest.importorskip("pyarrow.parquet")
     pages, prof = _pages(tmp_path, 1), P.get("newsprint-2026")
     runner.write_crops(pages, tmp_path / "new.parquet", prof, workers=0, detector=Det())
     t = pq.read_table(tmp_path / "new.parquet")
     made = json.loads(t.schema.metadata[b"profile"])
-    assert "pad_frac" not in made
-    for value, ok in ((None, True), (0.5, False)):
+    assert name not in made
+    for value, ok in ((off, True), (on, False)):
         shard = tmp_path / f"{ok}.parquet"
         pq.write_table(t.replace_schema_metadata(
-            {**t.schema.metadata, b"profile": json.dumps(made | {"pad_frac": value}).encode()}), shard)
+            {**t.schema.metadata, b"profile": json.dumps(made | {name: value}).encode()}), shard)
         if ok:
             assert len(list(runner._shard_pages([shard], prof))) == 1
         else:
-            with pytest.raises(ValueError, match="pad_frac"):
+            with pytest.raises(ValueError, match=name):
                 list(runner._shard_pages([shard], prof))
 
 
@@ -910,12 +883,19 @@ def test_older_shards_read_with_new_defaults(tmp_path):
         list(runner._shard_pages([shard], P.get("newsprint-2026", mask_neighbours=True)))
 
 
-@pytest.mark.parametrize("name", ["span_headlines", "mask_nested", "furniture", "page_order"])
+@pytest.mark.parametrize("name", ["span_headlines", "furniture", "read_mastheads", "page_order"])
 def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
     assert getattr(P.get("newsprint-2026"), name) is False
-    # added last: arguments given by position keep their meaning
+    # arguments given by position keep their meaning, or are refused
     assert P.Profile("p", "1", 1, True, True, 150, 12, True, "my-model").model == "my-model"
+    upto = [f.name for f in dataclasses.fields(P.Profile)].index("det_arch")
+    first = list(dataclasses.astuple(P.get("newsprint-2026")))[:upto]
+    assert P.Profile(*first) == P.get("newsprint-2026")
+    with pytest.raises(TypeError):
+        P.Profile(*first, "loc")                                      # where the duplicates setting was
+    with pytest.raises(TypeError):
+        A.layout(None, Det(), None, False, True)                      # where join_boxes was
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())

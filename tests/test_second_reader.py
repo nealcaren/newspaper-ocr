@@ -268,3 +268,12 @@ def test_the_command_says_what_is_wrong(tmp_path):
     r = CliRunner().invoke(run_profile, [str(tmp_path / "p.png"), "--outdir", str(tmp_path / "o"), "--reader", "local",
                                          "--unsure", "1"])
     assert r.exit_code == 2 and "unsure" in r.output
+
+
+@pytest.mark.parametrize("name", ["mask_owned", "mask_nested"])
+def test_pages_cut_with_a_setting_since_removed_are_refused(name):
+    doc = {"pipeline": {"profile": "newsprint-2026", "settings": {name: False}}, "regions": []}
+    assert S._page_profile(doc).name == "newsprint-2026"
+    doc["pipeline"]["settings"][name] = True
+    with pytest.raises(ValueError, match=name):
+        S._page_profile(doc)

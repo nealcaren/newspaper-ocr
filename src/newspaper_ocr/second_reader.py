@@ -202,6 +202,9 @@ def _page_profile(doc: dict):
     from dataclasses import fields
     from newspaper_ocr import profiles
     p = doc.get("pipeline") or {}
+    for name in ("mask_owned", "mask_nested"):             # settings since removed
+        if (p.get("settings") or {}).get(name):
+            raise ValueError(f"pages read with {name} can't be read again: their crops can't be cut the same any more")
     known = {f.name for f in fields(profiles.Profile)} - {"name", "version", "layout_model"}
     return profiles.get(p.get("profile", "newsprint-2026"),
                         **{k: v for k, v in (p.get("settings") or {}).items() if k in known})
@@ -211,8 +214,6 @@ def region_crops(image, doc: dict, wanted: list[int], profile) -> dict[int, byte
     """The crops of the regions *wanted* (JPEG), as the first reader saw them."""
     from newspaper_ocr.crops import crops
     from newspaper_ocr.models import BBox
-    if profile.mask_owned:
-        raise ValueError("pages read with mask_owned can't be read again: which print was whited out isn't recorded")
     articles, last = [], object()
     for i, r in enumerate(doc["regions"]):
         if r.get("article") != last or last is None:
@@ -222,7 +223,7 @@ def region_crops(image, doc: dict, wanted: list[int], profile) -> dict[int, byte
     want = set(wanted)
     return {c.region.i: c.jpeg for c in crops(
         image, articles, pad=profile.pad, mask=profile.mask, mask_neighbours=profile.mask_neighbours,
-        span_headlines=profile.span_headlines, reach=profile.reach, mask_nested=profile.mask_nested,
+        span_headlines=profile.span_headlines, reach=profile.reach,
         only=lambda g: g.i in want)}
 
 

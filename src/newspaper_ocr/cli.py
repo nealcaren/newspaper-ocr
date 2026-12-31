@@ -473,9 +473,6 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--scale", default=None,
               help='Enlarge crops this many times, or "auto" (2x when the page\'s words are under 17 px; overrides '
                    'the profile)')
-@click.option("--duplicates", type=click.Choice(["loc", "off"]), default=None,
-              help="Census for removing text read twice (overrides the profile): loc (LoC ALTO beside the image) "
-                   "or off")
 @click.option("--concurrency", type=int, default=None, help="Requests in flight (overrides the profile)")
 @click.option("--mask-neighbours/--no-mask-neighbours", default=None,
               help="White out other regions inside a crop's pad (not its own box), so a heading can't take in the "
@@ -486,18 +483,11 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--unsure", type=click.FloatRange(min=0), default=None,
               help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
                    "(0: off; for `newspaper-ocr reread`)")
-@click.option("--mask-nested/--no-mask-nested", default=None,
-              help="White out a headline or byline that lies inside another article's or ad's box from that box's "
-                   "crop, so it is read once (overrides the profile)")
 @click.option("--page-order/--no-page-order", default=None,
               help="Read the page's heading (name, date, page number) before its columns, not between two of them "
                    "(overrides the profile)")
 @click.option("--join-boxes/--no-join-boxes", default=None,
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
-@click.option("--gaps-first/--no-gaps-first", default=None,
-              help="With --join-boxes: find the gaps in columns from the boxes as detected, so that joining can't lose one (off in the named profiles)")
-@click.option("--mask-owned/--no-mask-owned", default=None,
-              help="White out print that two regions show from the crop of one of them, so it is read once (off in the named profiles)")
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
               help="Read mastheads and running headers too, but not page numbers (off in the named profiles)")
 @click.option("--layout-model", type=click.Path(exists=True, dir_okay=False), default=None,
@@ -548,8 +538,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, concurrency, mask_neighbours, span_headlines, mask_nested,
-           join_boxes, gaps_first, mask_owned, read_mastheads, layout_model, weak_boxes, page_order, input_root,
+def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, layout_model, weak_boxes, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -566,11 +555,10 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
             scale = int(scale)
         except ValueError:
             raise click.BadParameter('a whole number or "auto"', param_hint="--scale") from None
-    over = {k: v for k, v in dict(reader=reader, scale=scale, duplicates=duplicates, concurrency=concurrency,
+    over = {k: v for k, v in dict(reader=reader, scale=scale, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
-                                  mask_nested=mask_nested, join_boxes=join_boxes, gaps_first=gaps_first,
-                                  mask_owned=mask_owned, read_mastheads=read_mastheads,
+                                  join_boxes=join_boxes, read_mastheads=read_mastheads,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
                                   page_order=page_order, unsure=unsure).items() if v is not None}
     try:

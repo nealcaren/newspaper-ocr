@@ -20,7 +20,7 @@ BODY = "The council met on Monday and voted to pave the road"
 def test_before_words_chains_the_rules_and_keeps_the_first_read():
     head = "**COUNCIL MEETS** The council met on"
     reads = {(0, 0): Read(head), (0, 1): Read(BODY)}
-    assert V.before_words(ARTICLE, reads, markup="plain", foreign_scripts="all", trim_spill=True) == 0
+    V.before_words(ARTICLE, reads, markup="plain", foreign_scripts="all", trim_spill=True)
     r = reads[0, 0]
     assert (r.text, r.raw_text, r.fixes) == ("COUNCIL MEETS", head, ["plain", "spill_trim:k=4"])
     assert reads[0, 1].text == BODY and not hasattr(reads[0, 1], "fixes")      # untouched: no trace
@@ -29,7 +29,7 @@ def test_before_words_chains_the_rules_and_keeps_the_first_read():
 def test_before_words_does_nothing_unless_asked():
     reads = {(0, 0): Read("**COUNCIL MEETS** The council met on"), (0, 1): Read(BODY)}
     before = {k: r.text for k, r in reads.items()}
-    assert V.before_words(ARTICLE, reads) == 0
+    V.before_words(ARTICLE, reads)
     assert {k: r.text for k, r in reads.items()} == before
 
 
