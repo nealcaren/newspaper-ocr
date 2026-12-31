@@ -1087,20 +1087,25 @@ failed or cut-off second reading changes nothing, and a stopped run is finished 
 need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
 don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
 page was left alone or the server didn't answer a request. About one reading in a hundred is cut off, which is only
-counted (`failed`): those regions keep their text.
+counted (`failed`): those regions keep their text. An answer that ends in a loop is used up to the loop.
 
-It can be used on any scans, without sorting out the damaged ones first: ordinary pages have few flagged regions, and
-choosing single regions by their doubt found more unsupported words than choosing pages with many of them. On one L40S, 600 ordinary Negro World
-pages took 3.1 s each to read, and reading again added this (starting the second model takes about 2.5 minutes more):
+It can be used on any scans, without sorting out the damaged ones first: most pages have few flagged regions, and
+choosing single regions by their doubt found as many or more unsupported words than choosing pages with many of them. On
+one L40S, 600 randomly drawn Negro World pages took 3.1 s each to read, and reading again added this (starting the
+second model takes about 2.5 minutes more):
 
 | `--unsure` | regions read again | added per page | words that fit nothing printed, 279 test boxes (24,540 before) |
 |---|---|---|---|
 | 0.75 | 11.8% | 2.1 s | 1,499 |
 | 1.0 | 8.2% | 1.5 s | 3,592 |
 
-Between the two, more of what goes is real print or a misread word: of the ten regions that lost most, three held mostly
-real print and two were invented. Badly damaged pages have about three times as many flagged regions and take longer.
-`reread --unsure` sets another limit than the run's, so one run can be tried with several.
+Between the two limits, much of what goes is real print or a misread word: of the ten such regions that lost most on 100
+randomly drawn pages, three held mostly real print and two were invented. On badly damaged pages the share of flagged
+regions is about three times as high, and they take longer. `reread` holds 32 pages at once and needs about 6 GB of
+memory for it; `--workers 8` needs under 3 GB and takes about a quarter longer.
+
+`reread --unsure` sets another limit than the run's. A region is read again only once, so to compare limits use
+`--dry-run`, or a fresh copy of the pages for each.
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 
