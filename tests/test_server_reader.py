@@ -150,3 +150,13 @@ def test_bands_cut_between_lines_are_joined_without_an_overlap():
     r = Fake(lambda w, h, m: (LOOP, "stop") if h == first.y1 else
              ("" if h < 250 else "impor-", "stop") if h <= 250 else ("tant one", "stop"))
     assert r.read_all([crop])[0].text.endswith("impor-\ntant one")
+    # and so for the band below: its first strip came back empty
+    r = Fake(lambda w, h, m: ("impor-", "stop") if h == first.y1 else (LOOP, "stop") if h > 250 else
+             ("" if h == 250 else "tant one", "stop"))
+    out = r.read_all([crop])[0]
+    assert out.flags == ["reread:1"] and out.text == "impor-\ntant one"
+
+
+def test_touching_bands_without_a_cut_are_not_run_on():
+    r = Fake(lambda w, h, m: ("impor-" if h == 1000 else "tant one", "stop"), overlap=0)
+    assert r.read_all([_no_gaps(200, 1500)])[0].text == "impor-\ntant one"

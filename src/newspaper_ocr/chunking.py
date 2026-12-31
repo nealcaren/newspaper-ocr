@@ -172,7 +172,7 @@ def _run_on(prev: str, nxt: str) -> tuple[str, str]:
     end = prev.rstrip()
     if not end or not nxt[:1].islower() or end[-1] in ".!?:;'\"\u2019\u201d" or end.rsplit("\n", 1)[-1].isupper():
         return prev, "\n"
-    if end[-1] == "-" and end[-2:-1].isalpha():
+    if end[-1] == "-" and end[-2:-1].isalpha() and nxt.split()[0] not in ("and", "or"):           # "short- and long-term"
         return end[:-1], ""
     return end, " "
 

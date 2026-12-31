@@ -114,7 +114,7 @@ class RecentReads:
 
 def _cut_out(im: Image.Image, band, k: int) -> Image.Image:
     """*band* of *im* (a crop enlarged *k* times); what lies beyond a tilted end is painted as paper."""
-    y0, y1, fall0, fall1 = (v * k for v in band)
+    y0, y1, fall0, fall1 = (v * k for v in band[:4])
     top, end = max(0, y0 - (abs(fall0) + 1) // 2), min(im.height, y1 + (abs(fall1) + 1) // 2)
     out = im.crop((0, top, im.width, end))
     if fall0 or fall1:
@@ -249,9 +249,9 @@ class CropReader:
 
     @staticmethod
     def _join(bands: list, texts: list[str], flags: list[str]) -> str:
-        """A region's text from its bands'.  A sentence runs on across a cut unless the band above was read badly."""
+        """A region's text from its bands'.  A sentence runs on across a cut unless either band was read badly."""
         bad = {int(f.split(":")[1]) for f in flags if ":" in f}
-        cuts = {j for j in range(1, len(bands)) if bands[j - 1].y1 == bands[j].y0 and j - 1 not in bad}
+        cuts = {j for j in range(1, len(bands)) if bands[j].cut and not {j - 1, j} & bad}
         return merge_chunk_texts(texts, spans=[b[:2] for b in bands], strict_window=SEAM_WINDOW, cuts=cuts)
 
     # --- many regions --------------------------------------------------------------------------------------------
