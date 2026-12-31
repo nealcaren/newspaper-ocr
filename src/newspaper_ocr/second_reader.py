@@ -13,7 +13,7 @@ the page's three files, unless the word detector read them too.  The second mode
 only kept beside the region.
 
 The second model is LightOnOCR-3 (Apache 2.0) unless told otherwise.  On 279 transcribed boxes, read again where doubt
-was over 0.5, words that fit nothing printed fell from 24,734 to 1,415, and the plain words read from 87.0% to 86.3%.
+was over 0.5, words that fit nothing printed fell from 24,418 to 1,254, and the plain words read from 85.6% to 84.8%.
 On an L40S that adds about 3 s to an ordinary page read in 3 s, and 7 s to a badly damaged one read in 4.
 
 A region read again has ``second_read``: the model, how many of its words stayed, and the second model's text.  The text as
@@ -58,13 +58,14 @@ class SecondReader(ServerReader):
 
     def read(self, jpeg, scale=None):
         """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else an error (a
-        list with the same words in every line isn't a loop)."""
+        list with the same words in every line isn't a loop).  So is a loop inside markup, which can't be cut off."""
         cap = self.max_tokens_for(jpeg, scale)
         for limit in dict.fromkeys((cap, MAX_TOKENS)):
             text, finish = self._request(jpeg, limit)
-            if finish != "length" or tail_loop(strip_html(self.clean(text))):
+            loops = tail_loop(self.clean(text)), tail_loop(strip_html(self.clean(text)))
+            if loops[0] or finish != "length" and not loops[1]:
                 return text, finish
-        return "", "error: cut off at the length limit"
+        return "", "error: cut off"
 
     def _reread_band(self, crop, span, scale):
         return None
@@ -98,30 +99,36 @@ def _parts(words: list[str]) -> list[tuple[int, str]]:
 
 
 def _joined(a: list[str], b: list[str]) -> dict[int, list[tuple[int, int, float]]]:
-    """Where two or three of the words *b* are one of the words *a* ("New York" and "Newyork"): {index in *a* + 1:
-    [(index in *b* after them, how many, how far from it)]}.  They must be closer than two whole words need be."""
-    runs: dict[str, dict[str, list[tuple[int, int]]]] = {}               # by how they start, and by how they end
-    for n in (2, 3):
+    """Where up to five of the words *b* are one of the words *a* ("New York" and "Newyork", "J. P." and "JP"): {index in
+    *a* + 1: [(index in *b* after them, how many, how far from it)]}.  Two or three may differ a little, but by less than
+    the shortest of them, or that one could be missing altogether."""
+    exact: dict[str, list[tuple[int, int]]] = {}
+    runs: dict[str, dict[str, list[tuple[int, int, int]]]] = {}          # by how they start, and by how they end
+    known = set(a)
+    for n in range(2, 6):
         for j in range(n, len(b) + 1):
-            if len(w := "".join(b[j - n:j])) >= 4:
+            w = "".join(b[j - n:j])
+            if w in known:
+                exact.setdefault(w, []).append((j, n))
+            elif n < 4 and len(w) >= 4 and w.isalpha():
                 for key in {w[:2], "-" + w[-2:]}:
-                    runs.setdefault(key, {}).setdefault(w, []).append((j, n))
+                    runs.setdefault(key, {}).setdefault(w, []).append((j, n, min(map(len, b[j - n:j]))))
     near: dict[str, list[tuple[int, int, float]]] = {}
-    for x in set(a):
-        if len(x) < 4:
-            continue
-        for w, places in {**runs.get(x[:2], {}), **runs.get("-" + x[-2:], {})}.items():
+    for x in known:
+        found = [(j, n, 0.0) for j, n in exact.get(x, ())]
+        for w, places in {**runs.get(x[:2], {}), **runs.get("-" + x[-2:], {})}.items() if x.isalpha() else ():
             k = max(len(x), len(w))
-            if x == w or 4 * abs(len(x) - len(w)) <= k and not re.search(r"\d", x + w):
-                if x == w or 4 * _distance(x, w) <= k:
-                    near.setdefault(x, []).extend((j, n, _distance(x, w) / k) for j, n in places)
+            if 4 * abs(len(x) - len(w)) <= k and 4 * (d := _distance(x, w)) <= k:
+                found += [(j, n, d / k) for j, n, short in places if d < short]
+        if found:
+            near[x] = found
     return {i: near[x] for i, x in enumerate(a, 1) if x in near}
 
 
 def agree(a: list[str], b: list[str]) -> list[bool]:
     """For each word of the reading *a*, whether *b* has it (or nearly: :data:`ALIKE`) in the same place.  The two are
     lined up whole, at the least cost: 1 for a word only one has, their distance for two that are at least half alike.
-    Where words are divided doesn't count: one of either can be two or three of the other (:func:`_joined`)."""
+    Where words are divided doesn't count: one of either can be several of the other (:func:`_joined`)."""
     import numpy as np
     n, m = len(a), len(b)
     if not n or not m:

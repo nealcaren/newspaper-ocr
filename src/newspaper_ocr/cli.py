@@ -573,7 +573,10 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, duplicates, 
                                   mask_owned=mask_owned, read_mastheads=read_mastheads,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
                                   page_order=page_order, unsure=unsure).items() if v is not None}
-    prof = P.get(profile_name, **over)
+    try:
+        prof = P.get(profile_name, **over)
+    except ValueError as e:                                # settings that don't go together
+        raise click.UsageError(str(e)) from e
     if prof.reader == "local":                             # options that would be left unused without a word
         no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
         if not doctr_workers:                              # it would hold GLM-OCR, in this process, to the cap too
@@ -709,6 +712,7 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 def reread(site, images, server, model_id, prompt, unsure, concurrency, workers, shard, dry_run, log_path, print_vllm_command):
     """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words both read."""
     from newspaper_ocr import second_reader as S
+    from newspaper_ocr.recognizers.server import ServerFailing
     model_id = model_id or S.MODEL_ID
     if print_vllm_command:
         click.echo(S.vllm_command(model_id))
@@ -716,8 +720,11 @@ def reread(site, images, server, model_id, prompt, unsure, concurrency, workers,
     if not site or not images:
         raise click.UsageError("give SITE and --images")
     reader = S.SecondReader(server, prompt=prompt, concurrency=concurrency)
-    counts = S.reread_tree(site, images, reader, model_id, unsure=unsure, workers=workers, dry_run=dry_run,
-                           shard=_parse_shard(shard) if shard else None, log_path=log_path)
+    try:
+        counts = S.reread_tree(site, images, reader, model_id, unsure=unsure, workers=workers, dry_run=dry_run,
+                               shard=_parse_shard(shard) if shard else None, log_path=log_path)
+    except ServerFailing as e:
+        raise click.ClickException(f"stopped: {e} (the pages done so far stay; run it again to go on)") from e
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
     if counts["errors"] or counts["failed"]:
         sys.exit(1)

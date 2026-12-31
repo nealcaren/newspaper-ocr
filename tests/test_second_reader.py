@@ -58,13 +58,17 @@ def test_the_same_reading_confirms_all(text):
     ("North Caro- lina news", "North Carolina news"), ("North Caro- lina news", "North Caro lina news"),
     ("The New-York Times", "The New York Times"), ("The New-York Times", "The NewYork Times"),
     ("a public-spirited man", "a publicspirited man"), ("the suc cessful man", "the successfnl man"),
-    ("the Commander-in-Chief said", "the Commanderinchief said"), ("a one- or two-story house", "a one or twostory house")])
+    ("the Commander-in-Chief said", "the Commanderinchief said"), ("a one- or two-story house", "a one or twostory house"),
+    ("Mr. J. P. Morgan came", "Mr. JP Morgan came"), ("At 8 a. m. today", "At 8 am today"), ("U.S.A.", "USA"),
+    ("the I. O. O. F. lodge", "the IOOF lodge"), ("Price $1 00 each", "Price $100 each")])
 def test_where_words_are_divided_doesnt_count(a, b):
     assert S.unread(a.split(), b.split()) == S.unread(b.split(), a.split()) == set()
 
 
 def test_parts_of_a_word_only_one_has_go():
     assert S.unread("North Caro- lina news".split(), ["North", "news"]) == {1, 2}
+    assert S.unread("at a meeting".split(), ["at", "meeting"]) == {1}      # a short word added is no part of the next
+    assert S.unread("in business".split(), ["business"]) == {0}
     assert S.unread("sold 12 34 lots".split(), "sold 1235 lots".split()) == {1, 2}
 
 
@@ -239,6 +243,8 @@ def test_words_after_a_split_one_are_counted_in_the_text():
 
 @pytest.mark.parametrize("text, failed", [
     ("\n".join(f"For sale at public auction: Lot {n}." for n in range(1, 6)) + "\nTerms cash. Apply to James", True),
+    ("<table>" + "<tr><td>For sale at public auction: Lot 1.</td></tr>" * 9 + "<tr><td>Terms cash.</td></tr>"
+     + "<tr><td>and so on</td></tr>" * 14 + "</table>", True),
     ("The council met. " + "and so on " * 40, False)])
 def test_a_reading_cut_off_counts_only_if_it_loops(monkeypatch, text, failed):
     import io
@@ -248,3 +254,17 @@ def test_a_reading_cut_off_counts_only_if_it_loops(monkeypatch, text, failed):
         choices=[dict(message=dict(content=text), finish_reason="length")]))
     r = S.SecondReader().read_all([buf.getvalue()], max_error_share=1.0)[0]
     assert r.failed is failed and (failed or r.text.startswith("The council met."))
+
+
+def test_the_command_says_what_is_wrong(tmp_path):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import reread, run_profile
+    site = page(tmp_path)
+    for n in range(24):
+        for ext in ("json", "words.json", "alto.xml"):
+            (site / f"q{n}.{ext}").write_text((site / f"p.{ext}").read_text())
+    r = CliRunner().invoke(reread, [str(site), "--images", str(tmp_path), "--server", "http://127.0.0.1:9/v1"])
+    assert r.exit_code == 1 and "stopped" in r.output and "raw_text" not in files(site)[0][0]
+    r = CliRunner().invoke(run_profile, [str(tmp_path / "p.png"), "--outdir", str(tmp_path / "o"), "--reader", "local",
+                                         "--unsure", "1"])
+    assert r.exit_code == 2 and "unsure" in r.output
