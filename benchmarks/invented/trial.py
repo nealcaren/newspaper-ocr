@@ -32,6 +32,9 @@ def page(name):
     hs = [w[3] - w[1] for r in words["regions"] for ln in r["lines"] for w in ln if w[5] == 100 and len(w[4]) >= 3]
     h = statistics.median(hs) if len(hs) >= 30 else None
     was = [r["text"] for r in doc["regions"]]
+    # as fix_page numbers them: a region blanked since the ALTO was written still has its number
+    block_of = {i: f"TB.{n + 1}" for n, i in enumerate(i for i, r in enumerate(doc["regions"])
+                                                       if r["text"].strip() or r.get("blanked_after"))}
     changes, runs = [], any(messages.counted(t.split()) for t in was)
     if runs:
         doc, words, alto, changes = fix_page(doc, words, alto, trim=False, messages=True)
@@ -40,7 +43,6 @@ def page(name):
             if r["status"] == "ok" and i in over]
     if not runs:
         return dict(page=name, overfull=full, cut=[], skipped=[])
-    block_of = {i: f"TB.{n + 1}" for n, i in enumerate(i for i, t in enumerate(was) if t.strip())}
     blocks = {b.id: [verdict.norm_word(t.words[0].full or t.words[0].text) for t in b.tokens] for b in parse_alto(alto)}
     per = {r["i"]: [w for ln in r["lines"] for w in ln] for r in words["regions"]}
     cut = [dict(region=c["region"], left=doc["regions"][c["region"]]["text"][:600], was=was[c["region"]][:600],
