@@ -105,3 +105,17 @@ def test_the_command_takes_them(monkeypatch, tmp_path):
                                                "--join-boxes", "--no-read-mastheads"])
     assert res.exit_code == 0, res.output
     assert seen["p"].settings()["changed"] == dict(join_boxes=True, read_mastheads=False)
+
+
+def test_newsprint_reads_a_split_heading_before_the_columns(tmp_path):
+    page = Image.new("RGB", (1500, 2000), "white")
+    page.save(tmp_path / "p.png")
+    regions = [_r("newspaper_header", 550, 20, 950, 45), _r("page_number", 20, 20, 60, 45),
+               _r("newspaper_header", 1100, 20, 1480, 45),
+               *(_r("article", x, 100, x + 460, 1950) for x in (20, 520, 1020))]
+    p = runner.prepare(tmp_path / "p.png", P.get("newsprint-2026"), Det(regions))
+    assert not p.error
+    assert [(g.label, g.bbox.x0) for a in p.articles for g in a] == [
+        ("newspaper_header", 550), ("newspaper_header", 1100), ("article", 20), ("article", 520), ("article", 1020)]
+    off = runner.prepare(tmp_path / "p.png", P.get("newsprint-2026", read_mastheads=False), Det(regions))
+    assert [g.label for a in off.articles for g in a] == ["article"] * 3

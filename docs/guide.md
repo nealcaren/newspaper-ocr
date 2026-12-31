@@ -770,7 +770,8 @@ By default (`markup="plain"`) it is stripped to newspaper text:
 The rules are the same for the page command, the profiles, `ndnp` and `fix --plain`.
 Text without markup passes through unchanged (`<` in prose, `$2 fee`, a footnote's or a
 timetable's `*Daily`, a `* * *` divider), except that a fraction written apart from its
-number is closed up (`811 ½` → `811½`). A `$…$` span counts as math only if it holds a LaTeX command and no
+number is closed up (`811 ½` → `811½`) and text that is nothing but `---`, GLM-OCR's answer for an empty box, is
+taken out. A `$…$` span counts as math only if it holds a LaTeX command and no
 plain words, so prices stay prices (`$1.25 to $1.30`, `$1\frac12-$2` →
 `$1½-$2`); a `|` in running text or a bare `-----` divider isn't a table. Pass `markup="raw"` or `--markup raw` to keep the model's HTML,
 LaTeX and Markdown — e.g. to render tables. The repetition detector always
@@ -969,7 +970,8 @@ before this read as unmasked, so `--no-mask-neighbours` to use them.
 **Mastheads and running headers** (`read_mastheads`, on in `newsprint-2026` since 2026-12-31d; `--no-read-mastheads`): they are
 read, each an article of its own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
 With `page_order` this took NewsBench (19 pages) from 0.979 to 0.984. Don't take a page's date from this text: 4 of 47
-Dangerous Press pages got a wrong year. It changes the articles and crops, so crop shards must be made with the same value.
+Dangerous Press pages got a wrong year. It changes the articles and crops, so crop shards must be made with the same value:
+read shards made before 2026-12-31d with `--no-read-mastheads --no-page-order`.
 
 **Print in two boxes**: the layout keeps every box as detected, so print inside two of them is read twice, and the
 repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
@@ -1389,7 +1391,7 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
 - goes to its old relative path under `--outdir`.
 
 **With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
-server") instead of `--backend` and `--detector`, and also reads the masthead, running headers and page numbers, which
+server") instead of `--backend` and `--detector`, and also reads the page numbers, which
 `newsprint-2026` leaves out:
 
 ```bash

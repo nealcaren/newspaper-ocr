@@ -484,7 +484,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
                    "(0: off; for `newspaper-ocr reread`)")
 @click.option("--page-order/--no-page-order", default=None,
-              help="Read the page's heading (name, date, page number) before its columns, not between two of them "
+              help="Read the page's heading (name, date, and page number if read) before its columns, not between two of them "
                    "(newsprint-2026: on; overrides the profile)")
 @click.option("--join-boxes/--no-join-boxes", default=None,
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
