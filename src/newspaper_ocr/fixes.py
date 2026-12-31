@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from newspaper_ocr import verdict
 from newspaper_ocr.labels import PICTURE_LABELS
+from newspaper_ocr.messages import counted
 from newspaper_ocr.verdict import (HEADINGS, PICTURES, norm_word, drop_tokens, find_spills, foreign_fixes,  # noqa: F401
                                    is_description, message_spans, spill_length, trim_tail)   # some only re-exported
 
@@ -249,17 +250,23 @@ def _record_fix(r: dict, fix: str) -> None:
     r["fixes"] = r.get("fixes", []) + [fix]
 
 
+def _numbers_in_runs(words: list) -> int:
+    return sum(z - a for a, z in counted(words))
+
+
 def _trimmed_before(r: dict) -> bool:
     return "spill" in r.get("flags", []) or any(f.startswith("spill_trim") for f in r.get("fixes", []))
 
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
              describe: bool = False, foreign: bool = False, markup: bool = False,
-             messages: bool = False, repeats: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             messages: bool = False, repeats: bool = False,
+             counting: bool = True) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
-    marked (flag ``spill``) and never trimmed again."""
+    marked (flag ``spill``) and never trimmed again.  *messages* takes numbers that count on without end too, unless
+    *counting* is off (they were judged while reading, with more to go by)."""
     regions = doc.get("regions", [])
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
@@ -407,6 +414,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         changes.append(dict(region=i, kind=kind, text=r["text"]))
         _record_fix(r, kind)
         r["text"], r["status"], r["blanked_after"] = "", status, True
+        if "flags" in r:                             # it holds nothing now
+            r["flags"] = [f for f in r["flags"] if f not in ("overfull", "counted")]
+            if not r["flags"]:
+                del r["flags"]
         words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
         nonlocal alto
         if strings:
@@ -438,7 +449,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             return
         changes.append(dict(region=i, kind=kind, text=said, whole=False))
         _record_fix(r, kind)
+        before = r["text"].split()
         r["text"] = verdict.drop_tokens(r["text"], out)
+        if kind == "message" and _numbers_in_runs(before) > _numbers_in_runs(r["text"].split()):     # what stands beside them is often made up
+            r["flags"] = [f for f in r.get("flags", []) if f not in ("counted", "overfull")] + ["counted"]
         flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
         drop = {flat[x] for (idx, _), p in zip(wtoks, wat) if set(p) <= out for x in idx}
         wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
@@ -500,7 +514,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
         region_of = {b: i for i, b in block_of.items()}
         pictures = {b: regions[i].get("text") for i, b in block_of.items() if regions[i].get("label") in PICTURE_LABELS}
-        found = verdict.message_spans(alto, pictures)
+        found = verdict.message_spans(alto, pictures, counting,
+                                      {b for i, b in block_of.items() if "counted" in regions[i].get("flags", [])})
         for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
             if i is None:

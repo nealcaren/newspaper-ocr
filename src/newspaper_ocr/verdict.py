@@ -13,8 +13,9 @@ A scheme page goes through them in two phases, around word placement:
 **After words**, for the rules that need to know what docTR saw:
 
 6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags, which change no text (:func:`doubts`)
-8. ``message``: the model talking about the image (:func:`message_spans`; it reads the ALTO, so it runs last)
+7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO)
+9. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -148,6 +149,32 @@ def implausible(text: str, box, pad: int = CROP_PAD) -> bool:
     return len(t) >= 20 and len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX
 
 
+#: The height of Dangerous Press's words, on which that limit was measured.
+IMPLAUSIBLE_WORD_PX = 15
+
+
+def overfull(text: str, box, word_px: float | None, pad: int = CROP_PAD) -> bool:
+    """Whether *text* is more than print of the page's size (*word_px*, the usual height of its words) could fill:
+    :func:`implausible`'s limit, lowered with the square of the words' height, so that a page scanned twice as large
+    isn't allowed four times the text.  Only a flag: most such regions are made up in part, but real print can stand
+    before that, and some are printed tables of numbers."""
+    t = (text or "").strip()
+    if not word_px or len(t) < 20:
+        return False
+    area = (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad)
+    return len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX * min(1, (IMPLAUSIBLE_WORD_PX / word_px) ** 2)
+
+
+#: More regions than this over the limit on one page: its print was measured wrong (a page of ads), and none is flagged.
+OVERFULL_REGIONS = 5
+
+
+def overfull_regions(regions: dict, word_px: float | None) -> set:
+    """The keys of a page's *regions* ({key: (text, box)}) that are :func:`overfull`, or none if too many are."""
+    full = {k for k, (t, box) in regions.items() if overfull(t, box, word_px)}
+    return full if len(full) <= OVERFULL_REGIONS else set()
+
+
 _OPENING = re.compile(
     r"^(?:(?:a|an|the)\s+(?:[\w'-]+\s+){0,4}?"
     r"(?:image|picture|illustration|drawing|engraving|woodcut|scene|photo|photograph|portrait|view|sketch|"
@@ -186,18 +213,19 @@ def is_description(text: str, label: str, detected_share: float | None = None) -
     return detected_share is None or detected_share < 0.1
 
 
-def message_spans(alto: str, pictures: dict | None = None) -> dict:
+def message_spans(alto: str, pictures: dict | None = None, counting: bool = True, cut=()) -> dict:
     """{TextBlock ID: (number of tokens, [(first, last + 1) token spans])} of the model's messages in an ALTO file (a
     word hyphenated across lines is one token), found exactly as ``check-alto`` finds them
     (:func:`~newspaper_ocr.page_checks.remove_messages`: a listed message the word detector didn't support, what goes
     on about the image, the lists it ran on with), and the photographs it described in
-    *pictures*, {TextBlock ID: text} of the picture regions."""
+    *pictures*, {TextBlock ID: text} of the picture regions.  *counting*: numbers that run away too.  *cut*: the blocks
+    such a run was cut from before."""
     from newspaper_ocr.page_checks import parse_alto
     out = {}
     for b in parse_alto(alto):
         text = (pictures or {}).get(b.id) or ""
         lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
-        spans = messages.find(b.tokens, lines if len(lines) == len(b.tokens) else None)
+        spans = messages.find(b.tokens, lines if len(lines) == len(b.tokens) else None, counting, b.id not in cut)
         if spans:
             out[b.id] = (len(b.tokens), spans)
     return out
@@ -300,6 +328,8 @@ def blank_descriptions(placed: list, regions: list[dict], have_words: bool = Tru
             reg.setdefault("raw_text", reg["text"])
             reg["fixes"] = reg.get("fixes", []) + ["described"]
             reg.update(text="", status="described")
+            if "counted" in reg.get("flags", []):          # it holds nothing now
+                reg["flags"] = [f for f in reg["flags"] if f != "counted"]
         else:
             keep.append(r)
     return keep
