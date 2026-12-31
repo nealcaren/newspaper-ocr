@@ -15,7 +15,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-NUM = re.compile(r"[(\[]?(\d{1,4})[.,)\]:;]*")
+NUM = re.compile(r"[(\[]?(\d{1,5})[.,)\]:;]*")
 MARK = re.compile(r"[^\w]+")
 WINDOW, SHARE, LONG = 12, 0.25, 15
 

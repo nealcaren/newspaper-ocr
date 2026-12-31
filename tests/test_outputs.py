@@ -133,3 +133,15 @@ def test_overfull_is_a_flag_only():
                        Det(seen))
     regs = out["json"]["regions"]
     assert "overfull" in regs[1]["flags"] and regs[1]["text"] == made_up and regs[1]["status"] == "ok"
+
+
+def test_overfull_goes_by_the_text_that_is_left():
+    arts = [[_r("article", 10, 50, 800, 200)], [_r("article", 10, 300, 210, 340)]]
+    body = " ".join([TEXT] * 3)
+    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 45, 70 + (i % 12) * 60, 95 + (i // 12) * 45, 0.9, w)
+            for i, w in enumerate(body.split())]
+    run = "NEWS " + " ".join(map(str, range(1, 91)))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(body), (1, 0): Read(run)}, Det(seen),
+                       messages=True)
+    reg = out["json"]["regions"][1]
+    assert reg["text"] == "NEWS" and "counted" in reg["flags"] and "overfull" not in reg["flags"]

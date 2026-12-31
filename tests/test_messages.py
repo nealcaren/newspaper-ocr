@@ -53,6 +53,14 @@ def _count(a, z):
     ("The council met.\n" + _count(1, 841) + "\nMr. Smith spoke.", (), "The council met. Mr. Smith spoke."),
     (_count(1, 100), (), ""),
     (" ".join(map(str, range(1703, 1850))), (), ""),
+    ("Published in 1900. " + " ".join(map(str, range(1901, 1991))), (), "Published in 1900."),   # docTR missed the year
+    ("Lots 107 | " + " ".join(map(str, range(109, 200))), (), "Lots 107 | 109"),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(map(str, range(101, 112))),            # as far as it read them
+     "Lots " + " ".join(map(str, range(101, 112)))),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(map(str, range(209, 221))),
+     "Lots 101 " + " ".join(map(str, range(209, 221)))),
+    ("*** [Image of a man] " + " ".join(map(str, range(1, 81))), (), "***"),
+    (_count(1, 100) + " " + _count(500, 600), (), ""),                                  # one run right after another
     ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), "| |"),
     ("Lots " + _count(1, 100) + " 12.", (), "Lots 12."),                              # a number out of the run stays
     (_count(1, 65), (), _count(1, 65)),                                                # a crossword's squares

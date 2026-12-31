@@ -343,21 +343,26 @@ def counted(words: list[str]) -> list[tuple[int, int]]:
 
 
 def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
-    """The runs of :func:`counted` that the word detector didn't read.  Numbers it read near an end of the run stay with
-    those outside of them, and so does the first where a number stands right before it ("103, 105, 107, 109. 110 ..."):
-    print the model counted on from.  What is left must still be a run, with at most a tenth of its numbers of three
-    figures or more read."""
+    """The runs of :func:`counted` that the word detector didn't read.  Print the model counted on from stays: numbers
+    the detector read near an end of the run, with those outside of them, and the first number after other print unless
+    it is 0 or 1 ("Published in 1900. 1901 1902 ...", "103, 105, 107, 109. 110 ..."), read or not.  What is left must still
+    be a run, with at most a tenth of its numbers of three figures or more read."""
     def value(k):
         return m[1] if (m := _COUNTED.fullmatch(text[k])) else ""
 
-    out = []
+    out, before = [], 0                          # before: where the run before this one ends
     for i, j in counted(text):
         at = [k for k in range(i, j) if value(k)]
         seen = [any(w.wc >= 0.995 for w in toks[k].words) for k in at]
         a = max((n + 1 for n in range(_RUN_ENDS) if seen[n]), default=0)
         z = min((n for n in range(len(at) - _RUN_ENDS, len(at)) if seen[n]), default=len(at))
-        if not a and i and value(i - 1):
+        while a and a < len(at) and seen[a]:           # and on, as far as it read every number
+            a += 1
+        while a < z < len(at) and seen[z - 1]:
+            z -= 1
+        if not a and i > before and int(value(i)) > 1:
             a = 1
+        before = j
         tall = [s for k, s in zip(at[a:z], seen[a:z]) if len(value(k)) >= 3]
         if z - a >= RUN_AWAY and sum(tall) <= 0.1 * len(tall):
             out.append((at[a], at[z - 1] + 1))
@@ -480,7 +485,7 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
                 and not (told and re.search(r"\d", text[k])))
 
     if not found:
-        whole = told and all(k in taken or left_over(k) for k in range(len(toks)))
+        whole = told and all(k in taken or not ran and left_over(k) for k in range(len(toks)))
         return [(0, len(toks))] if whole else _merged(told + ran)
     # the sentences around a message that go on about the image
     taken = {k for i, j in found + told + ran for k in range(i, j)}
@@ -503,7 +508,7 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
         if not taken & set(range(i, j)):
             found.append((i, j))
             taken |= set(range(i, j))
-    # nothing but rules, bullets and list numbers left: they came with the message
-    if all(k in taken or left_over(k) for k in range(len(toks))):
+    # nothing but rules, bullets and list numbers left: they came with the message (beside a run they may be print)
+    if all(k in taken or not ran and left_over(k) for k in range(len(toks))):
         return [(0, len(toks))]
     return _merged(found + told + ran)
