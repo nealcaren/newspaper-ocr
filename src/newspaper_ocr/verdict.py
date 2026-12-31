@@ -156,13 +156,23 @@ IMPLAUSIBLE_WORD_PX = 15
 def overfull(text: str, box, word_px: float | None, pad: int = CROP_PAD) -> bool:
     """Whether *text* is more than print of the page's size (*word_px*, the usual height of its words) could fill:
     :func:`implausible`'s limit, lowered with the square of the words' height, so that a page scanned twice as large
-    isn't allowed four times the text.  Only a flag: such a region is nearly always made up in part, but real print
-    can stand before it, and once in nine it was a printed table of numbers."""
+    isn't allowed four times the text.  Only a flag: most such regions are made up in part, but real print can stand
+    before that, and some are printed tables of numbers."""
     t = (text or "").strip()
     if not word_px or len(t) < 20:
         return False
     area = (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad)
     return len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX * min(1, (IMPLAUSIBLE_WORD_PX / word_px) ** 2)
+
+
+#: More regions than this over the limit on one page: its print was measured wrong (a page of ads), and none is flagged.
+OVERFULL_REGIONS = 5
+
+
+def overfull_regions(regions: dict, word_px: float | None) -> set:
+    """The keys of a page's *regions* ({key: (text, box)}) that are :func:`overfull`, or none if too many are."""
+    full = {k for k, (t, box) in regions.items() if overfull(t, box, word_px)}
+    return full if len(full) <= OVERFULL_REGIONS else set()
 
 
 _OPENING = re.compile(

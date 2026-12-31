@@ -105,6 +105,7 @@ def test_counting_goes_from_all_three_files_and_print_stays():
                        Det(_words(TEXT, 20, 60)), messages=True)
     reg = out["json"]["regions"][0]
     assert reg["text"].split() == TEXT.split() and reg["raw_text"].endswith("100.") and reg["fixes"] == ["message"]
+    assert "counted" in reg["flags"]
     assert [w[4] for ln in out["words"]["regions"][0]["lines"] for w in ln] == TEXT.split()
     assert 'CONTENT="57."' not in out["alto"] and 'CONTENT="bridge"' in out["alto"]
 
@@ -114,6 +115,12 @@ def test_overfull_goes_by_the_size_of_the_print():
     text, box = "x" * 500, (0, 0, 276, 76)                          # 300 x 100 px with the pad: 0.0167 a px
     assert not implausible(text, box) and not overfull(text, box, 15) and not overfull(text, box, 12)
     assert overfull(text, box, 24) and not overfull(text, box, None) and not overfull("x" * 10, box, 99)
+
+
+def test_a_page_with_many_overfull_regions_was_measured_wrong():
+    from newspaper_ocr.verdict import overfull_regions
+    regs = {k: ("x" * 500, (0, 0, 276, 76)) for k in range(6)}
+    assert overfull_regions(regs, 24) == set() and overfull_regions({k: regs[k] for k in range(5)}, 24) == set(range(5))
 
 
 def test_overfull_is_a_flag_only():

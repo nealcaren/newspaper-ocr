@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from newspaper_ocr import verdict
 from newspaper_ocr.labels import PICTURE_LABELS
+from newspaper_ocr.messages import counted
 from newspaper_ocr.verdict import (HEADINGS, PICTURES, norm_word, drop_tokens, find_spills, foreign_fixes,  # noqa: F401
                                    is_description, message_spans, spill_length, trim_tail)   # some only re-exported
 
@@ -491,6 +492,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             changes.append(dict(region=i, kind="message", text=said, whole=False))
             _record_fix(r, "message")
             r["text"] = verdict.drop_tokens(r["text"], gone)
+            if any(counted(s.split()) for s in said) and "counted" not in r.get("flags", []):
+                r["flags"] = r.get("flags", []) + ["counted"]    # what stands beside it is made up as often as not
             flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
             drop = {flat[x] for k in gone for x in wtoks[k][0]}
             wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]

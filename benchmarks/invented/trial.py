@@ -22,8 +22,9 @@ def page(name):
         return dict(page=name, error=repr(e)[:100])
     hs = [w[3] - w[1] for r in words["regions"] for ln in r["lines"] for w in ln if w[5] == 100 and len(w[4]) >= 3]
     h = statistics.median(hs) if len(hs) >= 30 else None
+    over = verdict.overfull_regions({i: (r["text"], r["bbox"]) for i, r in enumerate(doc["regions"]) if r["status"] == "ok"}, h)
     full = [dict(region=i, text=r["text"][:300]) for i, r in enumerate(doc["regions"])
-            if r["status"] == "ok" and verdict.overfull(r["text"], r["bbox"], h)]
+            if r["status"] == "ok" and i in over]
     was = [r["text"] for r in doc["regions"]]
     if not any(messages.counted(t.split()) for t in was):
         return dict(page=name, overfull=full, cut=[], skipped=[])

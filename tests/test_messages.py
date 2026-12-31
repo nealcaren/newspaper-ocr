@@ -53,10 +53,19 @@ def _count(a, z):
     ("The council met.\n" + _count(1, 841) + "\nMr. Smith spoke.", (), "The council met. Mr. Smith spoke."),
     (_count(1, 100), (), ""),
     (" ".join(map(str, range(1703, 1850))), (), ""),
-    ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), ""),                 # rules around them go too
+    ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), "| |"),
     ("Lots " + _count(1, 100) + " 12.", (), "Lots 12."),                              # a number out of the run stays
     (_count(1, 65), (), _count(1, 65)),                                                # a crossword's squares
     (_count(521, 640), tuple(f"{n}." for n in range(521, 640)), _count(521, 640)),       # docTR read them
+    ("Published in 1900. " + " ".join(map(str, range(1901, 1981))), ("1900.",),          # counting on from print
+     "Published in 1900."),
+    ("Lots " + _count(123, 400), ("126.", "128."), "Lots " + _count(123, 128)),
+    (_count(1, 100), ("100.",), "100."),
+    ("at 103, 105, 107, " + _count(109, 300), (), "at 103, 105, 107, 109."),
+    (" | ".join(map(str, range(100, 180))), tuple(map(str, range(112, 124))), " | ".join(map(str, range(100, 180)))),
+    (" ".join(map(str, range(10000, 10100))), (), ""),
+    ("*** " + _count(1, 100), (), "***"),                                              # a printed ornament
+    ("CITY NEWS [Image of a chart " + " ".join(map(str, range(1, 81))) + "]", ("CITY", "NEWS"), "CITY NEWS"),
     (_count(1, 70) + " and " + _count(71, 140), (), _count(1, 70) + " and " + _count(71, 140)),
 ])
 def test_only_numbers_that_run_away_go(text, seen, left):

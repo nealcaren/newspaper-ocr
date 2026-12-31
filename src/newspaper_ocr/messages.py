@@ -311,12 +311,15 @@ def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
 
 
 #: A number of a run, with the marks GLM puts around it.
-_COUNTED = re.compile(r"[(\[]?(\d{1,4})[.,)\]:;]*")
+_COUNTED = re.compile(r"[(\[]?(\d{1,5})[.,)\]:;]*")
 _MARKS = re.compile(r"[^\w]+")
 #: Numbers in a row that no newspaper prints.  On 15,000 Dangerous Press pages, 35 of the 39 shorter runs were printed
-#: (calendars, crosswords, lots in a legal notice, up to 65 numbers) though docTR read none of the numbers in most;
-#: the 29 looked at of the 46 longer ones were all made up, most of exactly 100 or 841 numbers.
+#: (calendars, crosswords, lots in a legal notice, up to 65 numbers); the 29 looked at of the 46 longer ones were all
+#: made up, most of exactly 100 or 841 numbers.  So were the 60 looked at of 161 on another 60,000 pages.  The length is what
+#: protects small numbers: a word is anchored only from three characters on, so docTR never confirms 1 to 99.
 RUN_AWAY = 80
+#: Numbers at either end of a run searched for one the word detector read: the model can count on from print.
+_RUN_ENDS = 10
 
 
 def counted(words: list[str]) -> list[tuple[int, int]]:
@@ -336,6 +339,39 @@ def counted(words: list[str]) -> list[tuple[int, int]]:
         if n >= RUN_AWAY:
             out.append((i, last + 1))
         i = last + 1
+    return out
+
+
+def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
+    """The runs of :func:`counted` that the word detector didn't read.  Numbers it read near an end of the run stay with
+    those outside of them, and so does the first where a number stands right before it ("103, 105, 107, 109. 110 ..."):
+    print the model counted on from.  What is left must still be a run, with at most a tenth of its numbers of three
+    figures or more read."""
+    def value(k):
+        return m[1] if (m := _COUNTED.fullmatch(text[k])) else ""
+
+    out = []
+    for i, j in counted(text):
+        at = [k for k in range(i, j) if value(k)]
+        seen = [any(w.wc >= 0.995 for w in toks[k].words) for k in at]
+        a = max((n + 1 for n in range(_RUN_ENDS) if seen[n]), default=0)
+        z = min((n for n in range(len(at) - _RUN_ENDS, len(at)) if seen[n]), default=len(at))
+        if not a and i and value(i - 1):
+            a = 1
+        tall = [s for k, s in zip(at[a:z], seen[a:z]) if len(value(k)) >= 3]
+        if z - a >= RUN_AWAY and sum(tall) <= 0.1 * len(tall):
+            out.append((at[a], at[z - 1] + 1))
+    return out
+
+
+def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """*spans* in order, those that overlap made one."""
+    out: list[tuple[int, int]] = []
+    for i, j in sorted(spans):
+        if out and i < out[-1][1]:
+            out[-1] = (out[-1][0], max(j, out[-1][1]))
+        else:
+            out.append((i, j))
     return out
 
 
@@ -397,8 +433,7 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
 
     told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
     # nor around numbers that run away: print often stands before them
-    ran = [(i, j) for i, j in counted(text)
-           if sum(w.wc >= 0.995 for t in toks[i:j] for w in t.words) <= 0.1 * (j - i)]
+    ran = _runaways(toks, text)
     past = dict(ran)
     i = 0
     while i < len(toks):
@@ -442,11 +477,11 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
 
     def left_over(k):              # a rule, a bullet or a list number, which came with a message (no number does with
         return (_LEFT.fullmatch(text[k]) and toks[k].words[0].wc < 0.995                          # a description)
-                and not ((told or ran and not found) and re.search(r"\d", text[k])))
+                and not (told and re.search(r"\d", text[k])))
 
     if not found:
-        alone = sorted(told + ran)
-        return [(0, len(toks))] if alone and all(k in taken or left_over(k) for k in range(len(toks))) else alone
+        whole = told and all(k in taken or left_over(k) for k in range(len(toks)))
+        return [(0, len(toks))] if whole else _merged(told + ran)
     # the sentences around a message that go on about the image
     taken = {k for i, j in found + told + ran for k in range(i, j)}
     i = 0
@@ -471,4 +506,4 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
     # nothing but rules, bullets and list numbers left: they came with the message
     if all(k in taken or left_over(k) for k in range(len(toks))):
         return [(0, len(toks))]
-    return sorted(found + told + ran)
+    return _merged(found + told + ran)

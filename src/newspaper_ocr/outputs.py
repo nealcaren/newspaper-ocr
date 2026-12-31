@@ -29,6 +29,7 @@ Quality flags, on a region in ``json`` when it has any (none of them changes its
   docTR read different text there
 - ``overfull``: more text than print of the page's size could fill (30+ words of the page placed on detected ones):
   part of it is probably made up
+- ``counted``: numbers that ran away ("1. 2. 3. ...") were cut from it; the text left is often made up too
 - ``short``: 20+ detected words inside it and under half as many words in its text
 """
 from __future__ import annotations
@@ -106,6 +107,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     heights = [w.bbox.y1 - w.bbox.y0 for r in lay.regions for ln in r.lines or [] for w in ln.words
                if w.source == "anchor" and len(w.text) >= 3]
     word_px = statistics.median(heights) if len(heights) >= 30 else None
+    full = verdict.overfull_regions({int(r.id): (r.text, regions[int(r.id)]["bbox"]) for r in lay.regions}, word_px)
     src = Counter()
     wregs, shown = [], {}
     for r in lay.regions:
@@ -129,7 +131,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         b = r.bbox
         inside = sum(1 for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1 and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1)
         extra = verdict.doubts(r.text, n, anchored, inside) if words is not None else []
-        if verdict.overfull(r.text, reg["bbox"], word_px):
+        if int(r.id) in full:
             extra.append("overfull")
         if extra:
             reg["flags"] = reg.get("flags", []) + extra
