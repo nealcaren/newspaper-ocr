@@ -309,6 +309,16 @@ CASES = {
         [("article", 0, (10, 25, 320, 85), "SPECIAL NOTICE FOR SHOPPERS\nWE ARE OPEN TODAY"),
          ("article", 1, (10, 55, 320, 85), "WE ARE NOT OPEN TODAY")],
         ["SPECIAL NOTICE FOR SHOPPERS WE ARE OPEN TODAY", "NOT"]),
+    "one word read as two": (
+        {30: "EVENING SPECIALS", 60: "OPEN TONIGHT ONLY"},
+        [("article", 0, (10, 25, 210, 85), "EVENING SPECIALS\nOPEN TONIGHT ONLY"),
+         ("article", 1, (10, 55, 210, 85), "OPEN TO NIGHT ONLY")],
+        ["EVENING SPECIALS OPEN TONIGHT ONLY", ""]),
+    "pounds and dollars": (
+        {60: "PRICE WAS £50", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS £50\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS £50 MORE NEWS BELOW"]),
     "a leading decimal point": (
         {60: "PRICE WAS $.50", 90: "MORE NEWS BELOW"},
         [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),

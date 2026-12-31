@@ -32,7 +32,7 @@ _BLOCK = re.compile(r"<TextBlock\b[^>]*>.*?</TextBlock>\n?", re.S)
 _LINE = re.compile(r"<TextLine\b[^>]*>.*?</TextLine>\n?", re.S)
 _ITEM = re.compile(r"<(String|HYP|SP)\b[^>]*/>")
 _ATTR = re.compile(r'([\w:]+)=("[^"]*"|\'[^\']*\')')
-_STOPS = re.compile(r"""[\s_.,;:!?'"`‘’“”\-–—*•·…|~^()\[\]{}/\\<>]*""")      # marks that say nothing alone (unlike % or ×)
+_STOPS = re.compile(r"""[\s_.,;:!?'"`‘’“”\-–—*•·…|~^()\[\]{}/\\<>]*""")      # say nothing alone, unlike % or ×
 _ENT = {"&quot;": '"', "&apos;": "'", "&#10;": "\n", "&#13;": "\r", "&#9;": "\t"}
 
 
@@ -78,7 +78,7 @@ class _Token:
     def figure(self) -> str:
         """The number in it as printed ("3.00" and ".50", not "300" and "50"; "50¢", not "$50"), or "" if it has none."""
         s = (self.words[0].full or "".join(w.text for w in self.words)).lower()
-        m = re.search(r"(?:(?<!\.)\.)?\w.*", s) if any(map(str.isnumeric, s)) else None
+        m = re.search(r"£?(?:(?<!\.)\.)?\w.*", s) if any(map(str.isnumeric, s)) else None
         return re.sub(r"[^\w¢%]+$", "", m.group()) if m else ""
 
 
@@ -209,6 +209,10 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     there = [[ink.at(w.box, 0.4) for w in t.words] if ins else [] for t, ins in zip(lt, inside)]
     copies = [{id(k) for x in ks for k in x if _alike(t.key, k.key)} if t.key and all(ks) else set()
               for t, ks in zip(lt, there)]           # the words of keeper's that each is a copy of, at its place
+    for i in range(len(lt) - 1):                     # "to" "day" printed as keeper's one "today"
+        for k in (k for x in there[i] for k in x if k.key and k.key == lt[i].key + lt[i + 1].key):
+            if any(k is q for x in there[i + 1] for q in x):
+                copies[i].add(id(k)), copies[i + 1].add(id(k))
     taken = set().union(*copies)
     hit = [bool(c) for c in copies]
     other = [bool(ks) and all(any(id(k) not in taken for k in x) for x in ks) for ks in there]
