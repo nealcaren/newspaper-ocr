@@ -145,3 +145,11 @@ def test_overfull_goes_by_the_text_that_is_left():
                        messages=True)
     reg = out["json"]["regions"][1]
     assert reg["text"] == "NEWS" and "counted" in reg["flags"] and "overfull" not in reg["flags"]
+
+
+def test_short_numbers_docTR_read_stay():
+    arts = [[_r("article", 10, 50, 800, 550)]]
+    text = "Lots " + " ".join(map(str, range(1, 101)))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(text)},
+                       Det(_words("Lots " + " ".join(map(str, range(1, 13))), 20, 60)), messages=True)
+    assert out["json"]["regions"][0]["text"] == "Lots " + " ".join(map(str, range(1, 13)))

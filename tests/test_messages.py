@@ -60,6 +60,13 @@ def _count(a, z):
     ("Lots " + " ".join(map(str, range(101, 221))), tuple(map(str, range(209, 221))),
      "Lots 101 " + " ".join(map(str, range(209, 221)))),
     ("*** [Image of a man] " + " ".join(map(str, range(1, 81))), (), "***"),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(str(n) for n in range(101, 115) if n != 112),
+     "Lots " + " ".join(str(n) for n in range(101, 115) if n != 112)),               # every number it read
+    ("No. " + _count(1, 100), (), "No. 1."),
+    ("Subscriptions $ " + " ".join(map(str, range(1, 101))), (), "Subscriptions $ 1"),
+    (" ".join(map(str, range(1, 90))) + " $ 90 REWARD", (), "$ 90 REWARD"),
+    (" ".join(map(str, range(1, 91))) + " DAYS SAME AS CASH", (), "90 DAYS SAME AS CASH"),
+    ("Page " + " ".join(map(str, range(21, 101))), (), "Page 21"),                     # just 80 numbers
     (_count(1, 100) + " " + _count(500, 600), (), ""),                                  # one run right after another
     ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), "| |"),
     ("Lots " + _count(1, 100) + " 12.", (), "Lots 12."),                              # a number out of the run stays

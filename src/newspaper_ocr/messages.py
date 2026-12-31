@@ -312,11 +312,12 @@ def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
 
 #: A number of a run, with the marks GLM puts around it.
 _COUNTED = re.compile(r"[(\[]?(\d{1,5})[.,)\]:;]*")
-_MARKS = re.compile(r"[^\w]+")
+_MARKS = re.compile(r"[^\w$£¢#%]+")
 #: Numbers in a row that no newspaper prints.  On 15,000 Dangerous Press pages, 35 of the 39 shorter runs were printed
 #: (calendars, crosswords, lots in a legal notice, up to 65 numbers); the 29 looked at of the 46 longer ones were all
 #: made up, most of exactly 100 or 841 numbers.  So were the 60 looked at of 161 on another 60,000 pages.  The length is what
-#: protects small numbers: a word is anchored only from three characters on, so docTR never confirms 1 to 99.
+#: protects small numbers on written pages: a word is anchored only from three characters on, so there docTR never
+#: confirms 1 to 99 (page_outputs marks those it read).
 RUN_AWAY = 80
 #: Numbers at either end of a run searched for one the word detector read: the model can count on from print.
 _RUN_ENDS = 10
@@ -342,11 +343,16 @@ def counted(words: list[str]) -> list[tuple[int, int]]:
     return out
 
 
+_BEFORE_NUMBER = re.compile(r"[(\[]?(?:nos?\.?|[$£¢#])", re.IGNORECASE)
+
+
 def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
-    """The runs of :func:`counted` that the word detector didn't read.  Print the model counted on from stays: numbers
-    the detector read near an end of the run, with those outside of them, and the first number after other print unless
-    it is 0 or 1 ("Published in 1900. 1901 1902 ...", "103, 105, 107, 109. 110 ..."), read or not.  What is left must still
-    be a run, with at most a tenth of its numbers of three figures or more read."""
+    """The runs of :func:`counted` that the word detector didn't read: at most a tenth of their numbers of three figures or
+    more.  Print the model counted on from stays, and what it counted up to:
+
+    - every number the detector read, and near an end of the run those outside of it too
+    - the first number after other print, unless it is 0 or 1 ("Published in 1900. 1901 1902 ..."; "No. 1. 2. 3. ...")
+    - the last number, bare, before a word ("... 89 90 DAYS")"""
     def value(k):
         return m[1] if (m := _COUNTED.fullmatch(text[k])) else ""
 
@@ -360,12 +366,22 @@ def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
             a += 1
         while a < z < len(at) and seen[z - 1]:
             z -= 1
-        if not a and i > before and int(value(i)) > 1:
-            a = 1
-        before = j
         tall = [s for k, s in zip(at[a:z], seen[a:z]) if len(value(k)) >= 3]
-        if z - a >= RUN_AWAY and sum(tall) <= 0.1 * len(tall):
-            out.append((at[a], at[z - 1] + 1))
+        if sum(tall) > 0.1 * len(tall):
+            before = j
+            continue
+        if not a and i > before and (int(value(i)) > 1 or _BEFORE_NUMBER.fullmatch(text[i - 1])):
+            a = 1
+        if z == len(at) and text[at[-1]].isdigit() and j < len(text) and text[j][:1].isalpha():
+            z -= 1
+        before = j
+        cut = [n for n in range(a, z) if not seen[n]]
+        for n in cut:                                  # each number with the marks after it, up to one that stays
+            end = at[n + 1] if n + 1 < z and not seen[n + 1] else at[n] + 1
+            if out and out[-1][1] == at[n]:
+                out[-1] = (out[-1][0], end)
+            else:
+                out.append((at[n], end))
     return out
 
 

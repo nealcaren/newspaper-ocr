@@ -52,6 +52,27 @@ def _may_hold_message(region) -> bool:
                                         (region.text or "").split())))
 
 
+def _confirm_short_numbers(regions, detected) -> None:
+    """In regions that count on for longer than print does, mark as anchored the numbers of one or two figures that the
+    detector read too, three or more of them in a row in both.  They are too short to be anchors, so nothing else tells
+    that they are printed; and with so many numbers invented their boxes say nothing."""
+    from difflib import SequenceMatcher
+    from newspaper_ocr.word_geometry import lines_of
+    for r in regions:
+        ws = [w for ln in r.lines or [] for w in ln.words]
+        if not _messages.counted([w.text for w in ws]):
+            continue
+        b = r.bbox
+        seq = [d for ln in lines_of([d for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1
+                                     and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1]) for d in ln]
+        mine, read = [verdict.norm_word(w.text) for w in ws], [verdict.norm_word(d.text) for d in seq]
+        for m in SequenceMatcher(None, mine, read, autojunk=False).get_matching_blocks():
+            if sum(t.isdigit() for t in mine[m.a:m.a + m.size]) >= 3:
+                for w, t in zip(ws[m.a:m.a + m.size], mine[m.a:m.a + m.size]):
+                    if t.isdigit() and len(t) < 3:
+                        w.source, w.confidence = "anchor", 1.0
+
+
 def _only(lines, keep):
     """The lines with only the words *keep* says (one yes or no per word); a line that loses some shrinks to the rest."""
     from newspaper_ocr.models import BBox, Line
@@ -102,6 +123,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     lay = PageLayout(image=None, regions=lay_regs, width=W, height=H)
     if words is not None:
         add_word_geometry(lay, detected)
+        if messages:
+            _confirm_short_numbers(lay.regions, detected)
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
         lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     heights = [w.bbox.y1 - w.bbox.y0 for r in lay.regions for ln in r.lines or [] for w in ln.words

@@ -491,9 +491,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             gone = {k for a, z in spans for k in range(a, z)}
             changes.append(dict(region=i, kind="message", text=said, whole=False))
             _record_fix(r, "message")
+            before = r["text"].split()
             r["text"] = verdict.drop_tokens(r["text"], gone)
-            if any(counted(s.split()) for s in said) and "counted" not in r.get("flags", []):
-                r["flags"] = r.get("flags", []) + ["counted"]    # what stands beside it is made up as often as not
+            if counted(before) and not counted(r["text"].split()):       # what stands beside it is often made up too
+                r["flags"] = [f for f in r.get("flags", []) if f not in ("counted", "overfull")] + ["counted"]
             flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
             drop = {flat[x] for k in gone for x in wtoks[k][0]}
             wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]

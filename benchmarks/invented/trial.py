@@ -10,9 +10,18 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
+def _same(text, words, blocks):
+    """Whether words.json (its *words*) and a block of the ALTO hold *text*'s words, hyphenated ones as one."""
+    from newspaper_ocr.fixes import _word_tokens
+    from newspaper_ocr.verdict import norm_word
+    want = [norm_word(t) for t in text.split()]
+    return want == [norm_word(t) for _, t in _word_tokens(words)] and (not want or want in blocks)
+
+
 def page(name):
     from newspaper_ocr import messages, verdict
     from newspaper_ocr.fixes import fix_page
+    from newspaper_ocr.page_checks import parse_alto
     p = Path(name)
     stem = p.with_suffix("")
     try:
@@ -22,17 +31,20 @@ def page(name):
         return dict(page=name, error=repr(e)[:100])
     hs = [w[3] - w[1] for r in words["regions"] for ln in r["lines"] for w in ln if w[5] == 100 and len(w[4]) >= 3]
     h = statistics.median(hs) if len(hs) >= 30 else None
+    was = [r["text"] for r in doc["regions"]]
+    changes, runs = [], any(messages.counted(t.split()) for t in was)
+    if runs:
+        doc, words, alto, changes = fix_page(doc, words, alto, trim=False, messages=True)
     over = verdict.overfull_regions({i: (r["text"], r["bbox"]) for i, r in enumerate(doc["regions"]) if r["status"] == "ok"}, h)
     full = [dict(region=i, text=r["text"][:300]) for i, r in enumerate(doc["regions"])
             if r["status"] == "ok" and i in over]
-    was = [r["text"] for r in doc["regions"]]
-    if not any(messages.counted(t.split()) for t in was):
+    if not runs:
         return dict(page=name, overfull=full, cut=[], skipped=[])
-    doc, words, alto, changes = fix_page(doc, words, alto, trim=False, messages=True)
-    per = {r["i"]: [w[4] for ln in r["lines"] for w in ln] for r in words["regions"]}
+    blocks = [[verdict.norm_word(t.words[0].full or t.words[0].text) for t in b.tokens] for b in parse_alto(alto)]
+    per = {r["i"]: [w for ln in r["lines"] for w in ln] for r in words["regions"]}
     cut = [dict(region=c["region"], left=doc["regions"][c["region"]]["text"][:600], was=was[c["region"]][:600],
                 gone=[len(was[c["region"]].split()), len(doc["regions"][c["region"]]["text"].split())],
-                agrees=len(per.get(c["region"], [])) >= len(doc["regions"][c["region"]]["text"].split()))
+                agrees=_same(doc["regions"][c["region"]]["text"], per.get(c["region"], []), blocks))
            for c in changes if "skipped" not in c and c["kind"] == "message"]
     return dict(page=name, overfull=full, cut=cut, skipped=[c for c in changes if "skipped" in c],
                 counts_left=sum(bool(messages.counted(r["text"].split())) for r in doc["regions"]))
