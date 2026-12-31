@@ -13,7 +13,8 @@ A scheme page goes through them in two phases, around word placement:
 
 5. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
 6. the ``disagrees`` and ``short`` flags, which change no text (:func:`doubts`)
-7. ``message``: the model talking about the image (:func:`message_spans`; it reads the ALTO, so it runs last)
+7. ``message``: the model talking about the image (:func:`message_spans`; it reads the ALTO, so it runs after the rest;
+   only ``repeats``, in :mod:`newspaper_ocr.fixes`, comes later)
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.

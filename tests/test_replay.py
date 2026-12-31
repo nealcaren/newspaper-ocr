@@ -9,7 +9,6 @@ import test_verdict_golden as G
 
 from newspaper_ocr import verdict
 from newspaper_ocr import crops as articles
-from newspaper_ocr import fixes
 from newspaper_ocr.word_geometry import has_wordfreq
 
 pytest.importorskip("pyarrow")

@@ -87,7 +87,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     return arts
 
 
-def layout(image, detector=None, processor=None, span_headlines: bool = False, page_order: bool = False):
+def layout(image, detector=None, processor=None, *, span_headlines: bool = False, page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
     (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
     *page_order* are the default processor's."""

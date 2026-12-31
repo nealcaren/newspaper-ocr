@@ -1,4 +1,5 @@
 """The scheme's profile and batch runner (newspaper_ocr.profiles, .runner)."""
+import dataclasses
 import base64
 import io
 import json
@@ -8,6 +9,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr import crops as A
 from newspaper_ocr import profiles as P
 from newspaper_ocr import runner
 from newspaper_ocr.recognizers.server import ServerReader
@@ -885,8 +887,15 @@ def test_older_shards_read_with_new_defaults(tmp_path):
 def test_new_layout_settings_are_off_and_last(tmp_path, name):
     pytest.importorskip("pyarrow")
     assert getattr(P.get("newsprint-2026"), name) is False
-    # added last: arguments given by position keep their meaning
+    # arguments given by position keep their meaning, or are refused
     assert P.Profile("p", "1", 1, True, True, 150, 12, True, "my-model").model == "my-model"
+    upto = [f.name for f in dataclasses.fields(P.Profile)].index("det_arch")
+    first = list(dataclasses.astuple(P.get("newsprint-2026")))[:upto]
+    assert P.Profile(*first) == P.get("newsprint-2026")
+    with pytest.raises(TypeError):
+        P.Profile(*first, "loc")                                      # where the duplicates setting was
+    with pytest.raises(TypeError):
+        A.layout(None, Det(), None, False, True)                      # where join_boxes was
     pages = _pages(tmp_path, 1)
     shard = tmp_path / "c.parquet"
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())

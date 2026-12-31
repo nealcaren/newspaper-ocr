@@ -10,7 +10,7 @@ against silver 0.803 -> 0.829).
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import KW_ONLY, asdict, dataclass, replace
 
 RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68c86176e6946"
 
@@ -57,10 +57,11 @@ class Profile:
     foreign_scripts: str = "all"                # the page command's policy: "all", "cjk" or "none"
     trim_spill: bool = True                     # a heading's tail that is the first line of the region below: cut
     blank_descriptions: bool = False            # a picture described instead of transcribed: blanked ("described")
+    _: KW_ONLY                                  # by name only from here: a setting before these was removed
     det_arch: str = "fast_base"
     reco_arch: str = RECO3
     word_scope: str = "regions"
-    # added later (last, so positional arguments keep their meaning)
+    # added later
     span_headlines: bool = False                # a headline spans every column that starts right below it
     messages: bool = True                       # the model's messages ("The image provided is...") out, as check-alto
     reader: str = "server"                      # "server", or "local": the model in this process (recorded if local)
