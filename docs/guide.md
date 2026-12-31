@@ -1093,9 +1093,9 @@ damaged ones 4.4 s; reading again added (starting the second model takes about 2
 
 | `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,540 before) |
 |---|---|---|---|
-| 0.5 | 3.1 s | 6.8 s | 1,265 |
-| 0.75 | not timed | not timed | 1,499 |
-| 1.0 | 2.2 s | not timed | 3,592 |
+| 0.5 | 3.6 s | 7.7 s | 1,265 |
+| 0.75 | 3.2 s | 7.2 s | 1,499 |
+| 1.0 | 2.6 s | 5.6 s | 3,592 |
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 

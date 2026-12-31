@@ -14,7 +14,7 @@ only kept beside the region.
 
 The second model is LightOnOCR-3 (Apache 2.0) unless told otherwise.  On 279 transcribed boxes, read again where doubt
 was over 0.5, words that fit nothing printed fell from 24,540 to 1,265, and the plain words read from 85.6% to 84.9%.
-On an L40S that adds about 3 s to an ordinary page read in 3 s, and 7 s to a badly damaged one read in 4.
+On an L40S that adds 3.6 s to an ordinary page read in 3.0 s, and 7.7 s to a badly damaged one read in 4.4 s.
 
 A region read again has ``second_read``: the model, how many of its words stayed, and the second model's text.  The text as
 it was is ``raw_text``, as for every fix, and a region that kept nothing has the status ``unconfirmed``.
