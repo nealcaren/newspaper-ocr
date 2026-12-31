@@ -96,3 +96,33 @@ def test_only_text_that_could_be_a_message_is_searched():
     for t in ("NEWS The image provided is too blurry to read.", "Ads [Image of a man in a suit]",
               "3. What is the purpose of this image? It serves as a visual guide."):
         assert possible(t.split())
+
+
+def test_counting_goes_from_all_three_files_and_print_stays():
+    arts = [[_r("article", 10, 50, 800, 550)]]
+    run = " ".join(f"{n}." for n in range(1, 101))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT + "\n" + run)},
+                       Det(_words(TEXT, 20, 60)), messages=True)
+    reg = out["json"]["regions"][0]
+    assert reg["text"].split() == TEXT.split() and reg["raw_text"].endswith("100.") and reg["fixes"] == ["message"]
+    assert [w[4] for ln in out["words"]["regions"][0]["lines"] for w in ln] == TEXT.split()
+    assert 'CONTENT="57."' not in out["alto"] and 'CONTENT="bridge"' in out["alto"]
+
+
+def test_overfull_goes_by_the_size_of_the_print():
+    from newspaper_ocr.verdict import implausible, overfull
+    text, box = "x" * 500, (0, 0, 276, 76)                          # 300 x 100 px with the pad: 0.0167 a px
+    assert not implausible(text, box) and not overfull(text, box, 15) and not overfull(text, box, 12)
+    assert overfull(text, box, 24) and not overfull(text, box, None) and not overfull("x" * 10, box, 99)
+
+
+def test_overfull_is_a_flag_only():
+    arts = [[_r("article", 10, 50, 800, 100)], [_r("article", 10, 300, 210, 340)]]
+    body = " ".join([TEXT] * 3)
+    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 5, 70 + (i % 12) * 60, 95 + (i // 12) * 5, 0.9, w)
+            for i, w in enumerate(body.split())]                    # words 40 px tall
+    made_up = "An invented paragraph of fluent text which could never fit in here. " * 3 + "No."
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(body), (1, 0): Read(made_up)},
+                       Det(seen))
+    regs = out["json"]["regions"]
+    assert "overfull" in regs[1]["flags"] and regs[1]["text"] == made_up and regs[1]["status"] == "ok"

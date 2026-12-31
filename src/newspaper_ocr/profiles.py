@@ -207,10 +207,12 @@ PROFILES = {
     # 2026-12-30t: printed stars all stay where the model escaped them ("\*") or read an asterism as "*,*".
     # 2026-12-30u: a photograph described instead of read ("The image shows a street view ...") goes where docTR didn't
     # see it.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30u"),
+    # 2026-12-31: 80 numbers or more counting up by one ("1. 2. 3. ...") go where docTR didn't see them; a region with more
+    # text than print of the page's size could fill is flagged "overfull".
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30u", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31", furniture=True),
 }
 
 

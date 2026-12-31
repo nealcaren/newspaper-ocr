@@ -13,8 +13,9 @@ A scheme page goes through them in two phases, around word placement:
 **After words**, for the rules that need to know what docTR saw:
 
 6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags, which change no text (:func:`doubts`)
-8. ``message``: the model talking about the image (:func:`message_spans`; it reads the ALTO, so it runs last)
+7. the ``disagrees`` and ``short`` flags (:func:`doubts`) and ``overfull`` (:func:`overfull`), which change no text
+8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the
+   ALTO, so it runs last)
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -146,6 +147,22 @@ def implausible(text: str, box, pad: int = CROP_PAD) -> bool:
     t = (text or "").strip()
     area = (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad)
     return len(t) >= 20 and len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX
+
+
+#: The height of Dangerous Press's words, on which that limit was measured.
+IMPLAUSIBLE_WORD_PX = 15
+
+
+def overfull(text: str, box, word_px: float | None, pad: int = CROP_PAD) -> bool:
+    """Whether *text* is more than print of the page's size (*word_px*, the usual height of its words) could fill:
+    :func:`implausible`'s limit, lowered with the square of the words' height, so that a page scanned twice as large
+    isn't allowed four times the text.  Only a flag: such a region is nearly always made up in part, but real print
+    can stand before it, and once in nine it was a printed table of numbers."""
+    t = (text or "").strip()
+    if not word_px or len(t) < 20:
+        return False
+    area = (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad)
+    return len(t) / max(1, area) > IMPLAUSIBLE_CHARS_PER_PX * min(1, (IMPLAUSIBLE_WORD_PX / word_px) ** 2)
 
 
 _OPENING = re.compile(

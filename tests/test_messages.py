@@ -42,3 +42,22 @@ def test_a_number_beside_a_description_stays():
     assert strip_refusals("The image shows a church.\n12.", "figure") == ("12.", 1)
     assert strip_refusals("The image shows a church.\n12.\n[Image of a man]", "figure") == ("12.", 2)
     assert strip_refusals("The image shows a church.\n12.\n1. What is the purpose of the image?", "figure") == ("12.", 2)
+
+
+def _count(a, z):
+    return " ".join(f"{n}." for n in range(a, z + 1))
+
+
+@pytest.mark.parametrize("text, seen, left", [
+    ("The council met. " + _count(1, 100), (), "The council met."),                      # the print before it stays
+    ("The council met.\n" + _count(1, 841) + "\nMr. Smith spoke.", (), "The council met. Mr. Smith spoke."),
+    (_count(1, 100), (), ""),
+    (" ".join(map(str, range(1703, 1850))), (), ""),
+    ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), ""),                 # rules around them go too
+    ("Lots " + _count(1, 100) + " 12.", (), "Lots 12."),                              # a number out of the run stays
+    (_count(1, 65), (), _count(1, 65)),                                                # a crossword's squares
+    (_count(521, 640), tuple(f"{n}." for n in range(521, 640)), _count(521, 640)),       # docTR read them
+    (_count(1, 70) + " and " + _count(71, 140), (), _count(1, 70) + " and " + _count(71, 140)),
+])
+def test_only_numbers_that_run_away_go(text, seen, left):
+    assert _left(text, seen) == left

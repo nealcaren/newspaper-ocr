@@ -45,6 +45,10 @@ to read, so these can't be listed.  They are known by how they start, and by sta
 only "image" counts.  All of the 130 or so looked at on Dangerous Press scans were made up, but a printed heading,
 lettering or caption can stand on the line above or below, so only the description's own line goes.
 
+**Counting without end.**  On speckle or bare paper GLM-OCR can count ("1. 2. 3. ... 100."), often after an article it
+read rightly.  :func:`counted` takes only runs longer than papers print, and :func:`find` only where the word detector
+didn't read the numbers.
+
 Two ways in, by what is known about the region:
 
 * :func:`strip_refusals`, from its text alone (the page command, right after reading).  Listed sentences and
@@ -306,10 +310,41 @@ def _counting(toks: list, text: list[str]) -> list[tuple[int, int]]:
     return out
 
 
+#: A number of a run, with the marks GLM puts around it.
+_COUNTED = re.compile(r"[(\[]?(\d{1,4})[.,)\]:;]*")
+_MARKS = re.compile(r"[^\w]+")
+#: Numbers in a row that no newspaper prints.  On 15,000 Dangerous Press pages, 35 of the 39 shorter runs were printed
+#: (calendars, crosswords, lots in a legal notice, up to 65 numbers) though docTR read none of the numbers in most;
+#: the 29 looked at of the 46 longer ones were all made up, most of exactly 100 or 841 numbers.
+RUN_AWAY = 80
+
+
+def counted(words: list[str]) -> list[tuple[int, int]]:
+    """Where *words* count up by one for :data:`RUN_AWAY` numbers or more ("1. 2. 3. ..."), with nothing but marks
+    between them: (first, last + 1) of each run."""
+    nums = [int(m[1]) if (m := _COUNTED.fullmatch(w)) else None for w in words]
+    out, i = [], 0
+    while i < len(words):
+        if nums[i] is None:
+            i += 1
+            continue
+        last, n, j = i, 1, i + 1
+        while j < len(words) and (nums[j] == nums[last] + 1 or _MARKS.fullmatch(words[j])):
+            if nums[j] is not None:
+                last, n = j, n + 1
+            j += 1
+        if n >= RUN_AWAY:
+            out.append((i, last + 1))
+        i = last + 1
+    return out
+
+
 def possible(words: list[str]) -> bool:
     """Whether a region of these *words* could hold a message :func:`find` finds: a quick look at the text alone, so
     that the many pages without one needn't be searched.  Never False where :func:`find` would find something."""
     if any(w.startswith("[") for w in words):              # a picture's description
+        return True
+    if counted(words):
         return True
     norm = normalize(" ".join(words)).split()
     heads = known_messages()["heads"]
@@ -361,8 +396,15 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
         return end if seen <= _SMALL and describes_image(" ".join(text[i:end])) else 0
 
     told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
+    # nor around numbers that run away: print often stands before them
+    ran = [(i, j) for i, j in counted(text)
+           if sum(w.wc >= 0.995 for t in toks[i:j] for w in t.words) <= 0.1 * (j - i)]
+    past = dict(ran)
     i = 0
     while i < len(toks):
+        if i in past:
+            i = past[i]
+            continue
         hit = pictured(i)
         # the model may go on from a heading ("THE WEEKLY NEWS The image provided is ..."), but not mid-sentence
         if norm[i] and (starts(i) or text[i].lstrip("*([\"'“")[:1].isupper()):
@@ -385,7 +427,7 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
         if hit:
             found.append((i, hit))
         i = hit or i + 1
-    taken = {k for i, j in found + told for k in range(i, j)}
+    taken = {k for i, j in found + told + ran for k in range(i, j)}
     for items, cut in _exercise(text):
         gone: list[int] = []
         for i, j in items:                           # up to the first one the detector read on the page
@@ -400,12 +442,13 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
 
     def left_over(k):              # a rule, a bullet or a list number, which came with a message (no number does with
         return (_LEFT.fullmatch(text[k]) and toks[k].words[0].wc < 0.995                          # a description)
-                and not (told and re.search(r"\d", text[k])))
+                and not ((told or ran and not found) and re.search(r"\d", text[k])))
 
     if not found:
-        return [(0, len(toks))] if told and all(k in taken or left_over(k) for k in range(len(toks))) else told
+        alone = sorted(told + ran)
+        return [(0, len(toks))] if alone and all(k in taken or left_over(k) for k in range(len(toks))) else alone
     # the sentences around a message that go on about the image
-    taken = {k for i, j in found + told for k in range(i, j)}
+    taken = {k for i, j in found + told + ran for k in range(i, j)}
     i = 0
     while i < len(toks):
         if i in taken or not norm[i] or not starts(i) or text[i].lstrip("*([\"'“")[:1].islower():
@@ -428,4 +471,4 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
     # nothing but rules, bullets and list numbers left: they came with the message
     if all(k in taken or left_over(k) for k in range(len(toks))):
         return [(0, len(toks))]
-    return sorted(found + told)
+    return sorted(found + told + ran)
