@@ -212,10 +212,12 @@ PROFILES = {
     # more text than print of the page's size could fill is flagged "overfull".
     # 2026-12-31c: a tall region's bands are cut between two lines of print where there is a gap, so that no line is read
     # twice; elsewhere they overlap as before.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31c"),
+    # 2026-12-31d: mastheads and running headers are read (not page numbers), and stand before the page's columns
+    # (NewsBench 0.979 -> 0.984); a read that is only a rule ("---") is no text.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31d", read_mastheads=True, page_order=True),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31c", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31d", furniture=True),
 }
 
 

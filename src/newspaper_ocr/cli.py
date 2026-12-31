@@ -485,11 +485,11 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "(0: off; for `newspaper-ocr reread`)")
 @click.option("--page-order/--no-page-order", default=None,
               help="Read the page's heading (name, date, page number) before its columns, not between two of them "
-                   "(overrides the profile)")
+                   "(newsprint-2026: on; overrides the profile)")
 @click.option("--join-boxes/--no-join-boxes", default=None,
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
-              help="Read mastheads and running headers too, but not page numbers (off in the named profiles)")
+              help="Read mastheads and running headers too, but not page numbers (newsprint-2026: on; overrides the profile)")
 @click.option("--layout-model", type=click.Path(exists=True, dir_okay=False), default=None,
               help="An ONNX layout model with American Stories' labels to use instead of the published one")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,

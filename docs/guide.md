@@ -966,9 +966,10 @@ but can't take in the first line below it. On Dangerous Press (47 silver pages, 
 and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
 before this read as unmasked, so `--no-mask-neighbours` to use them.
 
-**Mastheads and running headers** (`read_mastheads`, off; `--read-mastheads`): they are read, each an article of its
-own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
-It changes the articles and crops, so crop shards must be made with the same value.
+**Mastheads and running headers** (`read_mastheads`, on in `newsprint-2026` since 2026-12-31d; `--no-read-mastheads`): they are
+read, each an article of its own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
+With `page_order` this took NewsBench (19 pages) from 0.979 to 0.984. Don't take a page's date from this text: 4 of 47
+Dangerous Press pages got a wrong year. It changes the articles and crops, so crop shards must be made with the same value.
 
 **Print in two boxes**: the layout keeps every box as detected, so print inside two of them is read twice, and the
 repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
@@ -1010,7 +1011,7 @@ headings side by side there are the columns' own. A headline that moves to anoth
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
-**The page's heading first** (`page_order`, off until tested on more pages; `--page-order`, `Pipeline(page_order=True)`):
+**The page's heading first** (`page_order`, on in `newsprint-2026` since 2026-12-31d; `--no-page-order`, `Pipeline(page_order=True)`):
 the detectors box a page's heading (its name, date line and number) in pieces, and the reading order put each piece just
 before the column under it, so it was read in the middle of the text. With this on, the low rows at the very top of the page come
 first, each left to right, when they carry a heading's label or stand over two columns; the first row that doesn't ends the

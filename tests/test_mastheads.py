@@ -54,12 +54,15 @@ def test_read_mastheads_leaves_page_numbers():
 
 
 @pytest.mark.parametrize("name", ON)
-def test_settings_are_off_and_recorded_only_when_on(tmp_path, name):
+def test_settings_are_recorded_where_on_or_changed(tmp_path, name):
     pytest.importorskip("pyarrow")
-    off, on = P.get("newsprint-2026"), P.get("newsprint-2026", **{name: True})
-    assert getattr(off, name) is False and name not in off.settings() and name not in off.pipeline()["settings"]
-    assert on.settings()[name] is True and on.settings()["changed"] == {name: True}
-    assert f"changed: {name}=True" in on.alto_settings()
+    off, on = P.get("newsprint-2026", **{name: False}), P.get("newsprint-2026", **{name: True})
+    usual = getattr(P.get("newsprint-2026"), name)
+    assert usual is (name == "read_mastheads")
+    assert (name in off.settings()) is usual                       # off where it is usually on: said so
+    assert on.settings()[name] is True and on.settings()["changed"] == ({} if usual else {name: True})
+    other = off if usual else on
+    assert f"changed: {name}={not usual}" in other.alto_settings()
     page, regions = _page()
     page.save(tmp_path / "p.png")
     shard = tmp_path / "c.parquet"
@@ -89,7 +92,7 @@ def test_an_output_records_the_settings(tmp_path):
     page.save(tmp_path / "p.png")
     p = runner.prepare(tmp_path / "p.png", P.get("newsprint-2026", **ON), Det(regions))
     assert not p.error and len(p.crops) == sum(map(len, p.articles))
-    assert json.loads(json.dumps(P.get("newsprint-2026", **ON).pipeline()))["settings"]["changed"] == ON
+    assert json.loads(json.dumps(P.get("newsprint-2026", **ON).pipeline()))["settings"]["changed"] == dict(join_boxes=True)
 
 
 def test_the_command_takes_them(monkeypatch, tmp_path):
@@ -99,6 +102,6 @@ def test_the_command_takes_them(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "write_crops", lambda pages, dest, prof, **kw: seen.update(p=prof) or {})
     (tmp_path / "p.png").write_bytes(b"")
     res = CliRunner().invoke(cli.run_profile, [str(tmp_path / "p.png"), "--layout-only", "--crops-out", "x.parquet",
-                                               "--join-boxes", "--read-mastheads"])
+                                               "--join-boxes", "--no-read-mastheads"])
     assert res.exit_code == 0, res.output
-    assert seen["p"].settings()["changed"] == ON
+    assert seen["p"].settings()["changed"] == dict(join_boxes=True, read_mastheads=False)

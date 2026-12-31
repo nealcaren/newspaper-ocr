@@ -441,6 +441,10 @@ def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
     return bool(number and least and int(number[0]) >= least)
 
 
+#: What GLM-OCR answers for a box with nothing in it but a line or a margin.
+_ONLY_RULE = re.compile(r"-{3,}(?:\s+-{3,})*")
+
+
 def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed (see the module docstring)."""
     if not text:
@@ -469,4 +473,5 @@ def to_plain(text: str) -> str:
     # "811 ½": a fraction after its number is part of it
     text = re.sub(r"(\d) ([½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?!\w)",
                   lambda m: m[0] if _next_measure(m.string, m.end(1), m.end()) else m[1] + m[2], text)
-    return text.strip(" \n\r")
+    text = text.strip(" \n\r")
+    return "" if _ONLY_RULE.fullmatch(text) else text
