@@ -117,9 +117,9 @@ def test_overfull_goes_by_the_size_of_the_print():
 
 
 def test_overfull_is_a_flag_only():
-    arts = [[_r("article", 10, 50, 800, 100)], [_r("article", 10, 300, 210, 340)]]
+    arts = [[_r("article", 10, 50, 800, 200)], [_r("article", 10, 300, 210, 340)]]
     body = " ".join([TEXT] * 3)
-    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 5, 70 + (i % 12) * 60, 95 + (i // 12) * 5, 0.9, w)
+    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 45, 70 + (i % 12) * 60, 95 + (i // 12) * 45, 0.9, w)
             for i, w in enumerate(body.split())]                    # words 40 px tall
     made_up = "An invented paragraph of fluent text which could never fit in here. " * 3 + "No."
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(body), (1, 0): Read(made_up)},
