@@ -1,4 +1,4 @@
-"""Mastheads and running headers read, but not page numbers: read_mastheads."""
+"""Mastheads and running headers read, but not page numbers (read_mastheads); it and join_boxes as settings."""
 import json
 
 import pytest
@@ -9,7 +9,7 @@ from newspaper_ocr import profiles as P
 from newspaper_ocr import runner
 from newspaper_ocr.models import BBox, PageLayout, Region
 
-ON = dict(read_mastheads=True)
+ON = dict(join_boxes=True, read_mastheads=True)
 
 
 def _r(label, x0, y0, x1, y1, conf=1.0):
@@ -53,8 +53,8 @@ def test_read_mastheads_leaves_page_numbers():
     assert A.group_as(regs) == []
 
 
-def test_the_setting_is_off_and_recorded_only_when_on(tmp_path):
-    name = "read_mastheads"
+@pytest.mark.parametrize("name", ON)
+def test_settings_are_off_and_recorded_only_when_on(tmp_path, name):
     pytest.importorskip("pyarrow")
     off, on = P.get("newsprint-2026"), P.get("newsprint-2026", **{name: True})
     assert getattr(off, name) is False and name not in off.settings() and name not in off.pipeline()["settings"]
@@ -99,6 +99,6 @@ def test_the_command_takes_them(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "write_crops", lambda pages, dest, prof, **kw: seen.update(p=prof) or {})
     (tmp_path / "p.png").write_bytes(b"")
     res = CliRunner().invoke(cli.run_profile, [str(tmp_path / "p.png"), "--layout-only", "--crops-out", "x.parquet",
-                                               "--read-mastheads"])
+                                               "--join-boxes", "--read-mastheads"])
     assert res.exit_code == 0, res.output
     assert seen["p"].settings()["changed"] == ON

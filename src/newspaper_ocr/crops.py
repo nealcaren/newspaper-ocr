@@ -87,17 +87,23 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     return arts
 
 
-def layout(image, detector=None, processor=None, *, span_headlines: bool = False, page_order: bool = False):
+def layout(image, detector=None, processor=None, *, span_headlines: bool = False, join_boxes: bool = False,
+           page_order: bool = False):
     """The page's regions in reading order: AS YOLO (regions only) with its boxes kept as detected
     (``LayoutProcessor(overlaps="keep")``: its filter, rescue, gap filling and reading order).  *span_headlines* and
-    *page_order* are the default processor's."""
+    *page_order* are the default processor's.  With *join_boxes*, boxes on the same print are put together first
+    (:func:`~newspaper_ocr.print_once.join_boxes`)."""
     if detector is None:
         from newspaper_ocr.detectors.as_yolo import AsYoloDetector
         detector = AsYoloDetector(skip_lines=True)
     if processor is None:
         from newspaper_ocr.layout_processor import LayoutProcessor
         processor = LayoutProcessor(overlaps="keep", span_headlines=span_headlines, page_order=page_order)
-    return processor.process(detector.detect(image)).regions
+    found = detector.detect(image)
+    if join_boxes:
+        from newspaper_ocr.print_once import join_boxes as join
+        found.regions = join(found.regions, found.width, found.height, found.image)
+    return processor.process(found).regions
 
 
 def kind(label: str) -> str:
@@ -213,14 +219,15 @@ def nested_furniture(page, region, others) -> list[tuple[int, int, int, int]]:
 
 
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
-          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150) -> list[Crop]:
+          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150, *, only=None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
     inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
     With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
     (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there.
-    A page number or running header inside a masthead is whited out of the masthead's crop (:func:`nested_furniture`)."""
+    A page number or running header inside a masthead is whited out of the masthead's crop (:func:`nested_furniture`).
+    *only* (a test on a region) leaves out the crops of the others."""
     every = [g for art in articles for g in art] if mask_neighbours else []
     moved = {}                     # article box -> the headlines it would have without span_headlines
     if span_headlines and mask:
@@ -231,6 +238,8 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
     out = []
     for i, art in enumerate(articles):
         for j, g in enumerate(art):
+            if only is not None and not only(g):
+                continue
             b = g.bbox
             heads = ([(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in art if h is not g and h.label in HEADS]
                      if mask and g.label == "article" else [])

@@ -301,7 +301,8 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
             detector = _DETECTOR[1]
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
-        regions = A.layout(img, detector, span_headlines=profile.span_headlines, page_order=profile.page_order)
+        regions = A.layout(img, detector, span_headlines=profile.span_headlines, join_boxes=profile.join_boxes,
+                           page_order=profile.page_order)
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines,
@@ -419,12 +420,13 @@ def _cut_crops(p, profile: Profile):
 
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "mask_neighbours",
-                   "span_headlines", "furniture", "read_mastheads", "layout_model", "weak_boxes", "page_order")
+                   "span_headlines", "furniture", "join_boxes", "read_mastheads", "layout_model", "weak_boxes",
+                   "page_order")
 #: What a layout setting added later meant for shards written before it existed.
-LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "furniture": False, "read_mastheads": False,
-                 "layout_model": "", "weak_boxes": False, "page_order": False}
+LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "furniture": False, "join_boxes": False,
+                 "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False}
 #: Layout settings since removed, by the value that was the same as not having them: a shard made with another is refused.
-LAYOUT_GONE = {"pad_frac": None, "mask_nested": False, "join_boxes": False, "gaps_first": False, "mask_owned": False}
+LAYOUT_GONE = {"pad_frac": None, "mask_nested": False, "gaps_first": False, "mask_owned": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.
 MEASURE_SETTINGS = ("measure_regions", "measure_per", "measure_method", "det_arch")
 

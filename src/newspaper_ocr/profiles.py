@@ -19,7 +19,7 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "read_mastheads", "layout_model", "weak_boxes")
+ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure")
 
 
 @dataclass(frozen=True)
@@ -68,15 +68,21 @@ class Profile:
 
     furniture: bool = False                     # mastheads, running headers and page numbers read (recorded if so)
     page_order: bool = False                    # the page's heading first; a wide caption doesn't break the columns
+    join_boxes: bool = False                    # boxes on the same print put together before the layout is made
     read_mastheads: bool = False                # mastheads and running headers read, not page numbers
     # another layout model with American Stories' labels; each recorded only where it is set
     layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
     repeats: bool = True                        # print two regions read left in one of them, as check-alto
+    # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
+    # only where it is set), for `newspaper-ocr reread`
+    unsure: float = 0.0
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
+        if self.unsure < 0 or (self.unsure and self.reader == "local"):
+            raise ValueError(f'unsure must be 0 or more, and needs reader="server"; got {self.unsure!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')

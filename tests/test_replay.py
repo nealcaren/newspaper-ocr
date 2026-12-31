@@ -53,9 +53,9 @@ def test_an_older_recording_with_a_setting_since_removed(rec):
     meta["settings"] |= dict(duplicates="off", mask_nested=False, join_boxes=False, gaps_first=False, mask_owned=False)
     (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     assert R.check(rec) == []
-    meta["settings"]["join_boxes"] = True                               # its crops were cut otherwise
+    meta["settings"]["mask_owned"] = True                               # its crops were cut otherwise
     (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    with pytest.raises(ValueError, match="join_boxes"):
+    with pytest.raises(ValueError, match="mask_owned"):
         R.check(rec)
 
 

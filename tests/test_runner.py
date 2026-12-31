@@ -675,7 +675,7 @@ def test_out_of_memory_in_two_threads_at_once():
     assert out == {"a": ["a"], "b": ["b"]} and _t.monotonic() - t0 < 10     # no 30-s standoff
 
 
-@pytest.mark.parametrize("name, off, on", [("pad_frac", None, 0.5), ("mask_nested", False, True), ("join_boxes", False, True),
+@pytest.mark.parametrize("name, off, on", [("pad_frac", None, 0.5), ("mask_nested", False, True),
                                            ("gaps_first", False, True), ("mask_owned", False, True)])
 def test_a_shard_made_with_a_setting_since_removed(tmp_path, name, off, on):
     """A shard from before a setting went is read where it was off, and refused where its crops were cut with it."""

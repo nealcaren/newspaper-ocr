@@ -951,7 +951,7 @@ page JPEG. That's because of quality-90 JPEGs, the padding, and overlapping boxe
 under 1 KB a page, and the GPU job cuts the crops from the page image in its `--workers` processes.
 
 A shard keeps each page's articles and crops, its size and its path. It is read only with the same layout settings
-(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `mask_neighbours`, `span_headlines`, `furniture`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
+(`jp2_reduce`, `ads`, `mask`, `reach`, `pad`, `mask_neighbours`, `span_headlines`, `furniture`, `join_boxes`, `read_mastheads`, `layout_model`, `weak_boxes`, `page_order`).
 With layout split out, a GPU job needs roughly one core per docTR process
 plus one or two for the request threads, so about 6 for `--doctr-workers 4`. That figure is provisional until
 measured. Each page's log record has its seconds per stage
@@ -970,9 +970,14 @@ It changes the articles and crops, so crop shards must be made with the same val
 
 **Print in two boxes**: the layout keeps every box as detected, so print inside two of them is read twice, and the
 repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
-`--no-words`. The settings that worked on the boxes and crops instead (`join_boxes`, `gaps_first`, `mask_owned`,
-`mask_nested`), and the rule that used LoC's words (`duplicates`), are gone: with this one on, the settings
-added almost nothing, and LoC's words found fewer repeats.
+`--no-words`. It misses print in a big box over several columns with smaller boxes inside it, which `join_boxes` is for.
+The other rules for this (`gaps_first`, `mask_owned`, `mask_nested`, and `duplicates`, which used LoC's words) are gone:
+next to these two they added almost nothing.
+
+**Boxes put together** (`join_boxes`, off; `--join-boxes`), for the retrained YOLOv8m layout model: of two article, ad,
+table or caption boxes, the smaller goes when 70% of it is inside the larger, which grows to take in what stuck out (not
+over the next column, nor over a third box). The smaller of two heading boxes goes when 80% of it is inside the larger.
+It changes the articles and crops, so crop shards must be made with the same value.
 
 **Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
 YOLO model that has American Stories' labels; a file with other labels is refused. A YOLO checkpoint becomes such a file
@@ -1044,6 +1049,35 @@ shard finishes, so a script can check it (keep it outside the tree, where it wou
 `fix --dry-run --report changes.jsonl` counts without writing. A region is changed only when its words and
 ALTO strings are the ones being removed, a changed or blanked region keeps the raw read in `raw_text` and names its rules in `fixes` (`spill_trim:k=7`, `described`), so a rule can be undone from the files alone, trimmed regions are never trimmed twice, and only
 newspaper-ocr's own pixel ALTO is edited.
+
+**Reading doubtful regions again** (off unless asked for). On torn or blotted scans GLM-OCR can write fluent text that
+isn't printed. `run --unsure 0.75` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
+and `newspaper-ocr reread` reads those again with a second model, LightOnOCR-3, once GLM-OCR's server has stopped:
+
+```bash
+newspaper-ocr run ... --outdir out/ --unsure 0.75
+newspaper-ocr reread --print-vllm-command                  # start the second model with it
+newspaper-ocr reread out/ --images pages/ --server http://localhost:8001/v1
+```
+
+A word stays if the second model read nearly the same in the same place, or if docTR read it. The second model never adds
+a word. The second reading is in `second_read`; where words went, the text as it was is in `raw_text`, and a region with
+nothing left has the status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places. A
+failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
+need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
+don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
+reading failed or a page was left alone; run it again to try those once more.
+
+Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
+damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
+
+| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,540 before) |
+|---|---|---|---|
+| 0.5 | 3.6 s | 7.7 s | 1,265 |
+| 0.75 | 3.2 s | 7.2 s | 1,499 |
+| 1.0 | 2.6 s | 5.6 s | 3,592 |
+
+It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 
 **Checking a finished tree.** `newspaper-ocr verify` says whether every page is there and sound, and changes nothing:
 

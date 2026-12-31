@@ -261,17 +261,20 @@ def _trimmed_before(r: dict) -> bool:
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
              describe: bool = False, foreign: bool = False, markup: bool = False,
              messages: bool = False, repeats: bool = False,
-             counting: bool = True) -> tuple[dict, dict | None, str | None, list]:
+             counting: bool = True, unconfirmed: dict | None = None) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
     marked (flag ``spill``) and never trimmed again.  *messages* takes numbers that count on without end too, unless
-    *counting* is off (they were judged while reading, with more to go by)."""
+    *counting* is off (they were judged while reading, with more to go by).  *unconfirmed*
+    ({region: indices of its text's words}) go: words another reader didn't find
+    (:mod:`newspaper_ocr.second_reader`)."""
     regions = doc.get("regions", [])
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
         return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
-                                      if (trim or describe or foreign or markup or messages or repeats) else [])
+                                      if (trim or describe or foreign or markup or messages or repeats
+                                          or unconfirmed) else [])
     # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
     # which includes regions this fixer blanked since; regions blanked while reading never had a block)
     block_of, n = {}, 0
@@ -426,10 +429,10 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     halved = False                                   # a word stayed because only one of its halves was to go
     gone_from = {}                                   # {TextBlock: tokens cut from it}, for the ALTO at the end of a step
 
-    def cut(i, bid, gone, kind, said):
+    def cut(i, bid, gone, kind, said, of_text=False):
         """Take the tokens *gone* of region *i*'s ALTO block from its text and words.json, and note them for the ALTO,
         if all three have the same words; else report it.  A word split at a line's end may be one token in one file
-        and two in another: it goes only if all of it does."""
+        and two in another: it goes only if all of it does.  *of_text*: *gone* counts the text's words instead."""
         r, wreg = regions[i], _words_of(words_doc, i)
         ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
         strings = blocks.get(bid) or []
@@ -440,7 +443,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         if at is None or wat is None:
             changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match", text=said))
             return
-        out = {x for k in gone for x in at[k]}
+        out = set(gone) if of_text else {x for k in gone for x in at[k]}
         nonlocal halved
         while part := next((p for p in at + wat if out & set(p) and not set(p) <= out), None):
             out -= set(part)
@@ -508,8 +511,18 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             share = (sum(1 for w in ws if len(w) > 5 and w[5] >= 80) / len(ws)) if ws else None   # on a box
             if verdict.is_description(r.get("text", ""), r.get("label", ""), share):
                 blank(i, r, "described", "described")
-    if messages or repeats:
+    if messages or repeats or unconfirmed:
         from newspaper_ocr.page_checks import without
+    if unconfirmed:                                  # words a second reader didn't find
+        blocks = _alto_blocks(alto)
+        for i, gone in sorted(unconfirmed.items()):
+            toks = regions[i]["text"].split()
+            if gone and len(gone) == len(toks):
+                blank(i, regions[i], "unconfirmed", "unconfirmed")
+            else:                                    # with nothing to cut, still whether the files have the same words
+                cut(i, block_of.get(i), set(gone), "unconfirmed", " ".join(toks[k] for k in sorted(gone)), of_text=True)
+        alto = without(alto, gone_from) if gone_from else alto
+        gone_from.clear()
     if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
         blocks = _alto_blocks(alto)                  # from what the rules above left; only repeats come later
         region_of = {b: i for i, b in block_of.items()}

@@ -7,9 +7,11 @@ import pytest
 from click.testing import CliRunner
 from PIL import Image
 
+from newspaper_ocr import print_once as O
 from newspaper_ocr import profiles as P
 from newspaper_ocr import runner
 from newspaper_ocr.detectors import as_yolo as Y
+from newspaper_ocr.models import BBox, Region
 
 AD = "cartoon_or_advertisement"
 LABELS = {v: k for k, v in Y.LAYOUT_CLASSES.items()}
@@ -104,6 +106,14 @@ def _print(page, box):
             page.paste((30, 30, 30), (x, y, x + 3, y + 13))
 
 
+def test_a_weak_box_that_grows_is_no_longer_weak():
+    weak = lambda *b: Region(BBox(*b), None, "article", source="weak")   # noqa: E731
+    grown, = O.join_boxes([weak(100, 100, 500, 900), weak(110, 660, 490, 1000)], 1500, 2000)
+    assert grown.bbox.to_tuple() == (100, 100, 500, 1000) and grown.source == ""
+    same, = O.join_boxes([weak(100, 100, 500, 900), weak(110, 300, 490, 500)], 1500, 2000)
+    assert same.source == "weak"
+
+
 def test_profile_records_the_model_by_content_and_only_where_set(model, tmp_path):
     plain = P.get("newsprint-2026")
     assert not {"layout_model", "weak_boxes"} & set(plain.settings())
@@ -125,7 +135,7 @@ def test_crop_shards_keep_weak_boxes_and_the_model(model, tmp_path, monkeypatch)
     _print(page, (0, 0, 1280, 1280))
     (tmp_path / "in").mkdir()
     page.save(tmp_path / "in/a.png")
-    prof = P.get("newsprint-2026", layout_model=str(model), weak_boxes=True)
+    prof = P.get("newsprint-2026", layout_model=str(model), weak_boxes=True, join_boxes=True)
     shards = {}
     for images in (True, False):
         shards[images] = tmp_path / f"{images}.parquet"
