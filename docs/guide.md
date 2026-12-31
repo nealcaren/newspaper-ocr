@@ -272,8 +272,8 @@ wrap a picture's printed caption.
 In a picture region, a paragraph starting "The image shows", "depicts" or "features" (or "This image ...") is the
 model describing a photograph, and is cut. Lines above and below stay, since a heading or caption there may be printed. A region left with
 nothing else is blanked, with status `described`, and not read again. Papers print "the illustration shows" and "the
-picture shows", so those stay, and so does a description with digits (other than "19th century") or a "$". `run` cuts these descriptions too, wherever
-the word detector did not read them on the page.
+picture shows", so those stay, and so does a description with digits (other than "19th century") or a "$". `run` cuts these descriptions too, unless
+the word detector read any of their words, small ones such as "the" aside, on the page.
 
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered

@@ -208,6 +208,8 @@ def drop_tokens(text: str, gone: set) -> str:
 
 
 _IMAGE_SHOWS = re.compile(r"(?:the|this) image (?:shows|depicts|features)\b")
+#: Words the detector finds in the shapes of a photograph now and then: no sign that a description is print.
+_SMALL = frozenset({"", "a", "an", "and", "in", "is", "of", "on", "the", "to", "with"})
 _CENTURY = re.compile(r"\b(?:1\d|20)th[\s-]+century", re.IGNORECASE)
 
 
@@ -258,7 +260,7 @@ def strip_refusals(text: str, label: str | None = None) -> tuple[str, int]:
         return whole, 0
     rest = "\n".join(out).strip(" \n\r")        # not tabs: a table's empty first cell
     # an exercise can leave its rules and its own number behind; two different numbers can be a printed list
-    if cut and _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
+    if not told and _MARKER.match(rest) or exercises and all(_LEFT.fullmatch(t) for t in rest.split()) and len(
             {t for t in rest.split() if _NUMBER.fullmatch(t)}) <= 1:
         rest = ""
     return rest, cut + told
@@ -351,16 +353,12 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
         # its own line in the text, which the printed lines don't keep: what follows must start afresh
         return 0 if j + 1 < len(toks) and text[j + 1][:1].islower() else j + 1
 
-    def described(i):              # where a line that starts at i with "The image shows" stops being a description, or 0
-        if i and lines[i] == lines[i - 1] or not _IMAGE_SHOWS.match(" ".join(w for n in norm[i:i + 3] for w in n)):
+    def described(i):              # where the line of the text starting at i ends if it is a description, or 0
+        if i and lines[i] == lines[i - 1]:
             return 0
-        end, stop = i, next((j for j in range(i, len(toks)) if lines[j] != lines[i]), len(toks))
-        while end < stop:          # sentence by sentence, as far as nothing says it is print
-            j = next((j for j in range(end, stop) if ends[j] and not _ABBREV.search(text[j])), stop - 1) + 1
-            if not unsure(end, j) or _figures(" ".join(text[end:j])):
-                break
-            end = j
-        return end if end >= i + 5 else 0
+        end = next((j for j in range(i, len(toks)) if lines[j] != lines[i]), len(toks))
+        seen = {normalize(w.text) for t in toks[i:end] for w in t.words if w.wc >= 0.995}
+        return end if seen <= _SMALL and describes_image(" ".join(text[i:end])) else 0
 
     told: list[tuple[int, int]] = []             # apart from found: nothing around a description goes with it
     i = 0
@@ -399,9 +397,13 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
                 found[-1] = (found[-1][0], k + 1)
             else:
                 found.append((k, k + 1))
-    if not found:                                    # a rule is all that can be left of a description, not a number
-        rules = all(k in taken or not re.search(r"\w", s) and _LEFT.fullmatch(s) for k, s in enumerate(text))
-        return [(0, len(toks))] if told and rules else told
+
+    def left_over(k):              # a rule, a bullet or a list number, which came with a message (no number does with
+        return (_LEFT.fullmatch(text[k]) and toks[k].words[0].wc < 0.995                          # a description)
+                and not (told and re.search(r"\d", text[k])))
+
+    if not found:
+        return [(0, len(toks))] if told and all(k in taken or left_over(k) for k in range(len(toks))) else told
     # the sentences around a message that go on about the image
     taken = {k for i, j in found + told for k in range(i, j)}
     i = 0
@@ -424,7 +426,6 @@ def find(toks: list, lines: list | None = None) -> list[tuple[int, int]]:
             found.append((i, j))
             taken |= set(range(i, j))
     # nothing but rules, bullets and list numbers left: they came with the message
-    if all(i in taken or _LEFT.fullmatch(text[i]) and toks[i].words[0].wc < 0.995
-           for i in range(len(toks))):
+    if all(k in taken or left_over(k) for k in range(len(toks))):
         return [(0, len(toks))]
     return sorted(found + told)
