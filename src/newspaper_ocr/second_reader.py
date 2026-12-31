@@ -331,6 +331,9 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
         (ap, alto), words = found, json.loads(wp.read_text(encoding="utf-8"))
         if differ := _same_words(doc, words, parse_alto(alto)):
             return dict(rec, error="; ".join(differ))
+        placed = {r["i"]: r for r in words["regions"]}
+        if all(_detected(doc["regions"][i], placed.get(i)) is None for i in want):      # don't read what can't be used
+            return dict(rec, error="words.json has no word positions for these regions (a --no-words run?)")
         profile = _page_profile(doc)
         image = load_page(Path(images) / doc["page_path"], profile)
         if image.size != (doc["width"], doc["height"]):

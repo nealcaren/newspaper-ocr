@@ -856,7 +856,7 @@ modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
-- a region over 1,000 px tall is read in bands, cut in the white space above a full line of print; where there is none,
+- a region whose crop is over 1,000 px tall, padding and enlargement included, is read in bands, cut in the white space above a full line of print; where there is none,
   the bands overlap by 60 px and the lines read twice are looked for in the text
 - implausible text left out; numbers that count on for 80 or more left out where docTR did not read them (flagged `counted`)
 - print two regions read left in one of them (not with `--no-words`)
@@ -993,7 +993,7 @@ of its sha256, not its path, so the CPU and GPU halves can keep it in different 
 of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
 0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
 the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap
-far too much. The published model has other confidences, so don't use `weak_boxes` with it. A column over 70% of the
+far too much. The published model has other confidences, so don't use `weak_boxes` with it. A column 70% or more of the
 page's height (of its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second look's boxes are picked the same way.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
@@ -1044,8 +1044,11 @@ only loses the foreign characters (`fix` leaves such a region as it is, and repo
 such regions in written trees; stray characters there are only reported.
 
 `fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
-model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
-and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
+model's messages ("The image provided is too blurry...") as `check-alto` finds them, and descriptions of photographs
+("The image shows ...") in picture regions, which `check-alto` can't tell from the ALTO. Both also cut 80 or more numbers
+that count up by one where docTR didn't read them. Pages that `run` wrote with a profile of 2026-12-31b or later had that done
+while reading, and their numbers are left alone. On older pages nothing says whether docTR read 1 to 99, so a printed list that
+long could go: look at `--dry-run --report` first. `fix` also trims headings unless given `--no-trim-spill`. A page's three files are written in full beside it and then swapped in together.
 
 On a big tree, `fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
 (a Slurm array). Give each its own `--report` too. The summary file has the counts as JSON and is written only when the
@@ -1440,7 +1443,9 @@ and `[Illustration of`, `[Picture of` or `[Portrait of`) and made-up reading exe
 of their words was detected. Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
-of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions
+of them there is print the model failed to read, so the log also shows where a second reading could help. Numbers
+that count up by one for 80 or more go too, where docTR didn't read them, except in files whose run judged them already
+(profile 2026-12-31b or later). Descriptions
 of a picture alone ("The image shows two people walking") are left, because a caption could say that; from 12 words up
 they are normally listed as suspects.
 
@@ -1476,7 +1481,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination`, or `described` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message` or `repeat` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1488,7 +1493,9 @@ text was truncated, `error` means recognition raised, and `chunked_partial`
 means a tall region was split into bands and at least one band still failed, so
 the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
-and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too.
+and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too. The profiles blank a region as `implausible` (more text than its box can hold),
+`foreign_script`, `message` (only the model's own words, or numbers that count on without end) or `repeat` (another region
+has the same print, so there is nothing to read again); `reread` as `unconfirmed` (nothing the second model or docTR read too).
 
 ## Review Site
 

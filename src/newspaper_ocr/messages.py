@@ -401,6 +401,19 @@ def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
+_PROFILE = re.compile(r"<processingStepSettings>\s*Profile \S+ \((\d{4}-\d\d-\d\d[a-z]*)\):([^<]*)")
+#: The profile version that first judged :func:`counted` runs while reading.
+COUNTING_SINCE = "2026-12-31b"
+
+
+def counting_judged(alto: str, blocks: list) -> bool:
+    """Whether the run that wrote *alto* (its parsed *blocks*) has judged its numbers already.  It knew which of 1 to 99
+    the word detector read, and the files don't say, so a list it kept is not to be judged again."""
+    m = _PROFILE.search(alto)
+    return bool(m and m[1] >= COUNTING_SINCE and not re.search(r"\bmessages=False\b", m[2])
+                and any(w.wc >= 0.995 for b in blocks for t in b.tokens for w in t.words))      # it had a detector
+
+
 def possible(words: list[str]) -> bool:
     """Whether a region of these *words* could hold a message :func:`find` finds: a quick look at the text alone, so
     that the many pages without one needn't be searched.  Never False where :func:`find` would find something."""

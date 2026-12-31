@@ -217,11 +217,13 @@ def message_spans(alto: str, pictures: dict | None = None, counting: bool = True
     word hyphenated across lines is one token), found exactly as ``check-alto`` finds them
     (:func:`~newspaper_ocr.page_checks.remove_messages`: a listed message the word detector didn't support, what goes
     on about the image, the lists it ran on with), and the photographs it described in
-    *pictures*, {TextBlock ID: text} of the picture regions.  *counting*: numbers that run away too.  *cut*: the blocks
+    *pictures*, {TextBlock ID: text} of the picture regions.  *counting*: numbers that run away too, unless the run that
+    wrote the file judged them (:func:`~newspaper_ocr.messages.counting_judged`).  *cut*: the blocks
     such a run was cut from before."""
     from newspaper_ocr.page_checks import parse_alto
-    out = {}
-    for b in parse_alto(alto):
+    out, blocks = {}, parse_alto(alto)
+    counting = counting and not messages.counting_judged(alto, blocks)
+    for b in blocks:
         text = (pictures or {}).get(b.id) or ""
         lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
         spans = messages.find(b.tokens, lines if len(lines) == len(b.tokens) else None, counting, b.id not in cut)

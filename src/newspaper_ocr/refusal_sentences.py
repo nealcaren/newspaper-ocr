@@ -15,7 +15,8 @@ papers don't print ("grayscale", "pixelated", "placeholder", "Could you please
 provide a clearer version"), are listed. GLM-OCR also writes image descriptions
 and questions ("The image shows a building surrounded by trees.", "What is the
 purpose of the image?", "The background is indistinct and blurry."), but a
-caption could print those, so they are left in the text.
+caption could print those, so they aren't listed. (:mod:`newspaper_ocr.messages`
+cuts "The image shows ..." lines in picture regions, and invented exercises.)
 """
 
 REFUSALS = (
