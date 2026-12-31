@@ -21,6 +21,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import cached_property
 from xml.sax.saxutils import unescape
 
 from newspaper_ocr import messages
@@ -70,6 +71,13 @@ class _Token:
     line: int
     words: list[_Word]
     gone: bool = False
+    still: bool = False           # not to be compared: neither a repeat nor a copy
+
+    @cached_property
+    def figure(self) -> str:
+        """The number in it as printed ("3.00", not "300"), or "" if it holds none."""
+        s = self.words[0].full or "".join(w.text for w in self.words)
+        return re.sub(r"^\W+|\W+$", "", s.lower()) if any(map(str.isnumeric, s)) else ""
 
 
 def _attrs(tag: str) -> dict[str, str]:
@@ -162,58 +170,65 @@ def _alike(a: str, b: str) -> bool:
 
 
 def _figure_stays(t: _Token, ink: _Ink) -> bool:
-    """Whether *t* is a number the word detector read too, printed where the keeper has another: "$300" doesn't go for a
-    misread "$360"."""
-    return (any(c.isdigit() for c in t.key) and all(w.wc >= 0.995 for w in t.words)
-            and (there := [k for w in t.words for k in ink.at(w.box, 0.4)]) != []
-            and all(k.key != t.key for k in there))
+    """Whether *t* is a number printed where the keeper has something else.  Either can be the misreading, so it goes
+    only when the word detector supports the keeper's and not this one, and is asked about numbers this short."""
+    if not (n := t.figure):
+        return False
+    there = [k for w in t.words for k in ink.at(w.box, 0.4)]
+    if not there or any(k.figure == n for k in there):
+        return False
+    sure = lambda x: all(w.wc >= 0.995 for w in x.words)
+    return len(t.key) < 3 or sure(t) or not any(map(sure, there))
 
 
 def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     """The tokens of *loser* that *keeper* has too.
 
     A token is matched when *keeper* reads the same word (or nearly) at the
-    same place, or when it lies in *keeper*'s box in a run of words *keeper* has
+    same place (both halves of a hyphenated one), or when it lies in *keeper*'s box in a run of words *keeper* has
     (eight, or three with one of them read at the same place).  In a line that is mostly matched, a word printed where
     *keeper* has some other word is a second reading of it and goes too; a word
-    *keeper* has nothing for stays, and so does a line with a number the
-    detector supports against *keeper*'s.  Runs under three words are left alone
+    *keeper* has nothing for stays, and so does a line with a number that can't
+    be told to be the misreading of *keeper*'s (:func:`_figure_stays`).  Runs under three words are left alone
     unless they are the whole line.
     """
-    kt = [t for t in keeper.tokens if not t.gone]
-    lt = [t for t in loser.tokens if not t.gone]
+    kt = [t for t in keeper.tokens if not (t.gone or t.still)]
+    lt = [t for t in loser.tokens if not (t.gone or t.still)]
     kb = _extent(keeper)
     if not kt or not lt or kb is None:
         return []
     ink = _Ink(kt)
+    word = lambda t: t.figure or t.key
     keyed = [t for t in kt if t.key]
     grams = defaultdict(set)                         # three words in a row -> where keeper has them
     for i in range(len(keyed) - 2):
-        grams[tuple(t.key for t in keyed[i:i + 3])].add(i)
-    inside = [any(_shared(w.box, kb) >= 0.5 * _area(w.box) for w in t.words) for t in lt]
-    hit = [False] * len(lt)
-    for i, t in enumerate(lt):
-        if inside[i] and t.key:
-            hit[i] = any(_alike(t.key, k.key) for w in t.words for k in ink.at(w.box, 0.4))
+        grams[tuple(map(word, keyed[i:i + 3]))].add(i)
+    inside = [all(_shared(w.box, kb) >= 0.5 * _area(w.box) for w in t.words) for t in lt]
+    there = [[ink.at(w.box, 0.4) for w in t.words] if ins else [] for t, ins in zip(lt, inside)]
+    printed = [bool(ks) and all(ks) for ks in there]                     # keeper has something where each half is
+    same = [bool(t.key) and p and any(_alike(t.key, k.key) for x in ks for k in x)
+            for t, p, ks in zip(lt, printed, there)]
+    hit = same[:]
     real = [i for i, t in enumerate(lt) if t.key]
     run: list[int] = []                              # words in a row that keeper has too, wherever it has them
     last, at = 0, set()                              # the run's last three words: their first's place, and keeper's
 
     def close():
         # a short phrase can be printed twice: it needs a word both blocks read in the same place
-        if len(run) >= 8 or any(hit[i] for i in run):
+        if len(run) >= 8 or any(same[i] for i in run):
             for i in run:
                 hit[i] = True
         run.clear()
 
     for n in range(len(real) - 2):
         tri = real[n:n + 3]
-        found = grams.get(tuple(lt[i].key for i in tri)) if all(inside[i] for i in tri) else None
+        found = grams.get(tuple(word(lt[i]) for i in tri)) if all(inside[i] for i in tri) else None
         if not found:
             continue
-        # the run goes on where keeper does too, over a word or two that differ; other phrases it has elsewhere, in
-        # another order, are runs of their own
-        on = {q for q in found if any(0 < q - p <= n - last + 3 for p in at)} if n - last <= 3 else set()
+        # the run goes on where keeper does too, over up to three more words of its own; what keeper has elsewhere, in
+        # another order or only once is a run of its own
+        d = n - last
+        on = {q for q in found if any(q - p == d if d < 3 else 3 <= q - p <= 6 for p in at)} if d <= 3 else set()
         if run and not on:
             close()
         run += [i for i in tri if i not in run[-2:]]
@@ -227,12 +242,12 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
         solid = [i for i in idx if lt[i].key]
         n = sum(hit[i] for i in solid)
         mostly = solid and n >= 0.6 * len(solid)
-        claimed = [hit[i] or (inside[i] and any(ink.at(w.box, 0.4) for w in lt[i].words))
-                   for i in idx]
+        claimed = [hit[i] or printed[i] for i in idx]
         if any(claimed[k] and _figure_stays(lt[i], ink) for k, i in enumerate(idx)):
             continue
         if mostly:
-            go = [i for i, c in zip(idx, claimed) if c or not lt[i].key]
+            go = [i for i, c in zip(idx, claimed)
+                  if c or not (lt[i].key or re.search("[$£€¢%&@#+=]", lt[i].words[0].text))]
         else:
             go, run = [], []
             for i, c in list(zip(idx, claimed)) + [(-1, False)]:
@@ -336,48 +351,70 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     return (_rewrite(xml, blocks), log) if log else (xml, [])
 
 
+def _column(blocks: list[_Block]) -> float:
+    """The width of the box a typical word is in."""
+    widths = sorted((b.box[2] - b.box[0], sum(not t.gone for t in b.tokens)) for b in blocks)
+    half, seen = sum(n for _, n in widths) / 2, 0
+    for w, n in widths:
+        seen += n
+        if n and seen >= half:
+            return w
+    return 0.0
+
+
 def mark_repeats(blocks: list[_Block], heads=frozenset(), apart=None) -> list[dict]:
     """Marks the tokens of *blocks* (:func:`parse_alto`) that overlapping blocks repeat as gone from one of them, and
-    returns :func:`remove_repeats`' records.  *heads* are the IDs of blocks that are headings, where that is known: a
-    heading keeps the words it shares with a block that isn't one where they are lines of their own there, so that an
-    article keeps its headline and no sentence loses its first words.  ``apart(id, id)`` says which two blocks are not
-    to be compared."""
-    widths = sorted((b.box[2] - b.box[0], len(b.tokens)) for b in blocks if b.tokens)
-    half, seen, column = sum(n for _, n in widths) / 2, 0, 0.0
-    for w, n in widths:                              # the width of the box a typical word is in
-        seen += n
-        if seen >= half:
-            column = w
-            break
-    pairs = []
-    boxes = [_extent(b) for b in blocks]
-    for i, a in enumerate(blocks):
-        for b, B in zip(blocks[i + 1:], boxes[i + 1:]):
-            A = boxes[i]
-            if A and B and _shared(A, B) and not (apart and apart(a.id, b.id)):
-                pairs.append((-_shared(A, B) / min(_area(A), _area(B)), len(pairs), a, b))
-    log = []
-    for _, _, a, b in sorted(pairs, key=lambda p: p[:2]):
-        if not (_extent(a) and _extent(b)):
-            continue
-        loser, keeper = _loser(a, b, column)
-        toks = []
-        if loser.id in heads and keeper.id not in heads:
-            toks = _repeated(keeper, loser)
-            lines, cut = {t.line for t in toks}, {id(t) for t in toks}
-            if any(t.key and not t.gone and t.line in lines and id(t) not in cut for t in keeper.tokens):
-                toks = []
-            elif toks:
-                loser, keeper = keeper, loser
-        toks = toks or _repeated(loser, keeper)
-        if not toks:
-            continue
-        for t in toks:
-            t.gone = True
-        log.append(dict(block=loser.id, kept_in=keeper.id, words=len(toks),
-                        whole=all(t.gone for t in loser.tokens),
-                        text=" ".join(w.full or w.text for t in toks for w in t.words[:1])))
-    return log
+    returns :func:`remove_repeats`' records.  *heads* are the IDs of blocks that are headings, where that is known:
+    what a heading shares with a block that isn't one goes from that block where it is whole lines there, so that an
+    article keeps its headline, and else from the heading, so that no sentence loses its first words.
+    ``apart(id, id)`` says which two blocks are not to be compared."""
+    log, tried = [], {}
+    size = lambda b: sum(not t.gone for t in b.tokens)
+    while True:                                      # until nothing more goes, so that a second run changes nothing
+        n = len(log)
+        blocks = [b for b in blocks if size(b)]
+        for b in blocks:
+            b.box = _extent(b)
+        column, pairs = _column(blocks), []
+        for i, a in enumerate(blocks):
+            for b in blocks[i + 1:]:
+                if s := _shared(a.box, b.box):
+                    pairs.append((-s / min(_area(a.box), _area(b.box)), len(pairs), a, b))
+        for _, _, a, b in sorted(pairs, key=lambda p: p[:2]):
+            if not (size(a) and size(b)) or apart and apart(a.id, b.id):
+                continue
+            loser, keeper = _loser(a, b, column)
+            now = size(a), size(b), loser.id
+            if tried.get((a.id, b.id)) == now:
+                continue
+            toks = []
+            if (loser.id in heads) != (keeper.id in heads):
+                loser, keeper = (keeper, loser) if loser.id in heads else (loser, keeper)
+                toks = _repeated(loser, keeper)
+                lines, cut = {t.line for t in toks}, {id(t) for t in toks}
+                if not toks or any(t.key and not t.gone and t.line in lines and id(t) not in cut
+                                   for t in loser.tokens):
+                    loser, keeper, toks = keeper, loser, []
+            toks = toks or _repeated(loser, keeper)
+            if not toks:
+                tried[a.id, b.id] = now
+                continue
+            for t in toks:
+                t.gone = True
+            log.append(dict(block=loser.id, kept_in=keeper.id, words=len(toks),
+                            whole=all(t.gone for t in loser.tokens),
+                            text=" ".join(w.full or w.text for t in toks for w in t.words[:1])))
+        if len(log) == n:
+            return log
+
+
+def without(xml: str, tokens: dict) -> str:
+    """*xml* without these tokens: {TextBlock ID: their places in the block, as :func:`parse_alto` has them}."""
+    blocks = parse_alto(xml)
+    for b in blocks:
+        for k in tokens.get(b.id, ()):
+            b.tokens[k].gone = True
+    return _rewrite(xml, blocks)
 
 
 def remove_repeats(xml: str) -> tuple[str, list[dict]]:

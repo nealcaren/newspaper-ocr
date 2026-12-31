@@ -1046,8 +1046,8 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
   page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
-  keeps words that are lines of their own in the box around it, which loses them. A region that failed a check is no
-  copy, and an article isn't compared with its own headings, which its crop leaves out. A region left with nothing is blanked, with status `repeat`; the
+  keeps words that are whole lines of the box around it, which loses them, and otherwise gives them up. A failed read is
+  no copy, and an article isn't compared with its own headings, which its crop leaves out. A region left with nothing is blanked, with status `repeat`; the
   raw read stays in `raw_text`. It needs word positions, so not with `--no-words`.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
@@ -1422,7 +1422,8 @@ they are normally listed as suspects.
 
 **Repeated text is removed.** Where two `TextBlock` boxes overlap and one repeats the other's words, one copy stays.
 Words count as repeated when both blocks read them (or nearly) in the same place, or in a run of eight or more in
-the same order. A line with a number the word detector supports stays where the other block has another number. The
+the same order. A line with a number
+stays where the other block has another number, unless the word detector supports only the other. The
 larger box keeps them, unless it is much wider than the other and the smaller one holds a full column's width of text:
 a box across columns is often read row by row, so there the column's copy is the better one. Words only one block has
 stay where they are. The format doesn't change: blocks that lost nothing are written byte for byte as they were, IDs

@@ -2,6 +2,7 @@
 import json
 import re
 
+import pytest
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
@@ -116,7 +117,8 @@ def _column_page(inner_label, inner, extra=(), **kw):
 def _texts(out):
     """Each region's words in the JSON, words.json, the ALTO and the layout."""
     import html
-    blocks = [" ".join(html.unescape(c) for c in re.findall(r'CONTENT="([^"]*)"', b))
+    blocks = [" ".join(html.unescape(a or b) for a, b in re.findall(r"""\bCONTENT=(?:"([^"]*)"|'([^']*)')""",
+                                                                    re.sub("<HYP[^>]*>", "", b)))
               for b in re.findall(r"<TextBlock.*?</TextBlock>", out["alto"], re.S)]
     return ([" ".join(r["text"].split()) for r in out["json"]["regions"]],
             [" ".join(w[4] for ln in r["lines"] for w in ln) for r in out["words"]["regions"]], blocks,
@@ -212,6 +214,112 @@ def test_a_failed_read_is_no_copy():
     big = [(row, 60 + 30 * k) for k, row in enumerate(COLUMN)]
     doc, words, alto = _page_files([big, big[1:3]], {0: "looped"})
     assert fix_page(doc, words, alto, trim=False, repeats=True)[3] == []
+
+
+def _read_page(rows, regions):
+    """The files of a page printed as *rows* (y: text, or (x, text)) and read as *regions* (label, article, box, text);
+    then checks that the files agree and that a second run changes nothing."""
+    import copy
+
+    from newspaper_ocr.fixes import fix_page
+    det = [DetWord(x + 60 * k, y, x + 54 + 60 * k, y + 20, 0.9, t) for y, row in rows.items()
+           for x, text in [row if isinstance(row, tuple) else (20, row)] for k, t in enumerate(text.split())]
+    arts, reads = {}, {}
+    for label, art, box, text in regions:
+        arts.setdefault(art, []).append(_r(label, *box))
+        reads[art, len(arts[art]) - 1] = Read(text)
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [arts[k] for k in sorted(arts)], reads, Det(det),
+                       page_path="p.jpg", repeats=True)
+    js, words, alto, layout = _texts(out)
+    flat = lambda ts: [re.sub(r"\W", "", t).lower() for t in ts if t]
+    assert flat(js) == flat(words) == flat(alto) == flat(layout)
+    again = fix_page(copy.deepcopy(out["json"]), copy.deepcopy(out["words"]), out["alto"], trim=False, repeats=True)
+    assert again == (out["json"], out["words"], out["alto"], [])
+    return js
+
+
+SALE = "FOR SALE TODAY"
+CASES = {
+    "a word split over two boxes": (
+        {30: "WINTER STOCK CLEARANCE NOW", 60: "SAVE ONE thou-", 90: "sand dollars today"},
+        [("article", 0, (10, 25, 270, 85), "WINTER STOCK CLEARANCE NOW\nSAVE ONE thou-"),
+         ("article", 1, (10, 55, 210, 115), "SAVE ONE thousand dollars today"),
+         ("article", 2, (12, 56, 202, 114), "SAVE ONE thousand dollars today")],
+        ["WINTER STOCK CLEARANCE NOW SAVE ONE thou-", "thousand dollars today", ""]),
+    "a phrase printed above too": (
+        {30: SALE, 60: "NEW HOMES", 90: SALE, 120: "FOR RENT NEAR MAIN STREET OPEN DAILY"},
+        [("article", 0, (10, 25, 450, 145), f"{SALE}\nNEW HOMES\nFOR RENT NEAR MAIN STREET OPEN DAILY"),
+         ("article", 1, (10, 55, 210, 115), f"NEW HOMES\n{SALE}")],
+        [f"{SALE} NEW HOMES FOR RENT NEAR MAIN STREET OPEN DAILY", SALE]),
+    "one phrase can't be the copy of two": (
+        {30: "HOUSE FOR SALE BY OWNER CALL TODAY", 60: "HOUSE FOR SALE", 90: "FOR SALE BY OWNER CALL TODAY", 120: "END"},
+        [("article", 0, (10, 25, 450, 145), "HOUSE FOR SALE BY OWNER CALL TODAY\nEND"),
+         ("article", 1, (10, 55, 390, 115), "HOUSE FOR SALE\nFOR SALE BY OWNER CALL TODAY")],
+        ["HOUSE FOR SALE BY OWNER CALL TODAY END", "HOUSE FOR SALE FOR SALE BY OWNER CALL TODAY"]),
+    "words placed on the article's own heading": (
+        {30: "CIVIC NEWS", 60: "CITY COUNCIL MEETS", 120: "every Monday.", 150: "MORE REPORTS INSIDE"},
+        [("headline", 0, (10, 25, 210, 85), "CIVIC NEWS\nCITY COUNCIL MEETS"),
+         ("article", 0, (10, 25, 210, 145), "City council meets every Monday."),
+         ("table", 1, (10, 55, 210, 175), "CITY COUNCIL MEETS\nMORE REPORTS INSIDE")],
+        ["CIVIC NEWS CITY COUNCIL MEETS", "City council meets every Monday.", "MORE REPORTS INSIDE"]),
+    "a heading that is the larger box": (
+        {30: "AT THE NEW STORE", 60: "EVERY CUSTOMER CAN BUY NOW"},
+        [("headline", 0, (10, 25, 260, 85), "AT THE NEW STORE\nEVERY CUSTOMER CAN"),
+         ("cartoon_or_advertisement", 1, (10, 55, 320, 85), "EVERY CUSTOMER CAN BUY NOW")],
+        ["AT THE NEW STORE", "EVERY CUSTOMER CAN BUY NOW"]),
+    "a short number": (
+        {60: "PRICE WAS $30", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $36"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $30\nMORE NEWS BELOW")],
+        ["PRICE WAS $36", "PRICE WAS $30 MORE NEWS BELOW"]),
+    "a decimal point": (
+        {60: "PRICE WAS $3.00", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $300"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $3.00\nMORE NEWS BELOW")],
+        ["PRICE WAS $300", "PRICE WAS $3.00 MORE NEWS BELOW"]),
+    "a sign only one box has": (
+        {30: "BIG SALE TODAY", 60: "SAVE NOW 100 %"},
+        [("article", 0, (10, 25, 200, 85), "BIG SALE TODAY\nSAVE NOW 100"),
+         ("article", 1, (10, 55, 260, 85), "SAVE NOW 100 %")],
+        ["BIG SALE TODAY SAVE NOW 100", "%"]),
+    "a misread number beside a repeat": (
+        {60: "PRICE WAS $300", 90: "SALE ENDS TODAY", 120: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 115), "PRICE WAS $360\nSALE ENDS TODAY"),
+         ("article", 1, (10, 55, 210, 145), "PRICE WAS $300\nSALE ENDS TODAY\nMORE NEWS BELOW")],
+        ["SALE ENDS TODAY", "PRICE WAS $300 MORE NEWS BELOW"]),
+    "what one removal makes a repeat": (
+        {30: "BAKERY SPECIAL THIS WEEK ONLY", 60: "RED BLUE GREEN GOLD BLACK", 90: (140, "CASH SALES ONLY")},
+        [("article", 0, (10, 20, 320, 85), "BAKERY SPECIAL THIS WEEK ONLY\nRED BLUE"),
+         ("article", 1, (10, 55, 320, 85), "RED BLUE GREEN GOLD BLACK"),
+         ("article", 2, (135, 55, 320, 115), "GREEN GOLD BLACK\nCASH SALES ONLY")],
+        ["BAKERY SPECIAL THIS WEEK ONLY RED BLUE", "", "GREEN GOLD BLACK CASH SALES ONLY"]),
+    "a split word the text has in two": (
+        {30: "Huge winter clearance", 60: "Save one thou-", 90: "sand dollars today", 120: "Extra words here",
+         150: "More news below"},
+        [("article", 0, (10, 25, 240, 180), "Huge winter clearance\nSave one thou-\nsand dollars today\nMore news below"),
+         ("article", 1, (10, 55, 240, 145), "Save one thou-\nsand dollars today\nExtra words here")],
+        ["Huge winter clearance Save one thou- sand dollars today More news below", "Extra words here"]),
+    "a word that looks like an ALTO attribute": (
+        {60: 'BUY ITEM ID="123"', 90: "MORE NEWS BELOW", 120: "LOCAL EVENTS LISTED"},
+        [("article", 0, (10, 55, 240, 145), 'BUY ITEM ID="123"\nLOCAL EVENTS LISTED'),
+         ("article", 1, (10, 55, 240, 115), 'BUY ITEM ID="123"\nMORE NEWS BELOW')],
+        ['BUY ITEM ID="123" LOCAL EVENTS LISTED', "MORE NEWS BELOW"]),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_no_print_is_lost_and_a_second_run_changes_nothing(case):
+    rows, regions, want = CASES[case]
+    assert _read_page(rows, regions) == want
+
+
+def test_words_missing_from_a_file_are_no_copy():
+    from newspaper_ocr.fixes import fix_page
+    row, rest = "bridge bonds today", ("local news below", 90)
+    doc, words, alto = _page_files([[(row, 60), rest], [(row, 60)]])
+    doc["regions"][0]["text"], words["regions"][0]["lines"][:1] = rest[0], []
+    doc, words, alto, changes = fix_page(doc, words, alto, trim=False, repeats=True)
+    assert [r["text"] for r in doc["regions"]] == [rest[0], row] and [c["region"] for c in changes] == [0]
 
 
 def test_repeats_stay_without_a_word_detector():
