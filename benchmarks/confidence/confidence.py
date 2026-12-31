@@ -222,6 +222,29 @@ def score_boxes(reads, boxes, other=None):
         print(f"  {b['id']} {s[key]:.3f} {b['label']} {r['flags']} {r['text'][:100]!r}")
 
 
+def compare(one, two):
+    """Two readings that should agree (the speed-up on and off): are the tokens the reply's text, one value each, and are
+    the values the same where the text is?"""
+    def joined(c):
+        return b"".join(base64.b64decode(t[0]) if t[0] is not None else t[1].encode() for t in c["tokens"]
+                        if not (t[1].startswith("<|") and t[1].endswith("|>"))).decode("utf-8", "replace").strip()
+    for name, reads in (("first", one), ("second", two)):
+        cs = [c for r in reads for c in r["calls"]]
+        print(f"{name}: tokens spell the reply in {sum(joined(c) == c['text'].strip() for c in cs)} of {len(cs)} requests")
+    other = {r["id"]: r for r in two}
+    diffs, same, n = [], 0, 0
+    for r in one:
+        a, b = used(r), used(other[r["id"]]) if r["id"] in other else []
+        n += bool(b)
+        if [[t[1] for t in c["tokens"]] for c in a] == [[t[1] for t in c["tokens"]] for c in b]:
+            same += 1
+            diffs += [abs(x[2] - y[2]) for c, d in zip(a, b) for x, y in zip(c["tokens"], d["tokens"])]
+    diffs.sort()
+    if diffs:
+        print(f"{same} of {n} boxes have the same tokens; the log-probabilities differ by {statistics.fmean(diffs):.4f} on average, "
+              f"99% by under {diffs[int(.99 * (len(diffs) - 1))]:.4f}, at most {diffs[-1]:.4f} ({len(diffs)} tokens)")
+
+
 def _norm(w):
     return re.sub(r"^\W+|\W+$", "", w).lower()
 
@@ -290,6 +313,9 @@ def main():
     p.add_argument("reads")
     p.add_argument("boxes")
     p.add_argument("--truth", required=True)
+    p = sub.add_parser("compare")
+    p.add_argument("reads")
+    p.add_argument("boxes", metavar="other_reads")
     a = ap.parse_args()
     boxes = load(a.boxes)
     if a.do == "read":
@@ -313,6 +339,8 @@ def main():
             same = [sum(x == y for x, y in zip(texts[None][0], t)) for t in texts[top]]
             print(f"{'without' if top is None else f'with, {top} alternatives'}: {[round(t, 1) for t in ts]} s; "
                   f"boxes read exactly as in the first round without: {same} of {len(boxes)}")
+    elif a.do == "compare":
+        compare(load(a.reads), boxes)
     elif a.do == "boxes":
         score_boxes(load(a.reads), boxes, load(a.other) if a.other else None)
     else:
