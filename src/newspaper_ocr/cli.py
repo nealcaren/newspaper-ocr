@@ -692,7 +692,7 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 @click.option("--unsure", type=click.FloatRange(min=0), default=None,
               help="Read regions with more doubt than this again (default: those `run --unsure` flagged)")
 @click.option("--concurrency", type=click.IntRange(min=1), default=128, show_default=True, help="Requests in flight")
-@click.option("--workers", type=click.IntRange(min=1), default=8, show_default=True, help="Pages in hand at once")
+@click.option("--workers", type=click.IntRange(min=1), default=32, show_default=True, help="Pages in hand at once")
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
 @click.option("--dry-run", is_flag=True, help="Read and count, change no page")
 @click.option("--log", "log_path", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per page")
@@ -714,7 +714,9 @@ def reread(site, images, server, model_id, prompt, unsure, concurrency, workers,
     except ServerFailing as e:
         raise click.ClickException(f"stopped: {e} (the pages done so far stay; run it again to go on)") from e
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
-    if counts["errors"] or counts["failed"]:
+    if counts["unanswered"]:
+        click.echo(f"{server} didn't answer for {counts['unanswered']} regions; run it again to try those", err=True)
+    if counts["errors"] or counts["unanswered"]:              # an answer cut off only leaves its region as it was
         sys.exit(1)
 
 
