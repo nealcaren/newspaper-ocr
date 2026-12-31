@@ -821,6 +821,8 @@ def run(sources, outdir, profile: Profile, url: str = "http://localhost:8000/v1"
     auto = profile.scale == "auto"
     if auto and words is None:
         raise ValueError('scale="auto" needs the word detector (not --no-words)')
+    if profile.check_labels and words is None:
+        raise ValueError("check_labels needs the word detector (not --no-words)")
     summary = Summary()
     if skip_existing and mine is not None:                 # shard pages: by their rel (their output names)
         left = [(src, rel) for src, rel in mine if not _out(rel_stem(rel, outdir), ".json").exists()]
@@ -1177,7 +1179,7 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
                        page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
                        file_name=file_name, alto_settings=profile.alto_settings(p.scale),
                        describe=profile.blank_descriptions, messages=profile.messages, repeats=profile.repeats,
-                       margins=profile.margins)
+                       margins=profile.margins, check_labels=profile.check_labels)
     return out, out.pop("repeated", 0)
 
 

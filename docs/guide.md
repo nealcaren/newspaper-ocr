@@ -1127,6 +1127,16 @@ Stories' model has other confidences, so don't use `weak_boxes` with it. A colum
 its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second
 look's boxes are picked the same way.
 
+**Article or ad** (`check_labels`, off; `--check-labels`): the layout model sees the page too small to read, so it
+takes ads set like news for articles, and some articles for ads. With this on, a small model in the package (numpy
+only, about 0.1 s a page) looks at the words docTR found in each article and ad box, and swaps the label where they
+clearly say otherwise. Nothing else changes: not the boxes, the text, the reading order or the crops. A region it
+looked at has `ad_score` (0 article, 1 ad), one it changed keeps the layout model's label as `model_label`, and the
+page's `pipeline` records the model and its cutoffs. It needs word positions, so not `--no-words`. On 55 development
+pages laid out with Newsprint v2, ads called articles went from 17.0% to 5.3%, and articles called ads from 6.4% to
+3.8%. The cutoffs were chosen on those pages, and this version hasn't been scored on others. It was trained on 632
+pages from 1865 to 1929, labeled by AI agents.
+
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
 half of. A centred headline over three columns can cover the middle one and a fifth of the others, so on a page of
