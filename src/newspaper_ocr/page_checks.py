@@ -209,7 +209,8 @@ def _repeated(loser: _Block, keeper: _Block) -> list[_Token]:
     copies = [{id(k) for x in ks for k in x if _alike(t.key, k.key)} if t.key and all(ks) else set()
               for t, ks in zip(lt, there)]           # the words of keeper's that each is a copy of, at its place
     for i in range(len(lt) - 1):                     # "to" "day" printed as keeper's one "today"
-        for k in (k for x in there[i] for k in x if k.key and k.key == lt[i].key + lt[i + 1].key):
+        for k in (k for x in there[i] for k in x
+                  if lt[i].key and lt[i + 1].key and k.key == lt[i].key + lt[i + 1].key):
             if any(k is q for x in there[i + 1] for q in x):
                 copies[i].add(id(k)), copies[i + 1].add(id(k))
     taken = set().union(*copies)

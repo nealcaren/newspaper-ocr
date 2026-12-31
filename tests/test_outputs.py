@@ -315,6 +315,11 @@ CASES = {
          ("cartoon_or_advertisement", 1, (10, 20, 560, 175),
           f"LEGAL NOTICES\n{COURT}\nSmith against Jones for debt\n{COURT}\nBrown against Green for land")],
         [COURT, f"LEGAL NOTICES Smith against Jones for debt {COURT} Brown against Green for land"]),
+    "a percent sign set close to its number": (
+        {30: "SPECIAL OFFERS", 60: "SAVE 50"},
+        [("article", 0, (10, 25, 150, 85), "SPECIAL OFFERS\nSAVE 50"),
+         ("article", 1, (10, 55, 150, 85), "SAVE 50 %")],
+        ["SPECIAL OFFERS SAVE 50", "%"]),
     "one word read as two": (
         {30: "EVENING SPECIALS", 60: "OPEN TONIGHT ONLY"},
         [("article", 0, (10, 25, 210, 85), "EVENING SPECIALS\nOPEN TONIGHT ONLY"),
