@@ -1,13 +1,15 @@
 """Drop the sentences a VLM writes about the image instead of a reading, from a page's regions (the page command).
 
 What such a sentence is: :mod:`newspaper_ocr.messages`.  A region left with nothing but punctuation is blanked and its
-status set to ``hallucination``; the original read is kept in ``Region.text_primary``.
+status set to ``hallucination`` (``described`` for a picture described instead of read, which is not read again: a
+photograph has nothing to read); the original read is kept in ``Region.text_primary``.
 """
 from __future__ import annotations
 
 import logging
 
-from newspaper_ocr.messages import is_refusal, known_messages, normalize, strip_refusals  # noqa: F401 - re-exported
+from newspaper_ocr.labels import PICTURE_LABELS
+from newspaper_ocr.messages import describes_image, is_refusal, known_messages, normalize, strip_refusals  # noqa: F401 - re-exported
 from newspaper_ocr.models import PageLayout
 
 logger = logging.getLogger(__name__)
@@ -19,14 +21,15 @@ def drop_refusals(layout: PageLayout) -> PageLayout:
     batch's removals can be counted and checked."""
     sentences = regions = blanked = 0
     for r in layout.regions:
-        text, cut = strip_refusals(r.text or "")
+        text, cut = strip_refusals(r.text or "", r.label)
         if not cut:
             continue
         sentences += cut
         regions += 1
         r.text_primary = r.text_primary or r.text
         if not any(c.isalnum() for c in text):    # nothing real left ("$25" is real)
-            r.text, r.status = "", "hallucination"
+            described = r.label in PICTURE_LABELS and any(map(describes_image, r.text.split("\n")))
+            r.text, r.status = "", "described" if described else "hallucination"
             blanked += 1
         else:
             r.text = text

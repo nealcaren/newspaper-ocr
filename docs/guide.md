@@ -269,6 +269,12 @@ with a mustache and a suit]` (with an optional trailing period), is cut, and a r
 blanked. Only whole lines go, so a bracket inside a sentence stays. `[Image: ...]` is kept, because Gemini uses it to
 wrap a picture's printed caption.
 
+In a picture region, a paragraph starting "The image shows", "depicts" or "features" (or "This image ...") is the
+model describing a photograph, and is cut. Lines above and below stay, since a heading or caption there may be printed. A region left with
+nothing else is blanked, with status `described`, and not read again. Papers print "the illustration shows" and "the
+picture shows", so those stay, and so does a description with digits (other than "19th century") or a "$". `run` cuts these descriptions too, unless
+the word detector read any of their words, small ones such as "the" aside, on the page.
+
 It also removes the reading exercises GLM-OCR sometimes makes up ("1. What is the purpose of the image? 2. What is the
 main theme of the image? ..."). The sign is that first question, word for word and with a list number. The numbered
 questions right after it, and the model's own answers, go with it. Other questions about pictures are left alone,
@@ -1437,7 +1443,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, or `hallucination` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination`, or `described` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1449,7 +1455,7 @@ text was truncated, `error` means recognition raised, and `chunked_partial`
 means a tall region was split into bands and at least one band still failed, so
 the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
-and was blanked.
+and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too.
 
 ## Review Site
 

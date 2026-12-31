@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from newspaper_ocr import verdict
+from newspaper_ocr.labels import PICTURE_LABELS
 from newspaper_ocr.verdict import (HEADINGS, PICTURES, norm_word, drop_tokens, find_spills, foreign_fixes,  # noqa: F401
                                    is_description, message_spans, spill_length, trim_tail)   # some only re-exported
 
@@ -465,7 +466,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     if messages:                                     # the model's messages, as check-alto finds them in the ALTO;
         blocks = _alto_blocks(alto)                  # last, as while reading: from what the other rules left
         region_of = {b: i for i, b in block_of.items()}
-        found = verdict.message_spans(alto)
+        pictures = {b: regions[i].get("text") for i, b in block_of.items() if regions[i].get("label") in PICTURE_LABELS}
+        found = verdict.message_spans(alto, pictures)
         for bid, (n, spans) in sorted(found.items(), key=lambda x: region_of.get(x[0], -1)):
             i = region_of.get(bid)
             if i is None:
