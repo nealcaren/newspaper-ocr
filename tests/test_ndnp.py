@@ -406,7 +406,7 @@ def test_with_the_ndnp_profile(tmp_path, monkeypatch):
     def build(name, server=None, output="text", **over):
         pipe = ProfilePipeline(name, server=server, output=output, **over)
         pipe.detector, pipe.words, pipe.reader = object(), words, Reader()
-        pipe.reader.order = [k for k in boxes if pipe.profile.furniture or k == "article"]
+        pipe.reader.order = [k for k in boxes if pipe.profile.furniture or k != "page_number"]
         return pipe
     monkeypatch.setattr(crops, "layout", layout)
     monkeypatch.setattr("newspaper_ocr.Pipeline.from_profile", build)
@@ -423,7 +423,8 @@ def test_with_the_ndnp_profile(tmp_path, monkeypatch):
     schema = etree.XMLSchema(etree.parse(str(XSD)))
     assert schema.validate(etree.fromstring(xml.encode())), schema.error_log
     res = CliRunner().invoke(cli.ndnp, [*base, "newsprint-2026", "--outdir", str(tmp_path / "n2")])
-    assert res.exit_code == 0 and "EVENING" not in (tmp_path / "n2" / ISSUE / "0001.xml").read_text()
+    assert res.exit_code == 0 and re.findall(r'CONTENT="([^"]*)"', (tmp_path / "n2" / ISSUE / "0001.xml").read_text()) == [
+        "THE", "EVENING", "NEWS", "North", "Carolina"]
     for args, says in ((["--backend", "glm-ocr"], "--backend can't be used"), (["--word-geometry", "doctr"], "--word-geom")):
         res = CliRunner().invoke(cli.ndnp, [*base, "ndnp-2026", "--outdir", str(out), *args])
         assert res.exit_code == 2 and says in res.output

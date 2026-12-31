@@ -392,3 +392,10 @@ def test_a_fraction_that_starts_the_next_line_of_a_price_list(raw):
 ])
 def test_a_fraction_that_belongs_to_its_number(raw, want):
     assert to_plain(raw) == want
+
+
+def test_a_read_that_is_only_a_rule_is_no_text():
+    assert to_plain("---") == to_plain("---\n\n-----\n") == to_plain("\t---\u00a0") == ""
+    assert to_plain("<table><tr><td>---</td><td>---</td></tr></table>") == "---\t---"      # no sales that day
+    for kept in ("Sold.\n---\nWanted.", "-", "--", "* * *", "1-2"):
+        assert to_plain(kept) == kept
