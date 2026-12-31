@@ -141,3 +141,16 @@ class TestPipelineIntegration:
         assert results == ["page 1", "page 2"]
         # Rotation reaches the pipeline, not just the caller.
         assert seen == [(1600, 1200), (1600, 1200)]
+
+
+def test_a_16_bit_scan_in_a_pdf_keeps_its_greys(tmp_path):
+    import numpy as np
+    gray = np.tile(np.linspace(0, 65535, 300).astype(np.uint16), (400, 1))
+    buf = io.BytesIO()
+    Image.fromarray(gray).save(buf, "JPEG2000")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    doc.save(str(tmp_path / "deep.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "deep.pdf")).convert("L")).astype(int)
+    assert np.abs(out - (gray >> 8)).max() <= 2

@@ -27,6 +27,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from newspaper_ocr.page_image import to_rgb
+
 #: Fallback render resolution for pages with no embedded scan.
 DEFAULT_DPI = 300
 
@@ -78,7 +80,7 @@ def _largest_embedded_image(doc, page) -> Image.Image | None:
     extracted = doc.extract_image(best_xref)
     if not extracted or not extracted.get("image"):
         return None
-    return Image.open(io.BytesIO(extracted["image"])).convert("RGB")
+    return to_rgb(Image.open(io.BytesIO(extracted["image"])))
 
 
 def page_image(
