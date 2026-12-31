@@ -202,10 +202,12 @@ PROFILES = {
     # see it.
     # 2026-12-31: print that two regions read is left in one of them, in all three files, as check-alto does for the ALTO;
     # a heading keeps its words where they are lines of their own in the other region.  LoC's words aren't used for it.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31"),
+    # 2026-12-31b: 80 numbers or more counting up by one ("1. 2. 3. ...") go where docTR didn't see them; a region with
+    # more text than print of the page's size could fill is flagged "overfull".
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31b"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31b", furniture=True),
 }
 
 

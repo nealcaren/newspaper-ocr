@@ -27,10 +27,14 @@ Quality flags, on a region in ``json`` when it has any (none of them changes its
 - ``implausible``: its text was left out (see ``status``)
 - ``disagrees``: under 30% of its words are anchored on a detected word that reads the same (8+ words): GLM-OCR and
   docTR read different text there
+- ``overfull``: more text than print of the page's size could fill (30+ words of the page placed on detected ones):
+  part of it is probably made up
+- ``counted``: numbers that ran away ("1. 2. 3. ...") were cut from it; the text left is often made up too
 - ``short``: 20+ detected words inside it and under half as many words in its text
 """
 from __future__ import annotations
 
+import statistics
 import time
 from collections import Counter
 
@@ -46,6 +50,69 @@ def _may_hold_message(region) -> bool:
     ws = [w for ln in region.lines or [] for w in ln.words]
     return any(map(_messages.possible, ([w.full or w.text for w in ws if w.hyphen != 2], [w.text for w in ws],
                                         (region.text or "").split())))
+
+
+def _cut_counting(layout, detected, regions: list[dict]) -> None:
+    """Cut the numbers from the regions of *layout* that count on for longer than print does (and any other message in
+    those), and place the words that are left again: among so many invented ones they stood in the wrong places.
+    *regions* are the site JSON's.
+
+    Numbers of one or two figures are too short to be anchors, so here those that the detector read too are looked up:
+    three or more in a row in both (marks between them aside), right after a word it also read ("PAGE 1"), or from a run's
+    first number on, which is the print the model counted on from.  The files don't say which those are, so the fixer
+    isn't to judge the numbers again."""
+    from difflib import SequenceMatcher
+    from types import SimpleNamespace
+    from newspaper_ocr.fixes import _in_text
+    from newspaper_ocr.models import PageLayout
+    from newspaper_ocr.word_geometry import _inside, add_word_geometry, lines_of
+    norm = verdict.norm_word
+    for r in list(layout.regions):
+        if not _messages.counted(r.text.split()):
+            continue
+        words, tokens, toks = [], [], []                 # tokens: as the fixer has them, a hyphenated word whole
+        for n, ln in enumerate(r.lines or []):
+            for w in ln.words:
+                word = SimpleNamespace(text=w.text, full=w.full, wc=w.confidence)
+                if w.hyphen == 2 and toks:
+                    toks[-1].words.append(word)
+                    tokens[-1][0].append(len(words))
+                else:
+                    toks.append(SimpleNamespace(line=n, words=[word]))
+                    tokens.append(([len(words)], w.full or w.text))
+                words.append(word)
+        at = _in_text(tokens, [w.text for w in words], [norm(t) for t in r.text.split()])
+        if at is None:
+            continue
+        box = (r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1)
+        read = [t for ln in lines_of([d for d in detected if _inside(d, box)]) for d in ln if (t := norm(d.text))]
+        mine = [(w, t) for w in words if (t := norm(w.text))]
+        first = {id(toks[i].words[0]) for i, _ in _messages.counted([t for _, t in tokens])}
+        for w, t in mine:                               # read anywhere in the region: it may be lined up with another 1
+            if id(w) in first and t in read:
+                w.wc = 1.0
+        for m in SequenceMatcher(None, [t for _, t in mine], read, autojunk=False).get_matching_blocks():
+            same = mine[m.a:m.a + m.size]
+            row = sum(t.isdigit() for _, t in same) >= 3
+            for k, (w, t) in enumerate(same):
+                row = row or id(w) in first
+                if t.isdigit() and len(t) < 3 and (row or k and len(same[k - 1][1]) >= 3 and same[k - 1][1].isalpha()):
+                    w.wc = 1.0
+        gone = {k for i, j in _messages.find(toks) for k in range(i, j)}
+        runs = _messages.counted([t.words[0].full or t.words[0].text for t in toks])
+        if not any(k in gone for i, j in runs for k in range(i, j)):
+            continue
+        reg = regions[int(r.id)]
+        reg.setdefault("raw_text", reg["text"])
+        reg["fixes"] = reg.get("fixes", []) + ["message"]
+        r.text, r.lines = verdict.drop_tokens(r.text, {x for k in gone for x in at[k]}).strip(), []
+        reg["text"] = r.text
+        if r.text:
+            reg["flags"] = reg.get("flags", []) + ["counted"]
+            add_word_geometry(PageLayout(image=None, regions=[r], width=layout.width, height=layout.height), detected)
+        else:
+            reg["status"] = "message"
+            layout.regions.remove(r)
 
 
 def _may_repeat(regions) -> bool:
@@ -110,6 +177,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     lay = PageLayout(image=None, regions=lay_regs, width=W, height=H)
     if words is not None:
         add_word_geometry(lay, detected)
+        if messages:
+            _cut_counting(lay, detected, regions)
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
         lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     src = Counter()
@@ -152,10 +221,17 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         # and taken out of all three files by the fixer's own code; the raw read is kept
         from newspaper_ocr.fixes import fix_page
         out["json"], out["words"], out["alto"], done = fix_page(out["json"], out["words"], out["alto"], trim=False,
-                                                                messages=messages, repeats=repeats)
+                                                                messages=messages, repeats=repeats, counting=False)
         out["repeated"] = sum(len(c["text"].split()) for c in done if c["kind"] == "repeat" and "skipped" not in c)
     if not alto:
         out.pop("alto", None)
+    final = out["json"]["regions"]                   # from the text and the words that are left
+    heights = [w[3] - w[1] for r in out["words"]["regions"] for ln in r["lines"] for w in ln
+               if w[5] == WC["anchor"] and len(w[4]) >= 3]
+    word_px = statistics.median(heights) if len(heights) >= 30 else None
+    for i in sorted(verdict.overfull_regions({i: (r["text"], r["bbox"]) for i, r in enumerate(final) if r["status"] == "ok"},
+                                              word_px)):
+        final[i]["flags"] = final[i].get("flags", []) + ["overfull"]
     placed = {}
     kept = {id(x) for w in out["words"]["regions"] for ln in w["lines"] for x in ln}     # the fixer keeps the same lists
     for r in lay.regions:

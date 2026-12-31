@@ -42,3 +42,50 @@ def test_a_number_beside_a_description_stays():
     assert strip_refusals("The image shows a church.\n12.", "figure") == ("12.", 1)
     assert strip_refusals("The image shows a church.\n12.\n[Image of a man]", "figure") == ("12.", 2)
     assert strip_refusals("The image shows a church.\n12.\n1. What is the purpose of the image?", "figure") == ("12.", 2)
+
+
+def _count(a, z):
+    return " ".join(f"{n}." for n in range(a, z + 1))
+
+
+@pytest.mark.parametrize("text, seen, left", [
+    ("The council met. " + _count(1, 100), (), "The council met."),                      # the print before it stays
+    ("The council met.\n" + _count(1, 841) + "\nMr. Smith spoke.", (), "The council met. Mr. Smith spoke."),
+    (_count(1, 100), (), ""),
+    (" ".join(map(str, range(1703, 1850))), (), ""),
+    ("Published in 1900. " + " ".join(map(str, range(1901, 1991))), (), "Published in 1900."),   # docTR missed the year
+    ("Lots 107 | " + " ".join(map(str, range(109, 200))), (), "Lots 107 | 109"),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(map(str, range(101, 112))),            # as far as it read them
+     "Lots " + " ".join(map(str, range(101, 112)))),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(map(str, range(209, 221))),
+     "Lots 101 " + " ".join(map(str, range(209, 221)))),
+    ("*** [Image of a man] " + " ".join(map(str, range(1, 81))), (), "***"),
+    ("Lots " + " ".join(map(str, range(101, 221))), tuple(str(n) for n in range(101, 115) if n != 112),
+     "Lots " + " ".join(str(n) for n in range(101, 115) if n != 112)),               # every number it read
+    ("No. " + _count(1, 100), (), "No. 1."),
+    ("Subscriptions $ " + " ".join(map(str, range(1, 101))), (), "Subscriptions $ 1"),
+    (" ".join(map(str, range(1, 90))) + " $ 90 REWARD", (), "$ 90 REWARD"),
+    (" ".join(map(str, range(1, 91))) + " DAYS SAME AS CASH", (), "90 DAYS SAME AS CASH"),
+    (" ".join(map(str, range(1, 91))) + " % OFF", (), "90 % OFF"),
+    ("Page " + " ".join(map(str, range(21, 101))), (), "Page 21"),                     # just 80 numbers
+    (_count(1, 100) + " " + _count(500, 600), (), ""),                                  # one run right after another
+    ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), "| |"),
+    ("Lots " + _count(1, 100) + " 12.", (), "Lots 12."),                              # a number out of the run stays
+    (_count(1, 65), (), _count(1, 65)),                                                # a crossword's squares
+    (_count(521, 640), tuple(f"{n}." for n in range(521, 640)), _count(521, 640)),       # docTR read them
+    ("Published in 1900. " + " ".join(map(str, range(1901, 1981))), ("1900.",),          # counting on from print
+     "Published in 1900."),
+    (_count(101, 200), tuple(f"{n}." for n in range(101, 201) if n != 150), _count(101, 200)),     # a crease in a list
+    (_count(101, 220), tuple(f"{n}." for n in (*range(101, 141), *range(170, 221))), _count(101, 220)),
+    (_count(55, 150), tuple(f"{n}." for n in range(100, 151)), _count(55, 150)),
+    ("Lots " + _count(123, 400), ("126.", "128."), "Lots " + _count(123, 128)),
+    (_count(1, 100), ("100.",), "100."),
+    ("at 103, 105, 107, " + _count(109, 300), (), "at 103, 105, 107, 109."),
+    (" | ".join(map(str, range(100, 180))), tuple(map(str, range(112, 124))), " | ".join(map(str, range(100, 180)))),
+    (" ".join(map(str, range(10000, 10100))), (), ""),
+    ("*** " + _count(1, 100), (), "***"),                                              # a printed ornament
+    ("CITY NEWS [Image of a chart " + " ".join(map(str, range(1, 81))) + "]", ("CITY", "NEWS"), "CITY NEWS"),
+    (_count(1, 70) + " and " + _count(71, 140), (), _count(1, 70) + " and " + _count(71, 140)),
+])
+def test_only_numbers_that_run_away_go(text, seen, left):
+    assert _left(text, seen) == left

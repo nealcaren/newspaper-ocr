@@ -99,6 +99,70 @@ def test_only_text_that_could_be_a_message_is_searched():
         assert possible(t.split())
 
 
+def test_counting_goes_from_all_three_files_and_print_stays():
+    arts = [[_r("article", 10, 50, 800, 550)]]
+    run = " ".join(f"{n}." for n in range(1, 101))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT + "\n" + run)},
+                       Det(_words(TEXT, 20, 60)), messages=True)
+    reg = out["json"]["regions"][0]
+    assert reg["text"].split() == TEXT.split() and reg["raw_text"].endswith("100.") and reg["fixes"] == ["message"]
+    assert "counted" in reg["flags"]
+    assert [w[4] for ln in out["words"]["regions"][0]["lines"] for w in ln] == TEXT.split()
+    assert 'CONTENT="57."' not in out["alto"] and 'CONTENT="bridge"' in out["alto"]
+
+
+def test_overfull_goes_by_the_size_of_the_print():
+    from newspaper_ocr.verdict import implausible, overfull
+    text, box = "x" * 500, (0, 0, 276, 76)                          # 300 x 100 px with the pad: 0.0167 a px
+    assert not implausible(text, box) and not overfull(text, box, 15) and not overfull(text, box, 12)
+    assert overfull(text, box, 24) and not overfull(text, box, None) and not overfull("x" * 10, box, 99)
+
+
+def test_a_page_with_many_overfull_regions_was_measured_wrong():
+    from newspaper_ocr.verdict import overfull_regions
+    regs = {k: ("x" * 500, (0, 0, 276, 76)) for k in range(6)}
+    assert overfull_regions(regs, 24) == set() and overfull_regions({k: regs[k] for k in range(5)}, 24) == set(range(5))
+
+
+def test_overfull_is_a_flag_only():
+    arts = [[_r("article", 10, 50, 800, 200)], [_r("article", 10, 300, 210, 340)]]
+    body = " ".join([TEXT] * 3)
+    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 45, 70 + (i % 12) * 60, 95 + (i // 12) * 45, 0.9, w)
+            for i, w in enumerate(body.split())]                    # words 40 px tall
+    made_up = "An invented paragraph of fluent text which could never fit in here. " * 3 + "No."
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(body), (1, 0): Read(made_up)},
+                       Det(seen))
+    regs = out["json"]["regions"]
+    assert "overfull" in regs[1]["flags"] and regs[1]["text"] == made_up and regs[1]["status"] == "ok"
+
+
+def test_overfull_goes_by_the_text_that_is_left():
+    arts = [[_r("article", 10, 50, 800, 200)], [_r("article", 10, 300, 210, 340)]]
+    body = " ".join([TEXT] * 3)
+    seen = [DetWord(20 + (i % 12) * 60, 55 + (i // 12) * 45, 70 + (i % 12) * 60, 95 + (i // 12) * 45, 0.9, w)
+            for i, w in enumerate(body.split())]
+    run = "NEWS " + " ".join(map(str, range(1, 91)))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(body), (1, 0): Read(run)}, Det(seen),
+                       messages=True)
+    reg = out["json"]["regions"][1]
+    assert reg["text"] == "NEWS" and "counted" in reg["flags"] and "overfull" not in reg["flags"]
+
+
+@pytest.mark.parametrize("text, printed, left", [
+    ("Lots " + " ".join(map(str, range(1, 101))), "Lots " + " ".join(map(str, range(1, 13))), None),
+    ("Lots " + " | ".join(map(str, range(1, 91))), "Lots 1 2 3 4 5 6", "Lots 1 | 2 | 3 | 4 | 5 | 6"),
+    ("PAGE " + " ".join(map(str, range(1, 81))), "PAGE 1", None),
+    ("Lots " + " ".join(map(str, range(1, 81))), "Lots 40 41", "Lots"),                      # by chance
+])
+def test_short_numbers_docTR_read_stay(text, printed, left):
+    arts = [[_r("article", 10, 50, 800, 550)]]
+    det = _words(printed, 20, 60)
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(text)}, Det(det), messages=True)
+    assert out["json"]["regions"][0]["text"].rstrip(" |") == (left or printed)
+    if not left:
+        assert [w[:2] for ln in out["words"]["regions"][0]["lines"] for w in ln] == [[d.x0, d.y0] for d in det]
+
+
 COLUMN = ["the council met on monday evening", "and heard reports from every ward",
           "the mayor said that new lamps", "would be placed along main street"]
 
@@ -386,3 +450,98 @@ def test_repeats_stay_without_a_word_detector():
     out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT), (1, 0): Read(TEXT)}, None,
                        repeats=True)
     assert [r["text"] for r in out["json"]["regions"]] == [TEXT, TEXT] and "repeated" not in out
+
+
+def test_a_repeated_list_that_docTR_read_is_not_called_counting():
+    lots = [str(n) for n in range(101, 191)]
+    det = [w for k in range(6) for w in _words(" ".join(lots[k * 15:k * 15 + 15]), 10, 60 + 30 * k, 40)]
+    det += _words("Tickets at the door.", 10, 250) + _words("More local news below the list.", 10, 350)
+    arts = [[_r("article", 10, 50, 850, 300)], [_r("article", 10, 50, 850, 450)]]
+    reads = {(0, 0): Read(" ".join(lots) + " Tickets at the door."), (1, 0): Read(" ".join(lots) + " More local news below the list.")}
+    regs = page_outputs(Image.new("RGB", (900, 500), "white"), arts, reads, Det(det), page_path="p.jpg", messages=True,
+                        repeats=True)["json"]["regions"]
+    assert sum("101 102" in r["text"] for r in regs) == 1                    # one copy went, as print read twice
+    assert ["repeat"] in [r.get("fixes") for r in regs] and not any("counted" in r.get("flags", []) for r in regs)
+
+
+def _row(text, x0, y0):
+    return _words(text, x0, y0, 30)
+
+
+def test_short_numbers_stay_on_their_own_lines():
+    det = _row("Lots 1 2 3 4 5", 20, 60) + _row("6 7 8 9 10", 20, 90)
+    text = "Lots 1 2 3 4 5\n6 7 8 9 10 " + " ".join(map(str, range(11, 101)))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 300, 200)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    assert [[w[4] for w in ln] for ln in out["words"]["regions"][0]["lines"]] == [["Lots", *"12345"], [*"6789", "10"]]
+    assert out["alto"].count("<TextLine") == 2
+
+
+def test_the_copy_that_counted_on_is_not_the_better_one():
+    det = _row("Lots 1 2 3 4 5 6 7 8 9 10", 20, 60) + _row("SOLD AT AUCTION", 20, 90)
+    arts = [[_r("article", 10, 50, 500, 120)], [_r("article", 10, 50, 495, 120)]]
+    lots = "Lots " + " ".join(map(str, range(1, 11)))
+    reads = {(0, 0): Read(lots + "\nSOLD AT AUCTION"), (1, 0): Read(lots + " " + " ".join(map(str, range(11, 101))) + "\nSOLO IN ACTION")}
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == lots + "\nSOLD AT AUCTION"
+
+
+@pytest.mark.parametrize("numbers, missed", [(range(1, 100), (15, 45, 75)), (range(100, 180), range(170, 180)),
+                                             (range(100, 180), (140,))])
+def test_a_printed_list_docTR_nearly_read_stays(numbers, missed):
+    text = " ".join(map(str, numbers))
+    det = [DetWord(20 + 45 * (k % 15), 60 + 30 * (k // 15), 50 + 45 * (k % 15), 80 + 30 * (k // 15), 0.9, str(n))
+           for k, n in enumerate(numbers) if n not in missed]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == text and "counted" not in out["json"]["regions"][0].get("flags", [])
+
+
+@pytest.mark.parametrize("printed, invented", [
+    ("Lots " + " ".join(map(str, range(1, 86))), range(500, 600)), ("The gov-\nernment sold Lots " + " ".join(map(str, range(1, 86))), ()),
+    ("The gov-\nernment met last night", range(1, 101)), ("Lots " + " ".join(map(str, range(1, 86))), range(86, 151))])
+def test_a_printed_list_beside_invented_numbers_stays(printed, invented):
+    det = [DetWord(20 + 50 * (k % 15), 60 + 30 * (n + k // 15), 60 + 50 * (k % 15), 80 + 30 * (n + k // 15), 0.9, w)
+           for n, ln in enumerate(printed.split("\n")) for k, w in enumerate(ln.split())]
+    text = (printed + "\n" + " ".join(map(str, invented))).strip()
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    texts = _texts(out)
+    assert texts[0] == [" ".join(printed.split())] and texts[1][0] == texts[0][0].replace("-", "")
+
+
+def test_neither_copy_of_a_list_is_surer():
+    lots = " ".join(map(str, range(1, 61)))
+    det = [DetWord(20 + 30 * (k % 15), 60 + 30 * (k // 15), 45 + 30 * (k % 15), 80 + 30 * (k // 15), 0.9, w)
+           for k, w in enumerate(lots.split())] + _row("SOLD AT AUCTION", 20, 180)
+    arts = [[_r("article", 10, 50, 500, 210)], [_r("article", 10, 50, 495, 210)]]
+    reads = {(0, 0): Read(lots + "\nSOLD AT AUCTION"), (1, 0): Read(" ".join(map(str, range(1, 85))) + "\nSOLO IN ACTION")}
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), messages=True, repeats=True)
+    assert "AUCTION" in out["json"]["regions"][0]["text"]
+
+
+def test_a_number_on_the_region_s_edge_is_printed():
+    det = [DetWord(710, 60, 780, 80, 0.9, "PAGE"), DetWord(796, 60, 806, 80, 0.9, "1")]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 680, 50, 800, 240)]],
+                       {(0, 0): Read("PAGE " + " ".join(map(str, range(1, 101))))}, Det(det), messages=True)
+    assert out["json"]["regions"][0]["text"] == "PAGE 1"
+
+
+def test_numbers_beside_a_run_and_a_picture_note_stay():
+    text = "1. 2. 3. 4. 5. " + " ".join(map(str, range(6, 101))) + " [picture of a man]"
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(_row("1. 2. 3. 4. 5.", 20, 60)), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == "1. 2. 3. 4. 5." and _texts(out)[1] == ["1. 2. 3. 4. 5."]
+
+
+@pytest.mark.parametrize("text, seen, left", [
+    ("PAGE " + " ".join(map(str, range(1, 101))), "PAGF 1", "PAGE 1"),                 # the word before it misread
+    ("VOL. 1 PAGE " + " ".join(map(str, range(1, 101))), "VOL. I PAGF 1", "VOL. 1 PAGE 1"),       # and another 1
+    (" ".join(f"{n}." for n in range(1, 101)), "1.", "1."),                            # nothing before it
+    (" ".join(f"{n}." for n in range(1, 101)), "7.", ""),                              # a speck further on is no print
+    (" ".join(f"{n}." for n in range(1, 11)) + " " + " ".join(map(str, range(11, 101))) + " [picture of a man]",
+     " ".join(f"{n}." for n in range(1, 11)), " ".join(f"{n}." for n in range(1, 11)))])
+def test_numbers_the_model_counted_on_from_stay(text, seen, left):
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(_row(seen, 20, 60)), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == left
