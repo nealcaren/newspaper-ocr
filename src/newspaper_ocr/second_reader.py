@@ -30,7 +30,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from newspaper_ocr.markup import to_plain
-from newspaper_ocr.recognizers.server import ServerReader
+from newspaper_ocr.recognizers.server import MAX_TOKENS, ServerReader
+from newspaper_ocr.repetition import strip_html, tail_loop
 from newspaper_ocr.verdict import norm_word
 
 MODEL_ID = "lightonai/LightOnOCR-3-4B"
@@ -40,9 +41,7 @@ ALIKE = 0.6
 PENDING = ".reread-pending"
 
 _PARTS = re.compile(r"[^\W_]+")
-#: The first half of a word cut at a line's end.
-_HALF = re.compile(r"[^\W\d_][-\u00ac\u2010]$")
-_INSIDE = re.compile(r"['\u2019]|(?<=[^\W\d_])[-\u00ac\u2010](?=[^\W\d_])")
+_INSIDE = re.compile(r"['\u2019]")
 #: What LightOnOCR writes for a picture, or for print it takes for one: a Markdown image, or a figure block, prose about
 #: the picture that quotes the print it can read.
 _PICTURE = re.compile(r"[!]\[[^\]]*\]\([^)]*\)")
@@ -56,6 +55,16 @@ class SecondReader(ServerReader):
 
     def __init__(self, url: str = "http://localhost:8001/v1", model: str = "second-reader", prompt: str = "", **kw):
         super().__init__(url, model, prompt, **kw)
+
+    def read(self, jpeg, scale=None):
+        """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else an error (a
+        list with the same words in every line isn't a loop)."""
+        cap = self.max_tokens_for(jpeg, scale)
+        for limit in dict.fromkeys((cap, MAX_TOKENS)):
+            text, finish = self._request(jpeg, limit)
+            if finish != "length" or tail_loop(strip_html(self.clean(text))):
+                return text, finish
+        return "", "error: cut off at the length limit"
 
     def _reread_band(self, crop, span, scale):
         return None
@@ -83,23 +92,36 @@ def _distance(a: str, b: str) -> int:
     return row[-1]
 
 
-def _parts(words: list[str]) -> list[tuple[tuple[int, ...], str]]:
-    """The letters and figures of *words*, each run of them with its word's place: ``12:30`` gives ``12`` and ``30``,
-    but ``to-day`` gives ``today``, and so do ``to-`` and ``day`` (with both places), as one
-    reader may keep the hyphen of a word cut at a line's end and the other not."""
-    whole: list[list] = []
-    for i, w in enumerate(words):
-        if whole and _HALF.search(whole[-1][1]) and w[:1].isalpha():
-            whole[-1][0].append(i)
-            whole[-1][1] += w
-        else:
-            whole.append([[i], w])
-    return [(tuple(at), p) for at, w in whole for p in _PARTS.findall(_INSIDE.sub("", w.lower()))]
+def _parts(words: list[str]) -> list[tuple[int, str]]:
+    """The letters and figures of *words*, each run of them with its word's place: ``12:30`` gives ``12`` and ``30``."""
+    return [(i, p) for i, w in enumerate(words) for p in _PARTS.findall(_INSIDE.sub("", w.lower()))]
+
+
+def _joined(a: list[str], b: list[str]) -> dict[int, list[tuple[int, int, float]]]:
+    """Where two or three of the words *b* are one of the words *a* ("New York" and "Newyork"): {index in *a* + 1:
+    [(index in *b* after them, how many, how far from it)]}.  They must be closer than two whole words need be."""
+    runs: dict[str, dict[str, list[tuple[int, int]]]] = {}               # by how they start, and by how they end
+    for n in (2, 3):
+        for j in range(n, len(b) + 1):
+            if len(w := "".join(b[j - n:j])) >= 4:
+                for key in {w[:2], "-" + w[-2:]}:
+                    runs.setdefault(key, {}).setdefault(w, []).append((j, n))
+    near: dict[str, list[tuple[int, int, float]]] = {}
+    for x in set(a):
+        if len(x) < 4:
+            continue
+        for w, places in {**runs.get(x[:2], {}), **runs.get("-" + x[-2:], {})}.items():
+            k = max(len(x), len(w))
+            if x == w or 4 * abs(len(x) - len(w)) <= k and not re.search(r"\d", x + w):
+                if x == w or 4 * _distance(x, w) <= k:
+                    near.setdefault(x, []).extend((j, n, _distance(x, w) / k) for j, n in places)
+    return {i: near[x] for i, x in enumerate(a, 1) if x in near}
 
 
 def agree(a: list[str], b: list[str]) -> list[bool]:
     """For each word of the reading *a*, whether *b* has it (or nearly: :data:`ALIKE`) in the same place.  The two are
-    lined up whole, at the least cost: 1 for a word only one has, their distance for two that are at least half alike."""
+    lined up whole, at the least cost: 1 for a word only one has, their distance for two that are at least half alike.
+    Where words are divided doesn't count: one of either can be two or three of the other (:func:`_joined`)."""
     import numpy as np
     n, m = len(a), len(b)
     if not n or not m:
@@ -115,12 +137,21 @@ def agree(a: list[str], b: list[str]) -> list[bool]:
             elif 2 * abs(len(x) - len(y)) <= k and 2 * len(set(x) & set(y)) >= min(len(set(x)), len(set(y))):
                 if 2 * (d := _distance(x, y)) <= k:
                     far[i, j] = d / k
+    split = _joined(a, b)                                  # a word of a in parts in b
+    whole: dict[int, list[tuple[int, int, float]]] = {}    # and one of b in parts in a
+    for j, places in _joined(b, a).items():
+        for i, k, d in places:
+            whole.setdefault(i, []).append((j, k, d))
     cost = np.zeros((n + 1, m + 1), np.float32)
     steps = np.arange(m + 1, dtype=np.float32)
     cost[0] = steps
     for i in range(1, n + 1):
         row = cost[i - 1] + 1
         row[1:] = np.minimum(row[1:], cost[i - 1, :-1] + far[ia[i - 1], ib])
+        for j, k, d in split.get(i, ()):
+            row[j] = min(row[j], cost[i - 1, j - k] + d)
+        for j, k, d in whole.get(i, ()):
+            row[j] = min(row[j], cost[i - k, j - 1] + d)
         cost[i] = np.minimum.accumulate(row - steps) + steps         # words only *b* has
     out, i, j = [False] * n, n, m
     while i and j:
@@ -128,6 +159,12 @@ def agree(a: list[str], b: list[str]) -> list[bool]:
         if abs(cost[i, j] - cost[i - 1, j - 1] - d) < 1e-3:
             i, j = i - 1, j - 1
             out[i] = bool(d <= 1 - ALIKE + 1e-6)
+        elif step := next(((1, k) for to, k, d in split.get(i, ()) if to == j
+                           and abs(cost[i, j] - cost[i - 1, j - k] - d) < 1e-3), None) or \
+                next(((k, 1) for to, k, d in whole.get(i, ()) if to == j
+                      and abs(cost[i, j] - cost[i - k, j - 1] - d) < 1e-3), None):
+            i, j = i - step[0], j - step[1]
+            out[i:i + step[0]] = [True] * step[0]
         elif abs(cost[i, j] - cost[i - 1, j] - 1) < 1e-3:
             i -= 1
         else:
@@ -140,9 +177,8 @@ def unread(words: list[str], other: list[str]) -> set[int]:
     half its parts do, and a mark standing alone if the word before or after it does."""
     mine = _parts(words)
     got = {}
-    for (at, _), ok in zip(mine, agree([p for _, p in mine], [p for _, p in _parts(other)])):
-        for i in at:
-            got.setdefault(i, []).append(ok)
+    for (i, _), ok in zip(mine, agree([p for _, p in mine], [p for _, p in _parts(other)])):
+        got.setdefault(i, []).append(ok)
     keep = {i for i, oks in got.items() if 2 * sum(oks) >= len(oks)}
     keep |= {i for i in range(len(words)) if i not in got and (i - 1 in keep or i + 1 in keep)}
     return set(range(len(words))) - keep
@@ -259,9 +295,10 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
     :class:`~.recognizers.server.CropReader`) and rewrite their pages.  *images* is the run's ``--input-root``.
     Returns counts; the log has each page's, with ``read_s``: seconds with its regions in hand."""
     from newspaper_ocr.batch import shard_inputs
-    from newspaper_ocr.fixes import is_our_pixel_alto
+    from newspaper_ocr.page_checks import parse_alto
     from newspaper_ocr.recognizers.server import RecentReads, ServerFailing
     from newspaper_ocr.runner import load_page
+    from newspaper_ocr.verify import _alto, _same_words
     counts = dict(pages=0, pages_reread=0, regions=0, reread=0, failed=0, skipped=0, words=0, words_kept=0, blanked=0,
                   errors=0)
     recent = RecentReads(reader.max_error_share)
@@ -280,10 +317,12 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
             return rec
         stem = jp.with_suffix("")
         wp = stem.with_name(stem.name + ".words.json")
-        ap = next((x for x in (stem.with_name(stem.name + e) for e in (".xml", ".alto.xml")) if x.exists()), None)
-        alto = ap.read_text(encoding="utf-8") if ap else ""
-        if not wp.exists() or not is_our_pixel_alto(alto):
+        found = _alto(stem)
+        if not wp.exists() or not found:
             return dict(rec, error="no words.json or newspaper-ocr pixel ALTO")
+        (ap, alto), words = found, json.loads(wp.read_text(encoding="utf-8"))
+        if differ := _same_words(doc, words, parse_alto(alto)):
+            return dict(rec, error="; ".join(differ))
         profile = _page_profile(doc)
         image = load_page(Path(images) / doc["page_path"], profile)
         if image.size != (doc["width"], doc["height"]):
@@ -295,7 +334,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
         rec["read_s"] = round(time.monotonic() - t, 2)
         bad = [r.failed or any(f.startswith("truncated") for f in r.flags) for r in got]       # cut off is no reading
         reads = {i: None if b else r.text for i, b, r in zip(want, bad, got)}
-        doc, words, alto, changes = reread_page(doc, json.loads(wp.read_text(encoding="utf-8")), alto, reads, model)
+        doc, words, alto, changes = reread_page(doc, words, alto, reads, model)
         done = [doc["regions"][i] for i in want if "second_read" in doc["regions"][i]]
         rec.update(reread=len(done), failed=sum(bad), skipped=sum("skipped" in c for c in changes),
                    words=sum(r["second_read"]["of"] for r in done),

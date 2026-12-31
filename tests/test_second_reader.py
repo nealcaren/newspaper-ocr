@@ -54,11 +54,18 @@ def test_the_same_reading_confirms_all(text):
     assert S.unread(text.split(), S.usable(text)) == set()
 
 
-def test_a_word_cut_at_a_line_s_end():
-    halves = "North Caro- lina news".split()
-    assert S.unread(halves, ["North", "Carolina", "news"]) == set()
-    assert S.unread(["North", "Carolina", "news"], halves) == set()
-    assert S.unread(halves, ["North", "news"]) == {1, 2}                   # both halves or neither
+@pytest.mark.parametrize("a, b", [
+    ("North Caro- lina news", "North Carolina news"), ("North Caro- lina news", "North Caro lina news"),
+    ("The New-York Times", "The New York Times"), ("The New-York Times", "The NewYork Times"),
+    ("a public-spirited man", "a publicspirited man"), ("the suc cessful man", "the successfnl man"),
+    ("the Commander-in-Chief said", "the Commanderinchief said"), ("a one- or two-story house", "a one or twostory house")])
+def test_where_words_are_divided_doesnt_count(a, b):
+    assert S.unread(a.split(), b.split()) == S.unread(b.split(), a.split()) == set()
+
+
+def test_parts_of_a_word_only_one_has_go():
+    assert S.unread("North Caro- lina news".split(), ["North", "news"]) == {1, 2}
+    assert S.unread("sold 12 34 lots".split(), "sold 1235 lots".split()) == {1, 2}
 
 
 def page(tmp_path, doubt=1.2, read=""):
@@ -202,7 +209,7 @@ def test_words_that_dont_match_leave_the_region(tmp_path):
     w["regions"][0]["lines"][0].pop(1)
     (site / "p.words.json").write_text(json.dumps(w))
     n = S.reread_tree(site, tmp_path, Fake(GLM))
-    assert (n["skipped"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
+    assert (n["errors"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
 
 
 def test_an_alto_with_other_words_leaves_the_region(tmp_path):
@@ -210,7 +217,7 @@ def test_an_alto_with_other_words_leaves_the_region(tmp_path):
     alto = (site / "p.alto.xml").read_text()
     (site / "p.alto.xml").write_text(alto.replace('CONTENT="mayor"', 'CONTENT="major"'))
     n = S.reread_tree(site, tmp_path, Fake(GLM))                           # nothing to cut
-    assert (n["skipped"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
+    assert (n["errors"], n["reread"]) == (1, 0) and "second_read" not in files(site)[0][0]
 
 
 def test_words_after_a_split_one_are_counted_in_the_text():
@@ -228,3 +235,16 @@ def test_words_after_a_split_one_are_counted_in_the_text():
     left = "\n".join(lines).replace("phantom ", "")
     assert doc["regions"][0]["text"] == left
     assert "phantom" not in alto and "words" in alto and len(_alto_blocks(alto)["TB.1"]) == len(left.split())
+
+
+@pytest.mark.parametrize("text, failed", [
+    ("\n".join(f"For sale at public auction: Lot {n}." for n in range(1, 6)) + "\nTerms cash. Apply to James", True),
+    ("The council met. " + "and so on " * 40, False)])
+def test_a_reading_cut_off_counts_only_if_it_loops(monkeypatch, text, failed):
+    import io
+    buf = io.BytesIO()
+    Image.new("L", (100, 50), 255).save(buf, "JPEG")
+    monkeypatch.setattr(ServerReader, "_post", lambda self, body: dict(
+        choices=[dict(message=dict(content=text), finish_reason="length")]))
+    r = S.SecondReader().read_all([buf.getvalue()], max_error_share=1.0)[0]
+    assert r.failed is failed and (failed or r.text.startswith("The council met."))

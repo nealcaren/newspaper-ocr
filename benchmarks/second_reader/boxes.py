@@ -80,14 +80,14 @@ def judge(words, ref):
     from newspaper_ocr.second_reader import _parts, agree
     rp, wp = _parts([w for w, _ in ref]), _parts(words)
     fits = agree([p for _, p in wp], [p for _, p in rp])
-    fit = {i for (at, _), ok in zip(wp, fits) if ok for i in at}
+    fit = {i for (i, _), ok in zip(wp, fits) if ok}
     from difflib import SequenceMatcher
     plain = {}
     for m in SequenceMatcher(None, [p for _, p in wp], [p for _, p in rp], autojunk=False).get_matching_blocks():
         for k in range(m.size):
-            if ref[rp[m.b + k][0][0]][1]:
-                plain.update((i, rp[m.b + k][0][0]) for i in wp[m.a + k][0])
-    return plain, fit | set(plain), {i for at, _ in wp for i in at}
+            if ref[rp[m.b + k][0]][1]:
+                plain[wp[m.a + k][0]] = rp[m.b + k][0]
+    return plain, fit | set(plain), {i for i, _ in wp}
 
 
 def score(a):
