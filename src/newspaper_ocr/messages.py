@@ -411,7 +411,9 @@ def counting_judged(alto: str, blocks: list) -> bool:
     the word detector read, and the files don't say, so a list it kept is not to be judged again."""
     m = _PROFILE.search(alto)
     return bool(m and m[1] >= COUNTING_SINCE and not re.search(r"\bmessages=False\b", m[2])
-                and any(w.wc >= 0.995 for b in blocks for t in b.tokens for w in t.words))      # it had a detector
+                # it had a detector: without one all words have 0.2, and those merged from an older file 0.3; numbers of
+                # one or two figures never get more than 0.8
+                and any(w.wc >= 0.45 for b in blocks for t in b.tokens for w in t.words))
 
 
 def possible(words: list[str]) -> bool:

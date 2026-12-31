@@ -716,19 +716,20 @@ def test_a_described_photograph_goes_while_reading():
     assert regs[4]["text"] == told                                       # not a picture
 
 
+@pytest.mark.parametrize("prose", ["The council met on Tuesday.", ""])            # a page can hold nothing but the list
 @pytest.mark.parametrize("version, changed, stays", [
     ("2026-12-31b", "", True), ("2026-12-31c", "; changed: scale=2", True), ("2027-01-04", "", True),
     ("2026-12-31", "", False), ("2026-12-30s", "", False), ("2026-12-31c", "; changed: messages=False", False)])
-def test_a_list_a_run_kept_is_not_judged_again(version, changed, stays):
+def test_a_list_a_run_kept_is_not_judged_again(version, changed, stays, prose):
     """docTR read 96 of a printed list's 99 numbers, which the files don't say: only the run could tell."""
     from newspaper_ocr.page_checks import remove_messages
     numbers = [str(n) for n in range(1, 100)]
     det = [DetWord(105 + 34 * (k % 20), 105 + 25 * (k // 20), 135 + 34 * (k % 20), 123 + 25 * (k // 20), 0.9, t)
-           for k, t in enumerate(numbers) if t not in ("7", "38", "71")] + _words("The council met on Tuesday.", 105, 305)
+           for k, t in enumerate(numbers) if t not in ("7", "38", "71")] + _words(prose, 105, 305)
     arts = [[Region(bbox=BBox(100, 100, 800, 240), image=None, label="article")],
             [Region(bbox=BBox(100, 300, 800, 330), image=None, label="article")]]
     out = page_outputs(Image.new("RGB", (900, 400), "white"), arts,
-                       {(0, 0): Read(" ".join(numbers)), (1, 0): Read("The council met on Tuesday.")}, Det(det),
+                       {(0, 0): Read(" ".join(numbers)), (1, 0): Read(prose)}, Det(det),
                        page_path="p/page_01.jpg", messages=True,
                        alto_settings=f"Profile newsprint-2026 ({version}): crops scaled 1x, 1000-px bands{changed}")
     assert out["json"]["regions"][0]["text"] == " ".join(numbers)              # kept while reading
@@ -749,3 +750,14 @@ def test_the_profiles_settings_line_says_that_numbers_were_judged():
         for on in (True, False):
             alto = _hyphen_out(_hyphen_page()[0], det, alto_settings=profiles.get(name, messages=on).alto_settings())["alto"]
             assert messages.counting_judged(alto, parse_alto(alto)) is on
+
+
+def test_without_a_detector_numbers_were_never_judged():
+    from newspaper_ocr import messages, profiles
+    from newspaper_ocr.page_checks import parse_alto
+    arts = [[Region(bbox=BBox(100, 100, 800, 240), image=None, label="article")]]
+    alto = page_outputs(Image.new("RGB", (900, 400), "white"), arts, {(0, 0): Read(" ".join(map(str, range(1, 100))))}, None,
+                        page_path="p/page_01.jpg", alto_settings=profiles.get("newsprint-2026").alto_settings())["alto"]
+    assert not messages.counting_judged(alto, parse_alto(alto))
+    merged = alto.replace('WC="0.20"', 'WC="0.30"', 5)                          # words kept from the page's earlier OCR
+    assert merged != alto and not messages.counting_judged(merged, parse_alto(merged))
