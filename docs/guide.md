@@ -1023,7 +1023,7 @@ mostly specks boxed above the text. Only the order changes with `overlaps="keep"
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
 read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
-trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
+trim. The separate setting `blank_descriptions`, for other descriptions of pictures, stays off until checked at scale.
 
 **Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
@@ -1046,7 +1046,7 @@ such regions in written trees; stray characters there are only reported.
 `fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
 model's messages ("The image provided is too blurry...") as `check-alto` finds them, and descriptions of photographs
 ("The image shows ...") in picture regions, which `check-alto` can't tell from the ALTO. Both also cut 80 or more numbers
-that count up by one where docTR didn't read them. Pages that `run` wrote with a profile of 2026-12-31b or later had that done
+that count up by one where docTR didn't read them. Pages that `run` wrote with a profile of 2026-12-31b or later and word positions had that done
 while reading, and their numbers are left alone. On older pages nothing says whether docTR read 1 to 99, so a printed list that
 long could go: look at `--dry-run --report` first. `fix` also trims headings unless given `--no-trim-spill`. A page's three files are written in full beside it and then swapped in together.
 
@@ -1445,7 +1445,7 @@ of their words was detected. Everything that goes is in the log's `messages`: th
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
 of them there is print the model failed to read, so the log also shows where a second reading could help. Numbers
 that count up by one for 80 or more go too, where docTR didn't read them, except in files whose run judged them already
-(profile 2026-12-31b or later). Descriptions
+(profile 2026-12-31b or later, with word positions). Descriptions
 of a picture alone ("The image shows two people walking") are left, because a caption could say that; from 12 words up
 they are normally listed as suspects.
 

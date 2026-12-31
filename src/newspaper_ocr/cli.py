@@ -645,7 +645,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
               help="Cut a heading's tail that is the first line of the region below (default on)")
 @click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
 @click.option("--messages", is_flag=True,
-              help="Remove the model's messages (\"The image provided is too blurry...\") as check-alto does, from "
+              help="Remove the model's messages (\"The image provided is too blurry...\") and photographs it described, from "
                    "all three files: a region that was only a message is blanked (status 'message')")
 @click.option("--plain", "--markup", "markup", is_flag=True,
               help="Convert GLM's markdown and LaTeX to plain text (raw read kept); regions whose word and ALTO "
