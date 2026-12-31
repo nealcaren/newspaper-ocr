@@ -11,6 +11,7 @@ Ported from the production dangerouspress-ocr pipeline (``chunked_ocr`` /
 from __future__ import annotations
 
 import os.path
+import re
 
 #: Default band height and overlap, in pixels (production values).
 CHUNK_HEIGHT = 500
@@ -52,7 +53,6 @@ MAX_SEAM_CHARS = 600
 
 
 def _digits(s: str) -> list[str]:
-    import re
     return re.findall(r"\d+", s)
 
 
@@ -172,7 +172,7 @@ def _run_on(prev: str, nxt: str) -> tuple[str, str]:
     end = prev.rstrip()
     if not end or not nxt[:1].islower() or end[-1] in ".!?:;'\"\u2019\u201d" or end.rsplit("\n", 1)[-1].isupper():
         return prev, "\n"
-    if end[-1] == "-" and end[-2:-1].isalpha() and nxt.split()[0] not in ("and", "or"):           # "short- and long-term"
+    if end[-1] == "-" and end[-2:-1].isalpha() and not re.match(r"(and|or)\b", nxt):  # "short- and long-term"
         return end[:-1], ""
     return end, " "
 

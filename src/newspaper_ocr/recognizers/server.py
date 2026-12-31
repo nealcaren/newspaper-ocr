@@ -249,7 +249,8 @@ class CropReader:
 
     @staticmethod
     def _join(bands: list, texts: list[str], flags: list[str]) -> str:
-        """A region's text from its bands'.  A sentence runs on across a cut unless either band was read badly."""
+        """A region's text from its bands'.  A sentence runs on across a cut unless either band was read badly
+        (failed, looped or cut short; not where it was only ``unsure``)."""
         bad = {int(f.split(":")[1]) for f in flags if ":" in f}
         cuts = {j for j in range(1, len(bands)) if bands[j].cut and not {j - 1, j} & bad}
         return merge_chunk_texts(texts, spans=[b[:2] for b in bands], strict_window=SEAM_WINDOW, cuts=cuts)

@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from newspaper_ocr import line_gaps as G
-from newspaper_ocr.recognizers.server import ServerReader
+from newspaper_ocr.recognizers.server import ServerReader, _cut_out
 
 W, PITCH = 400, 20
 
@@ -73,6 +73,7 @@ def test_no_band_starts_with_a_short_line():
     a[wide - 60:wide - 60 + 12, 20:380] = 210                                  # and there is a wide gap above
     a[wide - 40:wide - 40 + PITCH - 2, 120:] = 210                             # over another short line
     y0 = G.bands(a, 1000, 60)[1].y0
+    assert G.bands(a, 1000, 60)[1].cut
     under = a[y0:y0 + PITCH] < 120
     assert y0 < 1000 and under[:, 300:].any()
 
@@ -100,3 +101,29 @@ def test_a_short_line_is_seen_over_a_gap_of_one_px():
                 a[850 + y0:850 + y1, x] = 40
     y, _ = G.cut_between_lines(a, 852, 850 + 58)
     assert y == 850 + 44                                                       # not 850 + 16, over the short line
+
+
+def test_print_that_starts_just_below_the_rows_looked_at_is_no_full_line():
+    ink = np.zeros((2, 32), bool)
+    ink[0, 0] = True
+    assert not G._full_line(ink)
+    ink[0] = True
+    assert G._full_line(ink)
+
+
+@pytest.mark.parametrize("scale", [1, 3])
+@pytest.mark.parametrize("fall", [0, 3, 4, -4, -5])
+def test_a_cut_leaves_no_px_in_both_bands_and_little_in_neither(fall, scale):
+    im = Image.new("L", (400 * scale, 300 * scale), 200)
+    a = np.asarray(im).copy()
+    a[::5] = 40                                                                # rows of ink, under half of it all
+    im = Image.fromarray(a)
+    cut = np.zeros((2, *a.shape), bool)
+    for k, band in enumerate((G.Band(0, 120, 0, fall), G.Band(120, 300, fall, 0, True))):
+        out = np.asarray(_cut_out(im, band, scale))
+        top = 0 if k == 0 else a.shape[0] - out.shape[0]
+        cut[k, top:top + out.shape[0]] = out < 100
+    ink = a < 100
+    assert not (cut[0] & cut[1]).any()
+    assert not (cut.any(axis=0) & ~ink).any()
+    assert (ink & ~cut.any(axis=0)).sum(axis=0).max() <= scale                 # the px along a tilted cut, white there

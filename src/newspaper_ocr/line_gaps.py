@@ -77,9 +77,9 @@ def _full_line(ink: np.ndarray) -> bool:
     counts: in tight print the gap under a short one can be a single px, and the full line below it would pass for it."""
     if not ink.any():
         return False
-    first = np.where(ink.any(axis=0), ink.argmax(axis=0), len(ink))        # where each block's print starts
+    first = np.where(ink.any(axis=0), ink.argmax(axis=0), np.inf)          # where each block's print starts
     lead = np.flatnonzero(first <= first.min() + 3)                        # the blocks the line surely has
-    runs = [int(np.argmin(np.append(ink[first[k]:, k], False))) for k in lead]
+    runs = [int(np.argmin(np.append(ink[int(first[k]):, k], False))) for k in lead]
     height = max(6, np.percentile(runs, 75))
     return bool((first <= first.min() + _LINE_PART * height).mean() >= FULL_LINE)
 
