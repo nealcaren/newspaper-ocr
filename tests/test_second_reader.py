@@ -268,3 +268,14 @@ def test_the_command_says_what_is_wrong(tmp_path):
     r = CliRunner().invoke(run_profile, [str(tmp_path / "p.png"), "--outdir", str(tmp_path / "o"), "--reader", "local",
                                          "--unsure", "1"])
     assert r.exit_code == 2 and "unsure" in r.output
+
+
+def test_a_failed_reading_is_no_failed_run(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import reread
+    site = page(tmp_path)
+    monkeypatch.setattr(S, "SecondReader", lambda *a, **k: Fake("", fail=True))
+    r = CliRunner().invoke(reread, [str(site), "--images", str(tmp_path)])
+    assert r.exit_code == 0 and "1 failed" in r.output
+    (site / "p.words.json").unlink()                       # a page left alone is one
+    assert CliRunner().invoke(reread, [str(site), "--images", str(tmp_path)]).exit_code == 1

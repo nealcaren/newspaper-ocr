@@ -4,7 +4,7 @@ GLM-OCR reads through damage: where a scan is torn, blotted or too faint, it can
 printed.  Another model invents other text there, so a word both read in the same place is very probably on the page.
 This is a pass over finished pages, after a ``run`` that asked GLM-OCR how sure it was (the profile's ``unsure``):
 
-    newspaper-ocr run ... --unsure 0.75
+    newspaper-ocr run ... --unsure 1.0
     newspaper-ocr reread SITE --images SCANS --server http://localhost:8001/v1
 
 It runs when GLM-OCR's server is done, so the two models never share a GPU.  Each region flagged ``unsure`` is cut from
@@ -13,8 +13,8 @@ the page's three files, unless the word detector read them too.  The second mode
 only kept beside the region.
 
 The second model is LightOnOCR-3 (Apache 2.0) unless told otherwise.  On 279 transcribed boxes, read again where doubt
-was over 0.5, words that fit nothing printed fell from 24,540 to 1,265, and the plain words read from 85.6% to 84.9%.
-On an L40S that adds 3.6 s to an ordinary page read in 3.0 s, and 7.7 s to a badly damaged one read in 4.4 s.
+was over 1.0, words that fit nothing printed fell from 24,540 to 3,592, and the plain words read from 85.6% to 84.9%.
+On an L40S that adds 1.5 s to an ordinary page read in 3.1 s.
 
 A region read again has ``second_read``: the model, how many of its words stayed, and the second model's text.  The text as
 it was is ``raw_text``, as for every fix, and a region that kept nothing has the status ``unconfirmed``.
@@ -297,7 +297,7 @@ def _finish(jp: Path) -> None:
 
 
 def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | None = None, scale: int | None = None,
-                shard=None, workers: int = 8, dry_run: bool = False, log_path=None) -> dict:
+                shard=None, workers: int = 32, dry_run: bool = False, log_path=None) -> dict:
     """Read every doubtful region (:func:`to_read`) under *site* again with *reader* (a
     :class:`~.recognizers.server.CropReader`) and rewrite their pages.  *images* is the run's ``--input-root``.
     Returns counts; the log has each page's, with ``read_s``: seconds with its regions in hand."""

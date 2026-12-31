@@ -1071,11 +1071,11 @@ ALTO strings are the ones being removed, a changed or blanked region keeps the r
 newspaper-ocr's own pixel ALTO is edited.
 
 **Reading doubtful regions again** (off unless asked for). On torn or blotted scans GLM-OCR can write fluent text that
-isn't printed. `run --unsure 0.75` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
+isn't printed. `run --unsure 1.0` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
 and `newspaper-ocr reread` reads those again with a second model, LightOnOCR-3, once GLM-OCR's server has stopped:
 
 ```bash
-newspaper-ocr run ... --outdir out/ --unsure 0.75
+newspaper-ocr run ... --outdir out/ --unsure 1.0
 newspaper-ocr reread --print-vllm-command                  # start the second model with it
 newspaper-ocr reread out/ --images pages/ --server http://localhost:8001/v1
 ```
@@ -1086,16 +1086,20 @@ nothing left has the status `unconfirmed`. Some real print goes too, mostly whol
 failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
 need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
 don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
-reading failed or a page was left alone; run it again to try those once more.
+page was left alone. About one reading in a hundred fails, which is only counted: those regions keep their text.
 
-Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
-damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
+It can be used on any scans, without sorting out the damaged ones first: ordinary pages have few flagged regions, and
+choosing single regions by their doubt found more unsupported words than choosing pages with many of them. On one L40S, 600 ordinary Negro World
+pages took 3.1 s each to read, and reading again added this (starting the second model takes about 2.5 minutes more):
 
-| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,540 before) |
+| `--unsure` | regions read again | added per page | words that fit nothing printed, 279 test boxes (24,540 before) |
 |---|---|---|---|
-| 0.5 | 3.6 s | 7.7 s | 1,265 |
-| 0.75 | 3.2 s | 7.2 s | 1,499 |
-| 1.0 | 2.6 s | 5.6 s | 3,592 |
+| 0.75 | 11.8% | 2.1 s | 1,499 |
+| 1.0 | 8.2% | 1.5 s | 3,592 |
+
+Between the two, more of what goes is real print or a misread word: of the ten regions that lost most, three held mostly
+real print and two were invented. Badly damaged pages have about three times as many flagged regions and take longer.
+`reread --unsure` sets another limit than the run's, so one run can be tried with several.
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 
