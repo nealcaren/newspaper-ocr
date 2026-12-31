@@ -13,9 +13,9 @@ A scheme page goes through them in two phases, around word placement:
 **After words**, for the rules that need to know what docTR saw:
 
 6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags (:func:`doubts`) and ``overfull`` (:func:`overfull`), which change no text
-8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the
-   ALTO, so it runs last)
+7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO)
+9. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.

@@ -462,3 +462,36 @@ def test_a_repeated_list_that_docTR_read_is_not_called_counting():
                         repeats=True)["json"]["regions"]
     assert sum("101 102" in r["text"] for r in regs) == 1                    # one copy went, as print read twice
     assert ["repeat"] in [r.get("fixes") for r in regs] and not any("counted" in r.get("flags", []) for r in regs)
+
+
+def _row(text, x0, y0):
+    return _words(text, x0, y0, 30)
+
+
+def test_short_numbers_stay_on_their_own_lines():
+    det = _row("Lots 1 2 3 4 5", 20, 60) + _row("6 7 8 9 10", 20, 90)
+    text = "Lots 1 2 3 4 5\n6 7 8 9 10 " + " ".join(map(str, range(11, 101)))
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 300, 200)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    assert [[w[4] for w in ln] for ln in out["words"]["regions"][0]["lines"]] == [["Lots", *"12345"], [*"6789", "10"]]
+    assert out["alto"].count("<TextLine") == 2
+
+
+def test_the_copy_that_counted_on_is_not_the_better_one():
+    det = _row("Lots 1 2 3 4 5 6 7 8 9 10", 20, 60) + _row("SOLD AT AUCTION", 20, 90)
+    arts = [[_r("article", 10, 50, 500, 120)], [_r("article", 10, 50, 495, 120)]]
+    lots = "Lots " + " ".join(map(str, range(1, 11)))
+    reads = {(0, 0): Read(lots + "\nSOLD AT AUCTION"), (1, 0): Read(lots + " " + " ".join(map(str, range(11, 101))) + "\nSOLO IN ACTION")}
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == lots + "\nSOLD AT AUCTION"
+
+
+@pytest.mark.parametrize("numbers, missed", [(range(1, 100), (15, 45, 75)), (range(100, 180), range(170, 180)),
+                                             (range(100, 180), (140,))])
+def test_a_printed_list_docTR_nearly_read_stays(numbers, missed):
+    text = " ".join(map(str, numbers))
+    det = [DetWord(20 + 45 * (k % 15), 60 + 30 * (k // 15), 50 + 45 * (k % 15), 80 + 30 * (k // 15), 0.9, str(n))
+           for k, n in enumerate(numbers) if n not in missed]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
+                       Det(det), messages=True, repeats=True)
+    assert out["json"]["regions"][0]["text"] == text and "counted" not in out["json"]["regions"][0].get("flags", [])

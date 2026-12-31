@@ -347,8 +347,9 @@ _BEFORE_NUMBER = re.compile(r"[(\[]?(?:nos?\.?|[$£¢#])", re.IGNORECASE)
 
 
 def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
-    """The runs of :func:`counted` that the word detector didn't read: at most a tenth of their numbers of three figures or
-    more, and not a gap of a few in a list it did read.  Print the model counted on from stays, and what it counted up to:
+    """The runs of :func:`counted` that the word detector didn't read: at most a tenth of their numbers, and of those of
+    three figures or more (on written pages nothing says whether it read the shorter ones); a small gap in a list it did
+    read stays.  So does print the model counted on from, and what it counted up to:
 
     - every number the detector read, and near an end of the run those outside of it too
     - the first number after other print, unless it is 0 or 1 ("Published in 1900. 1901 1902 ..."; "No. 1. 2. 3. ...")
@@ -367,7 +368,8 @@ def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
         while a < z < len(at) and seen[z - 1]:
             z -= 1
         tall = [s for k, s in zip(at[a:z], seen[a:z]) if len(value(k)) >= 3]
-        if sum(tall) > 0.1 * len(tall) or len(at) - (z - a) > RUN_AWAY // 2 > z - a:   # a gap in a list it read
+        if (sum(tall) > 0.1 * len(tall) or sum(seen[a:z]) > 0.1 * (z - a)
+                or len(at) - (z - a) > RUN_AWAY // 2 > z - a):                         # a gap in a list it read
             before = j
             continue
         if not a and i > before and (int(value(i)) > 1 or _BEFORE_NUMBER.fullmatch(text[i - 1])):
