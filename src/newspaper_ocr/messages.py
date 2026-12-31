@@ -352,7 +352,7 @@ def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
 
     - every number the detector read, and near an end of the run those outside of it too
     - the first number after other print, unless it is 0 or 1 ("Published in 1900. 1901 1902 ..."; "No. 1. 2. 3. ...")
-    - the last number, bare, before a word ("... 89 90 DAYS")"""
+    - the last number, bare, before a word or sign ("... 89 90 DAYS", "... 90 % OFF")"""
     def value(k):
         return m[1] if (m := _COUNTED.fullmatch(text[k])) else ""
 
@@ -372,7 +372,7 @@ def _runaways(toks: list, text: list[str]) -> list[tuple[int, int]]:
             continue
         if not a and i > before and (int(value(i)) > 1 or _BEFORE_NUMBER.fullmatch(text[i - 1])):
             a = 1
-        if z == len(at) and text[at[-1]].isdigit() and j < len(text) and text[j][:1].isalpha():
+        if z == len(at) and text[at[-1]].isdigit() and j < len(text) and (text[j][:1].isalpha() or text[j][:1] in "%¢"):
             z -= 1
         before = j
         cut = [n for n in range(a, z) if not seen[n]]

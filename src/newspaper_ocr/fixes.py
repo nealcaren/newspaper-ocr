@@ -250,6 +250,10 @@ def _record_fix(r: dict, fix: str) -> None:
     r["fixes"] = r.get("fixes", []) + [fix]
 
 
+def _numbers_in_runs(words: list) -> int:
+    return sum(z - a for a, z in counted(words))
+
+
 def _trimmed_before(r: dict) -> bool:
     return "spill" in r.get("flags", []) or any(f.startswith("spill_trim") for f in r.get("fixes", []))
 
@@ -411,6 +415,8 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         changes.append(dict(region=i, kind=kind, text=r["text"]))
         _record_fix(r, kind)
         r["text"], r["status"], r["blanked_after"] = "", status, True
+        if "overfull" in r.get("flags", []):         # it holds nothing now
+            r["flags"] = [f for f in r["flags"] if f != "overfull"]
         words_doc["regions"][:] = [x for x in words_doc["regions"] if x.get("i") != i]
         nonlocal alto
         if strings:
@@ -493,7 +499,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             _record_fix(r, "message")
             before = r["text"].split()
             r["text"] = verdict.drop_tokens(r["text"], gone)
-            if counted(before) and not counted(r["text"].split()):       # what stands beside it is often made up too
+            if _numbers_in_runs(before) > _numbers_in_runs(r["text"].split()):       # what stands beside it is often made up too
                 r["flags"] = [f for f in r.get("flags", []) if f not in ("counted", "overfull")] + ["counted"]
             flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
             drop = {flat[x] for k in gone for x in wtoks[k][0]}

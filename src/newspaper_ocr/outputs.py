@@ -54,9 +54,11 @@ def _may_hold_message(region) -> bool:
 
 def _confirm_short_numbers(regions, detected) -> None:
     """In regions that count on for longer than print does, mark as anchored the numbers of one or two figures that the
-    detector read too, three or more of them in a row in both.  They are too short to be anchors, so nothing else tells
-    that they are printed; and with so many numbers invented their boxes say nothing."""
+    detector read too: three or more in a row in both (marks between them aside), or right after a word it also read
+    ("PAGE 1").  They are too short to be anchors, so nothing else tells that they are printed.  With so many numbers
+    invented their boxes are often wrong, so they get the detector's."""
     from difflib import SequenceMatcher
+    from newspaper_ocr.models import BBox
     from newspaper_ocr.word_geometry import lines_of
     for r in regions:
         ws = [w for ln in r.lines or [] for w in ln.words]
@@ -64,13 +66,15 @@ def _confirm_short_numbers(regions, detected) -> None:
             continue
         b = r.bbox
         seq = [d for ln in lines_of([d for d in detected if b.x0 <= (d.x0 + d.x1) / 2 <= b.x1
-                                     and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1]) for d in ln]
+                                     and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1]) for d in ln if verdict.norm_word(d.text)]
+        ws = [w for w in ws if verdict.norm_word(w.text)]
         mine, read = [verdict.norm_word(w.text) for w in ws], [verdict.norm_word(d.text) for d in seq]
         for m in SequenceMatcher(None, mine, read, autojunk=False).get_matching_blocks():
-            if sum(t.isdigit() for t in mine[m.a:m.a + m.size]) >= 3:
-                for w, t in zip(ws[m.a:m.a + m.size], mine[m.a:m.a + m.size]):
-                    if t.isdigit() and len(t) < 3:
-                        w.source, w.confidence = "anchor", 1.0
+            same = mine[m.a:m.a + m.size]
+            row = sum(t.isdigit() for t in same) >= 3
+            for k, (w, d, t) in enumerate(zip(ws[m.a:], seq[m.b:], same)):
+                if t.isdigit() and len(t) < 3 and (row or k and len(same[k - 1]) >= 3 and same[k - 1].isalpha()):
+                    w.source, w.confidence, w.bbox = "anchor", 1.0, BBox(*d.box)
 
 
 def _only(lines, keep):

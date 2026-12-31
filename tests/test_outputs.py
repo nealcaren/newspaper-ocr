@@ -2,6 +2,8 @@
 import json
 import re
 
+import pytest
+
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
@@ -147,9 +149,16 @@ def test_overfull_goes_by_the_text_that_is_left():
     assert reg["text"] == "NEWS" and "counted" in reg["flags"] and "overfull" not in reg["flags"]
 
 
-def test_short_numbers_docTR_read_stay():
+@pytest.mark.parametrize("text, printed, left", [
+    ("Lots " + " ".join(map(str, range(1, 101))), "Lots " + " ".join(map(str, range(1, 13))), None),
+    ("Lots " + " | ".join(map(str, range(1, 91))), "Lots 1 2 3 4 5 6", "Lots 1 | 2 | 3 | 4 | 5 | 6"),
+    ("PAGE " + " ".join(map(str, range(1, 81))), "PAGE 1", None),
+    ("Lots " + " ".join(map(str, range(1, 81))), "Lots 40 41", "Lots"),                      # by chance
+])
+def test_short_numbers_docTR_read_stay(text, printed, left):
     arts = [[_r("article", 10, 50, 800, 550)]]
-    text = "Lots " + " ".join(map(str, range(1, 101)))
-    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(text)},
-                       Det(_words("Lots " + " ".join(map(str, range(1, 13))), 20, 60)), messages=True)
-    assert out["json"]["regions"][0]["text"] == "Lots " + " ".join(map(str, range(1, 13)))
+    det = _words(printed, 20, 60)
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(text)}, Det(det), messages=True)
+    assert out["json"]["regions"][0]["text"].rstrip(" |") == (left or printed)
+    if not left:
+        assert [w[:2] for ln in out["words"]["regions"][0]["lines"] for w in ln] == [[d.x0, d.y0] for d in det]

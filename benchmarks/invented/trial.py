@@ -10,12 +10,12 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
-def _same(text, words, blocks):
-    """Whether words.json (its *words*) and a block of the ALTO hold *text*'s words, hyphenated ones as one."""
+def _same(text, words, block):
+    """Whether words.json (its *words*) and the region's *block* of the ALTO (none: no words) hold *text*'s words, hyphenated ones as one."""
     from newspaper_ocr.fixes import _word_tokens
     from newspaper_ocr.verdict import norm_word
     want = [norm_word(t) for t in text.split()]
-    return want == [norm_word(t) for _, t in _word_tokens(words)] and (not want or want in blocks)
+    return want == [norm_word(t) for _, t in _word_tokens(words)] and want == block
 
 
 def page(name):
@@ -40,11 +40,13 @@ def page(name):
             if r["status"] == "ok" and i in over]
     if not runs:
         return dict(page=name, overfull=full, cut=[], skipped=[])
-    blocks = [[verdict.norm_word(t.words[0].full or t.words[0].text) for t in b.tokens] for b in parse_alto(alto)]
+    block_of = {i: f"TB.{n + 1}" for n, i in enumerate(i for i, t in enumerate(was) if t.strip())}
+    blocks = {b.id: [verdict.norm_word(t.words[0].full or t.words[0].text) for t in b.tokens] for b in parse_alto(alto)}
     per = {r["i"]: [w for ln in r["lines"] for w in ln] for r in words["regions"]}
     cut = [dict(region=c["region"], left=doc["regions"][c["region"]]["text"][:600], was=was[c["region"]][:600],
                 gone=[len(was[c["region"]].split()), len(doc["regions"][c["region"]]["text"].split())],
-                agrees=_same(doc["regions"][c["region"]]["text"], per.get(c["region"], []), blocks))
+                agrees=_same(doc["regions"][c["region"]]["text"], per.get(c["region"], []),
+                             blocks.get(block_of[c["region"]], [])))
            for c in changes if "skipped" not in c and c["kind"] == "message"]
     return dict(page=name, overfull=full, cut=cut, skipped=[c for c in changes if "skipped" in c],
                 counts_left=sum(bool(messages.counted(r["text"].split())) for r in doc["regions"]))
@@ -56,7 +58,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     C = Counter()
     with open(a.out, "w") as f, ProcessPoolExecutor(a.procs) as ex:
-        for x in ex.map(page, Path(a.files).read_text().split("\n")[:-1], chunksize=40):
+        for x in ex.map(page, Path(a.files).read_text().splitlines(), chunksize=40):
             C["pages"] += 1
             C["pages with errors"] += "error" in x
             for k in ("overfull", "cut", "skipped"):

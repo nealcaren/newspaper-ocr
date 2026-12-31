@@ -66,6 +66,7 @@ def _count(a, z):
     ("Subscriptions $ " + " ".join(map(str, range(1, 101))), (), "Subscriptions $ 1"),
     (" ".join(map(str, range(1, 90))) + " $ 90 REWARD", (), "$ 90 REWARD"),
     (" ".join(map(str, range(1, 91))) + " DAYS SAME AS CASH", (), "90 DAYS SAME AS CASH"),
+    (" ".join(map(str, range(1, 91))) + " % OFF", (), "90 % OFF"),
     ("Page " + " ".join(map(str, range(21, 101))), (), "Page 21"),                     # just 80 numbers
     (_count(1, 100) + " " + _count(500, 600), (), ""),                                  # one run right after another
     ("| 1 | " + " | ".join(map(str, range(2, 101))) + " |", (), "| |"),
