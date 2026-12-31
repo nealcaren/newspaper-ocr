@@ -1003,9 +1003,9 @@ out with [a YOLOv8m](https://huggingface.co/NealCaren/newsprint-layout-yolov8m) 
 boxes that agents corrected, with its `weak_boxes`. It is downloaded when first used, at a fixed commit; on a machine
 without internet, run `hf download` there first as the error message says. It is a separate file under AGPL-3.0. On 30
 new pages it put more than one item in a box less often than the default (15% of items against 39%, with the settings
-above on for both), but on 47 Dangerous Press pages it missed a little more text (14.3% against 14.0%), it sometimes
-draws one box over several columns, and it calls more articles ads. So it isn't the default. Measured with
-`--join-boxes --read-mastheads`; use those with it.
+above on for both). But it more often draws one box over several columns, which can lose their text (18 of 357 other
+pages, against 3), and it calls more articles ads (2.7% against 0.3%). So it isn't the default. Use it with
+`--join-boxes --read-mastheads`.
 
 `--layout-model FILE.onnx` takes another YOLO model that has American Stories' labels; a file with other labels is
 refused. A YOLO checkpoint becomes such a file with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop
