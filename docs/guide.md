@@ -978,7 +978,8 @@ next to these two they added almost nothing.
 table or caption boxes, the smaller goes when 70% of it is inside the larger, which grows to take in what stuck out (not
 over the next column, nor over a third box). The smaller of two heading boxes goes when 80% of it is inside the larger.
 A box it takes out can be the one that showed how wide a column is, and the gap filled under it then comes out narrower or
-is lost: on 194 real pages that changed 2, and cut no words.
+is lost: on 194 real pages that changed 2 with each layout model,
+and cut no words.
 It changes the articles and crops, so crop shards must be made with the same value.
 
 **Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
@@ -1066,8 +1067,8 @@ A word stays if the second model read nearly the same in the same place, or if d
 a word. The second reading is in `second_read`; where words went, the text as it was is in `raw_text`, and a region with
 nothing left has the status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places. A
 failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
-need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
-don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
+need word positions (not `--no-words`), and those read with `mask_owned` or `mask_nested`, options since removed, can't be
+read again. A page whose three files don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
 reading failed or a page was left alone; run it again to try those once more.
 
 Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
