@@ -49,6 +49,13 @@ def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
     assert R.main(["check", str(rec)]) == 1
 
 
+def test_an_older_recording_with_a_setting_since_removed(rec):
+    meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
+    meta["settings"]["duplicates"] = "off"
+    (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert R.check(rec) == []
+
+
 def test_words_when_a_rule_blanks_more_or_less(rec, monkeypatch, capsys):
     calls = R._load(rec / "calls.json.gz")
     (rec / "calls.json.gz").unlink()                                    # as recorded at first: worked out again

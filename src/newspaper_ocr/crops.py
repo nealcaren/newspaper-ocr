@@ -161,10 +161,10 @@ NESTED_EDGE_INK = 0.005
 
 
 def _clean_edges(page, box, region) -> bool:
-    """Whether a heading's box cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
+    """Whether a small box (a page number's) cuts no print of the box around it (*region*), as far as its edges show.  Three blank rows
     must run together within 3 px of the top edge and of the bottom one.  Beside it a strip a third of its height (4 to
     24 px), wider than most gaps between letters, must be blank, as far as *region* goes.  Ink is
-    told from the paper by the heading's own contrast, so faded print counts; a heading too faint to tell, printed light
+    told from the paper by the box's own contrast, so faded print counts; a box too faint to tell, printed light
     on dark, or on a ground darker than the page's paper is never clean."""
     import numpy as np
     x0, x1 = max(0, box.x0), min(page.width, box.x1)
@@ -195,8 +195,10 @@ def _clean_edges(page, box, region) -> bool:
 
 def nested_furniture(page, region, others) -> list[tuple[int, int, int, int]]:
     """The boxes among *others* (regions of other articles) that are page numbers, running headers or mastheads inside
-    *region*, itself one of these: each is read from its own crop, so *region*'s would read it a second time.  Only one
+    *region*, itself one of these (else none): each is read from its own crop, so *region*'s would read it a second time.  Only one
     whose edges are clear of print counts: blanking a box that cuts through a line or a word would lose it."""
+    if region.label not in FURNITURE:
+        return []
     b, out = region.bbox, []
     size = (b.x1 - b.x0) * (b.y1 - b.y0)
     for h in others:
@@ -235,8 +237,7 @@ def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
             if g.label == "article":
                 heads += [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in moved.get(id(g), ())
                           if not any(h is x for x in art)]
-            if g.label in FURNITURE:
-                heads += nested_furniture(page, g, (h for other in articles if other is not art for h in other))
+            heads += nested_furniture(page, g, (h for other in articles if other is not art for h in other))
             others = [(h.bbox.x0, h.bbox.y0, h.bbox.x1, h.bbox.y1) for h in every if h is not g]
             out.append(Crop(i, j, g, kind(g.label), crop_jpeg(page, (b.x0, b.y0, b.x1, b.y1), pad, heads,
                                                                 neighbours=others)))

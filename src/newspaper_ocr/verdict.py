@@ -232,6 +232,7 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
         for i, k in find_spills(regs).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
 
+
 @dataclass
 class Verdict:
     """What a region goes into the page's files with."""

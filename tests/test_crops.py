@@ -118,6 +118,8 @@ def test_nested_furniture_leaves_what_it_could_harm():
     assert A.nested_furniture(page, body, [_r("page_number", 105, 300, 395, 315)]) == []     # its edge cuts the line
     assert A.nested_furniture(page, body, [_r("page_number", 105, 60, 395, 130)]) == []      # half outside
     assert A.nested_furniture(page, body, [_r("article", 105, 300, 395, 330)]) == []      # not furniture
+    for outer in ("article", "table", "cartoon_or_advertisement", "headline"):            # nor inside furniture
+        assert A.nested_furniture(page, _r(outer, 100, 100, 400, 800), [_r("page_number", 105, 300, 395, 330)]) == []
     same = _r("masthead", 105, 298, 395, 332)                                             # a box no larger
     assert A.nested_furniture(page, same, [_r("page_number", 105, 300, 395, 330)]) == []
     dark = Image.new("RGB", (1000, 900), "black")                                        # white print on black

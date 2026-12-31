@@ -1347,7 +1347,7 @@ newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir batch_nc_foo_ver01_reocr/ --prof
     --server http://localhost:8000/v1 --shard 0/4 --log reocr-0.jsonl
 ```
 
-Text read twice through overlapping boxes is removed against the old ALTO. Each command reads one page at a time, so
+Text read twice through overlapping boxes is removed, as in `run`. Each command reads one page at a time, so
 run several shards beside one server to keep it busy, then `--skip-existing --copy-rest` once over the whole batch.
 Without `--server`, GLM-OCR runs in the same process. `--foreign-scripts` still works, for papers in other scripts.
 

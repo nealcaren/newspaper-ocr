@@ -10,7 +10,6 @@ from PIL import Image
 from newspaper_ocr import profiles as P
 from newspaper_ocr import runner
 from newspaper_ocr.detectors import as_yolo as Y
-from newspaper_ocr.models import BBox, Region
 
 AD = "cartoon_or_advertisement"
 LABELS = {v: k for k, v in Y.LAYOUT_CLASSES.items()}

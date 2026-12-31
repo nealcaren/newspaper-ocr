@@ -125,7 +125,7 @@ def _read(tmp_path, monkeypatch, **settings) -> Path:
     out = tmp_path / "out"
     s = runner.run([src / "page_01.png"], out, P.get("newsprint-2026", **settings), workers=0, detector=Layout(),
                    reader=Server(concurrency=2), words=Words())
-    assert s.counts == {"ok": 1}
+    assert s.counts == {"ok": 1} and s.dup_tokens == (3 if settings.get("repeats", True) else 0)
     return out
 
 
