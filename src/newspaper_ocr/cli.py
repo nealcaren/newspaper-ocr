@@ -726,9 +726,9 @@ def reread(site, images, server, model_id, prompt, unsure, concurrency, workers,
     except ServerFailing as e:
         raise click.ClickException(f"stopped: {e} (the pages done so far stay; run it again to go on)") from e
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
-    if reader.unanswered:
-        click.echo(f"{reader.unanswered} requests got no answer from {server}; run it again to try those regions", err=True)
-    if counts["errors"] or reader.unanswered:              # an answer cut off only leaves its region as it was
+    if counts["unanswered"]:
+        click.echo(f"{server} didn't answer for {counts['unanswered']} regions; run it again to try those", err=True)
+    if counts["errors"] or counts["unanswered"]:              # an answer cut off only leaves its region as it was
         sys.exit(1)
 
 

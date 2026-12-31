@@ -55,10 +55,9 @@ class SecondReader(ServerReader):
 
     def __init__(self, url: str = "http://localhost:8001/v1", model: str = "second-reader", prompt: str = "", **kw):
         super().__init__(url, model, prompt, **kw)
-        self.unanswered = 0                                # requests the server failed twice, unlike answers cut off
 
     def read(self, jpeg, scale=None):
-        """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else an error (a
+        """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else left out (a
         list with the same words in every line isn't a loop).  So is a loop inside markup, which can't be cut off."""
         cap = self.max_tokens_for(jpeg, scale)
         for limit in dict.fromkeys((cap, MAX_TOKENS)):
@@ -66,17 +65,10 @@ class SecondReader(ServerReader):
             loops = tail_loop(self.clean(text)), tail_loop(strip_html(self.clean(text)))
             if loops[0] or finish != "length" and not loops[1]:
                 return text, finish
-        return "", "error: cut off"
+        return "", "length"
 
     def _reread_band(self, crop, span, scale):
         return None
-
-    def _request(self, jpeg, max_tokens):
-        text, finish = super()._request(jpeg, max_tokens)
-        if finish and finish.startswith("error"):
-            with self._count:
-                self.unanswered += 1
-        return text, finish
 
     def _post(self, body):
         reply = super()._post(body)
@@ -315,7 +307,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
     from newspaper_ocr.runner import load_page
     from newspaper_ocr.verify import _alto, _same_words
     counts = dict(pages=0, pages_reread=0, regions=0, reread=0, failed=0, skipped=0, words=0, words_kept=0, blanked=0,
-                  errors=0)
+                  errors=0, unanswered=0)
     recent = RecentReads(reader.max_error_share)
     paths = shard_inputs([p for p in sorted(Path(site).rglob("*.json")) if not p.name.endswith(".words.json")], shard)
     ex = ThreadPoolExecutor(reader.concurrency)
@@ -354,7 +346,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
         rec.update(reread=len(done), failed=sum(bad), skipped=sum("skipped" in c for c in changes),
                    words=sum(r["second_read"]["of"] for r in done),
                    words_kept=sum(r["second_read"]["kept"] for r in done),
-                   blanked=sum(r["status"] == "unconfirmed" for r in done), _failed=[r.failed for r in got])
+                   blanked=sum(r["status"] == "unconfirmed" for r in done), unanswered=sum(r.failed for r in got), _failed=[r.failed for r in got])
         if done and not dry_run:                           # words and ALTO first, the page JSON last
             _write_page(jp, [(wp, json.dumps(words, ensure_ascii=False, separators=(",", ":"))), (ap, alto),
                              (jp, json.dumps(doc, ensure_ascii=False))])
@@ -377,7 +369,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
                 counts["pages"] += 1
                 counts["errors"] += "error" in rec
                 counts["pages_reread"] += rec.get("reread", 0) > 0
-                for k in ("regions", "reread", "failed", "skipped", "words", "words_kept", "blanked"):
+                for k in ("regions", "reread", "failed", "skipped", "words", "words_kept", "blanked", "unanswered"):
                     counts[k] += rec.get(k, 0)
                 for f in rec.pop("_failed", ()):
                     if recent.add(f):
