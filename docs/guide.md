@@ -1086,7 +1086,8 @@ nothing left has the status `unconfirmed`. Some real print goes too, mostly whol
 failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
 need word positions (not `--no-words`), and those read with `--mask-owned` can't be read again. A page whose three files
 don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
-page was left alone. About one reading in a hundred fails, which is only counted: those regions keep their text.
+page was left alone or the server didn't answer a request. About one reading in a hundred is cut off, which is only
+counted (`failed`): those regions keep their text.
 
 It can be used on any scans, without sorting out the damaged ones first: ordinary pages have few flagged regions, and
 choosing single regions by their doubt found more unsupported words than choosing pages with many of them. On one L40S, 600 ordinary Negro World

@@ -270,12 +270,16 @@ def test_the_command_says_what_is_wrong(tmp_path):
     assert r.exit_code == 2 and "unsure" in r.output
 
 
-def test_a_failed_reading_is_no_failed_run(monkeypatch, tmp_path):
+def test_an_answer_cut_off_is_no_failed_run_but_a_silent_server_is(monkeypatch, tmp_path):
     from click.testing import CliRunner
     from newspaper_ocr.cli import reread
     site = page(tmp_path)
-    monkeypatch.setattr(S, "SecondReader", lambda *a, **k: Fake("", fail=True))
-    r = CliRunner().invoke(reread, [str(site), "--images", str(tmp_path)])
+    run = lambda *a: CliRunner().invoke(reread, [str(site), "--images", str(tmp_path), *a])
+    r = run("--server", "http://127.0.0.1:9/v1")
+    assert r.exit_code == 1 and "1 failed" in r.output and "no answer" in r.output
+    monkeypatch.setattr(ServerReader, "_post", lambda self, body: dict(
+        choices=[dict(message=dict(content="The council met on"), finish_reason="length")]))
+    r = run()
     assert r.exit_code == 0 and "1 failed" in r.output
-    (site / "p.words.json").unlink()                       # a page left alone is one
-    assert CliRunner().invoke(reread, [str(site), "--images", str(tmp_path)]).exit_code == 1
+    (site / "p.words.json").unlink()                       # a page left alone
+    assert run().exit_code == 1

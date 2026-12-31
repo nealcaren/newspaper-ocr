@@ -55,6 +55,7 @@ class SecondReader(ServerReader):
 
     def __init__(self, url: str = "http://localhost:8001/v1", model: str = "second-reader", prompt: str = "", **kw):
         super().__init__(url, model, prompt, **kw)
+        self.unanswered = 0                                # requests the server failed twice, unlike answers cut off
 
     def read(self, jpeg, scale=None):
         """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else an error (a
@@ -69,6 +70,13 @@ class SecondReader(ServerReader):
 
     def _reread_band(self, crop, span, scale):
         return None
+
+    def _request(self, jpeg, max_tokens):
+        text, finish = super()._request(jpeg, max_tokens)
+        if finish and finish.startswith("error"):
+            with self._count:
+                self.unanswered += 1
+        return text, finish
 
     def _post(self, body):
         reply = super()._post(body)
