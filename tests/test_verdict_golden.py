@@ -180,7 +180,8 @@ def _by_raw(out: Path) -> dict:
     return {r.get("raw_text") or r["text"]: r for r in doc["regions"]}
 
 
-OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False)
+OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False,
+           repeats=False)
 needs_wordfreq = pytest.mark.skipif(not has_wordfreq(), reason="needs wordfreq")
 
 
@@ -192,7 +193,7 @@ def test_default_profile(tmp_path, monkeypatch):
     assert (r[FOREIGN]["status"], r[FOREIGN]["text"]) == ("foreign_script", "")
     assert (r[INVENTED]["status"], r[INVENTED]["text"]) == ("implausible", "")
     assert r[STRAY]["fixes"] == ["foreign_strip"] and "船" not in r[STRAY]["text"]
-    assert r[TABLE]["fixes"] == ["plain", "foreign_strip", "duplicates:n=3"] and r[BODY]["fixes"] == ["plain"]
+    assert r[TABLE]["fixes"] == ["plain", "foreign_strip", "repeat"] and r[BODY]["fixes"] == ["plain"]
     assert r[HEAD]["text"] == "BOXING INSTRUCTOR AT THE CLUB" and r[HEAD]["fixes"] == ["spill_trim:k=6"]
     assert (r[CHATTER]["status"], r[CHATTER]["text"]) == ("message", "")
     assert r[DESCRIBED]["text"] == DESCRIBED                                         # this rule is off
@@ -207,6 +208,20 @@ def test_every_rule_on(tmp_path, monkeypatch):
     r = _by_raw(out)
     assert (r[DESCRIBED]["status"], r[DESCRIBED]["text"]) == ("described", "")
     _compare("all_rules", out)
+
+
+@needs_wordfreq
+def test_only_one_rule_takes_a_double(tmp_path, monkeypatch):
+    """LoC's words are used only where `repeats` is off: each rule could take the copy the other left."""
+    for name, change, fix in (("a", dict(), "repeat"), ("b", dict(duplicates="off"), "repeat"),
+                              ("c", dict(repeats=False), "duplicates:n=3")):
+        (tmp_path / name).mkdir()
+        with monkeypatch.context() as m:
+            out = _read(tmp_path / name, m, **change)
+        _consistent(out)
+        r = _by_raw(out)
+        assert r[DOUBLED]["text"] == DOUBLED and "fixes" not in r[DOUBLED]           # the heading keeps its words
+        assert r[TABLE]["fixes"] == ["plain", "foreign_strip", fix] and DOUBLED not in r[TABLE]["text"]
 
 
 @needs_wordfreq

@@ -125,7 +125,7 @@
    "fixes": [
     "plain",
     "foreign_strip",
-    "duplicates:n=3"
+    "repeat"
    ]
   },
   {

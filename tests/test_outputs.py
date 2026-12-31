@@ -2,6 +2,7 @@
 import json
 import re
 
+import pytest
 from PIL import Image
 
 from newspaper_ocr.models import BBox, Region
@@ -96,3 +97,292 @@ def test_only_text_that_could_be_a_message_is_searched():
     for t in ("NEWS The image provided is too blurry to read.", "Ads [Image of a man in a suit]",
               "3. What is the purpose of this image? It serves as a visual guide."):
         assert possible(t.split())
+
+
+COLUMN = ["the council met on monday evening", "and heard reports from every ward",
+          "the mayor said that new lamps", "would be placed along main street"]
+
+
+def _column_page(inner_label, inner, extra=(), **kw):
+    """A column of an ad, and a box inside it on its rows *inner*, with rows *extra* of its own below."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    det += [w for k, row in enumerate(extra) for w in _words(row, 20, 60 + 30 * (len(COLUMN) + k))]
+    last = len(COLUMN) + len(extra) if extra else inner[-1] + 1
+    arts = [[_r("cartoon_or_advertisement", 10, 50, 500, 50 + 30 * len(COLUMN))],
+            [_r(inner_label, 10, 52 + 30 * inner[0], 500, 50 + 30 * last)]]
+    reads = {(0, 0): Read("\n".join(COLUMN)), (1, 0): Read("\n".join([COLUMN[k] for k in inner] + list(extra)))}
+    return page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), page_path="p.jpg", **kw)
+
+
+def _texts(out):
+    """Each region's words in the JSON, words.json, the ALTO and the layout."""
+    import html
+    blocks = [" ".join(html.unescape(a or b) for a, b in re.findall(r"""\bCONTENT=(?:"([^"]*)"|'([^']*)')""",
+                                                                    re.sub("<HYP[^>]*>", "", b)))
+              for b in re.findall(r"<TextBlock.*?</TextBlock>", out["alto"], re.S)]
+    return ([" ".join(r["text"].split()) for r in out["json"]["regions"]],
+            [" ".join(w[4] for ln in r["lines"] for w in ln) for r in out["words"]["regions"]], blocks,
+            [" ".join(w.text for ln in r.lines for w in ln.words) for r in out["layout"].regions])
+
+
+def test_print_two_regions_read_is_left_in_one():
+    whole = " ".join(COLUMN)
+    assert _texts(_column_page("article", [1, 2]))[0] == [whole, " ".join(COLUMN[1:3])]     # off: read twice
+    out = _column_page("article", [1, 2], repeats=True)
+    assert _texts(out) == ([whole, ""], [whole], [whole], [whole, ""]) and out["repeated"] == 12
+    gone = out["json"]["regions"][1]
+    assert (gone["status"], gone["fixes"], gone["raw_text"]) == ("repeat", ["repeat"], "\n".join(COLUMN[1:3]))
+
+
+def test_words_only_one_region_has_stay():
+    own = "tickets are for sale at the door"
+    out = _column_page("article", [3], [own], repeats=True)
+    whole = " ".join(COLUMN)
+    assert _texts(out) == ([whole, own],) + ([whole, own],) * 3 and out["json"]["regions"][1]["status"] == "ok"
+
+
+def test_a_heading_keeps_its_words():
+    out = _column_page("headline", [0], repeats=True)
+    rest = " ".join(COLUMN[1:])
+    assert _texts(out) == ([rest, COLUMN[0]],) + ([rest, COLUMN[0]],) * 3
+
+
+def test_a_heading_in_the_middle_of_a_line_does_not_break_it():
+    """Where the heading's words open a line of the other region, that region keeps its sentence whole."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    arts = [[_r("article", 10, 50, 500, 170)], [_r("headline", 10, 80, 205, 108)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts,
+                       {(0, 0): Read("\n".join(COLUMN)), (1, 0): Read("and heard reports")}, Det(det),
+                       page_path="p.jpg", repeats=True)
+    assert _texts(out)[0] == [" ".join(COLUMN), ""]
+
+
+def test_an_article_is_not_compared_with_its_own_heading():
+    """Its crop has the heading whited out, so the words it has there are printed twice."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    reads = {(0, 0): Read(COLUMN[0]), (0, 1): Read("\n".join(COLUMN))}
+    arts = [[_r("headline", 10, 50, 500, 82), _r("article", 10, 50, 500, 170)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), page_path="p.jpg", repeats=True)
+    assert _texts(out)[0] == [COLUMN[0], " ".join(COLUMN)] and out["repeated"] == 0
+
+
+def test_the_counts_and_the_layout_follow_the_files():
+    before, out = _column_page("article", [1, 2]), _column_page("article", [1, 2], repeats=True)
+    assert sum(before["sources"].values()) - sum(out["sources"].values()) == out["repeated"] == 12
+
+
+def _page_files(rows_by_region, statuses=None):
+    """The JSON, words.json and ALTO of regions over each other at the top left of a page: rows of (text, y)."""
+    from newspaper_ocr.formatters.alto import AltoFormatter
+    from newspaper_ocr.models import Line, PageLayout, Word
+    regs, js, wd = [], [], []
+    for i, rows in enumerate(rows_by_region):
+        lines, wl = [], []
+        for row, y in rows:
+            ws = [Word(BBox(20 + 60 * k, y, 74 + 60 * k, y + 20), t.rstrip("="), 1.0, "anchor")
+                  for k, t in enumerate(row.split())]
+            lines.append(Line(bbox=BBox(20, y, 500, y + 20), image=None, text=row, words=ws))
+        ends = [(a.words[-1], b.words[0]) for (row, _), a, b in zip(rows, lines, lines[1:]) if row.endswith("=")]
+        for a, b in ends:                            # "=": the word goes on in the next line
+            a.hyphen, b.hyphen, a.full, b.full = 1, 2, a.text + b.text, a.text + b.text
+        wl = [[[int(w.bbox.x0), int(w.bbox.y0), int(w.bbox.x1), int(w.bbox.y1), w.text, 100]
+               + ([w.full] if w.hyphen in (1, 2) else []) for w in ln.words] for ln in lines]
+        box = [10, rows[0][1] - 5, 510, rows[-1][1] + 25]
+        text = "\n".join(row for row, _ in rows)
+        regs.append(Region(bbox=BBox(*box), image=None, label="article", text=text.replace("=\n", ""), lines=lines))
+        js.append(dict(bbox=box, label="article", text=text.replace("=", "-"), status=(statuses or {}).get(i, "ok"), article=f"a{i}"))
+        wd.append(dict(i=i, lines=wl))
+    alto = AltoFormatter(units="pixel", file_name="p.jpg").format(
+        PageLayout(image=None, regions=regs, width=900, height=600))
+    return dict(regions=js), dict(regions=wd), alto
+
+
+def test_a_word_split_in_the_text_is_cut_whole():
+    """The text can have a word hyphenated across lines as its two halves, where the files have one word."""
+    from newspaper_ocr.fixes import fix_page
+    big = [(row, 60 + 30 * k) for k, row in enumerate(["the mayor of the city spoke Sec=", "ond of the ward men there"])]
+    small = big + [("tickets are for sale at the door", 120)]
+    doc, words, alto = _page_files([big + [("and " + COLUMN[3], 150), (COLUMN[2], 180)], small])
+    doc, words, alto, changes = fix_page(doc, words, alto, trim=False, repeats=True)
+    assert [c.get("skipped") for c in changes] == [None]
+    assert doc["regions"][1]["text"] == small[-1][0] and "Sec-\nond" in doc["regions"][0]["text"]
+    assert alto.count("HypPart") == 2 and len(words["regions"][1]["lines"]) == 1
+
+
+def test_a_failed_read_is_no_copy():
+    from newspaper_ocr.fixes import fix_page
+    big = [(row, 60 + 30 * k) for k, row in enumerate(COLUMN)]
+    doc, words, alto = _page_files([big, big[1:3]], {0: "looped"})
+    assert fix_page(doc, words, alto, trim=False, repeats=True)[3] == []
+
+
+def _read_page(rows, regions):
+    """The files of a page printed as *rows* (y: text, or (x, text)) and read as *regions* (label, article, box, text);
+    then checks that the files agree and that a second run changes nothing."""
+    import copy
+
+    from newspaper_ocr.fixes import fix_page
+    det = [DetWord(x + 60 * k, y, x + 54 + 60 * k, y + 20, 0.9, t) for y, row in rows.items()
+           for x, text in [row if isinstance(row, tuple) else (20, row)] for k, t in enumerate(text.split())]
+    arts, reads = {}, {}
+    for label, art, box, text in regions:
+        arts.setdefault(art, []).append(_r(label, *box))
+        reads[art, len(arts[art]) - 1] = Read(text)
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), [arts[k] for k in sorted(arts)], reads, Det(det),
+                       page_path="p.jpg", repeats=True)
+    js, words, alto, layout = _texts(out)
+    flat = lambda ts: [re.sub(r"\W", "", t).lower() for t in ts if t]
+    assert flat(js) == flat(words) == flat(alto) == flat(layout)
+    again = fix_page(copy.deepcopy(out["json"]), copy.deepcopy(out["words"]), out["alto"], trim=True, repeats=True)
+    assert again == (out["json"], out["words"], out["alto"], [])
+    return js
+
+
+SALE, COURT = "FOR SALE TODAY", "IN THE COURT OF COMMON PLEAS OF CLEARFIELD"
+CASES = {
+    "a word split over two boxes": (
+        {30: "WINTER STOCK CLEARANCE NOW", 60: "SAVE ONE thou-", 90: "sand dollars today"},
+        [("article", 0, (10, 25, 270, 85), "WINTER STOCK CLEARANCE NOW\nSAVE ONE thou-"),
+         ("article", 1, (10, 55, 210, 115), "SAVE ONE thousand dollars today"),
+         ("article", 2, (12, 56, 202, 114), "SAVE ONE thousand dollars today")],
+        ["WINTER STOCK CLEARANCE NOW SAVE ONE thou-", "thousand dollars today", ""]),
+    "a phrase printed above too": (
+        {30: SALE, 60: "NEW HOMES", 90: SALE, 120: "FOR RENT NEAR MAIN STREET OPEN DAILY"},
+        [("article", 0, (10, 25, 450, 145), f"{SALE}\nNEW HOMES\nFOR RENT NEAR MAIN STREET OPEN DAILY"),
+         ("article", 1, (10, 55, 210, 115), f"NEW HOMES\n{SALE}")],
+        [f"{SALE} NEW HOMES FOR RENT NEAR MAIN STREET OPEN DAILY", SALE]),
+    "one phrase can't be the copy of two": (
+        {30: "HOUSE FOR SALE BY OWNER CALL TODAY", 60: "HOUSE FOR SALE", 90: "FOR SALE BY OWNER CALL TODAY", 120: "END"},
+        [("article", 0, (10, 25, 450, 145), "HOUSE FOR SALE BY OWNER CALL TODAY\nEND"),
+         ("article", 1, (10, 55, 390, 115), "HOUSE FOR SALE\nFOR SALE BY OWNER CALL TODAY")],
+        ["HOUSE FOR SALE BY OWNER CALL TODAY END", "HOUSE FOR SALE FOR SALE BY OWNER CALL TODAY"]),
+    "words placed on the article's own heading": (
+        {30: "CIVIC NEWS", 60: "CITY COUNCIL MEETS", 120: "every Monday.", 150: "MORE REPORTS INSIDE"},
+        [("headline", 0, (10, 25, 210, 85), "CIVIC NEWS\nCITY COUNCIL MEETS"),
+         ("article", 0, (10, 25, 210, 145), "City council meets every Monday."),
+         ("table", 1, (10, 55, 210, 175), "CITY COUNCIL MEETS\nMORE REPORTS INSIDE")],
+        ["CIVIC NEWS CITY COUNCIL MEETS", "City council meets every Monday.", "MORE REPORTS INSIDE"]),
+    "a heading that is the larger box": (
+        {30: "AT THE NEW STORE", 60: "EVERY CUSTOMER CAN BUY NOW"},
+        [("headline", 0, (10, 25, 260, 85), "AT THE NEW STORE\nEVERY CUSTOMER CAN"),
+         ("cartoon_or_advertisement", 1, (10, 55, 320, 85), "EVERY CUSTOMER CAN BUY NOW")],
+        ["AT THE NEW STORE", "EVERY CUSTOMER CAN BUY NOW"]),
+    "a short number": (
+        {60: "PRICE WAS $30", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $36"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $30\nMORE NEWS BELOW")],
+        ["PRICE WAS $36", "PRICE WAS $30 MORE NEWS BELOW"]),
+    "a decimal point": (
+        {60: "PRICE WAS $3.00", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $300"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $3.00\nMORE NEWS BELOW")],
+        ["PRICE WAS $300", "PRICE WAS $3.00 MORE NEWS BELOW"]),
+    "a sign only one box has": (
+        {30: "BIG SALE TODAY", 60: "SAVE NOW 100 %"},
+        [("article", 0, (10, 25, 200, 85), "BIG SALE TODAY\nSAVE NOW 100"),
+         ("article", 1, (10, 55, 260, 85), "SAVE NOW 100 %")],
+        ["BIG SALE TODAY SAVE NOW 100", "%"]),
+    "a misread number beside a repeat": (
+        {60: "PRICE WAS $300", 90: "SALE ENDS TODAY", 120: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 115), "PRICE WAS $360\nSALE ENDS TODAY"),
+         ("article", 1, (10, 55, 210, 145), "PRICE WAS $300\nSALE ENDS TODAY\nMORE NEWS BELOW")],
+        ["SALE ENDS TODAY", "PRICE WAS $300 MORE NEWS BELOW"]),
+    "what one removal makes a repeat": (
+        {30: "BAKERY SPECIAL THIS WEEK ONLY", 60: "RED BLUE GREEN GOLD BLACK", 90: (140, "CASH SALES ONLY")},
+        [("article", 0, (10, 20, 320, 85), "BAKERY SPECIAL THIS WEEK ONLY\nRED BLUE"),
+         ("article", 1, (10, 55, 320, 85), "RED BLUE GREEN GOLD BLACK"),
+         ("article", 2, (135, 55, 320, 115), "GREEN GOLD BLACK\nCASH SALES ONLY")],
+        ["BAKERY SPECIAL THIS WEEK ONLY RED BLUE", "", "GREEN GOLD BLACK CASH SALES ONLY"]),
+    "a split word the text has in two": (
+        {30: "Huge winter clearance", 60: "Save one thou-", 90: "sand dollars today", 120: "Extra words here",
+         150: "More news below"},
+        [("article", 0, (10, 25, 240, 180), "Huge winter clearance\nSave one thou-\nsand dollars today\nMore news below"),
+         ("article", 1, (10, 55, 240, 145), "Save one thou-\nsand dollars today\nExtra words here")],
+        ["Huge winter clearance Save one thou- sand dollars today More news below", "Extra words here"]),
+    "the same phrase higher up is no copy": (
+        {30: "NEW HOMES FOR SALE", 60: "NEW HOMES", 90: "FOR SALE", 120: "OPEN HOUSE SATURDAY AND SUNDAY"},
+        [("article", 0, (10, 25, 330, 145), "NEW HOMES FOR SALE\nNEW HOMES\nOPEN HOUSE SATURDAY AND SUNDAY"),
+         ("article", 1, (10, 55, 210, 115), "NEW HOMES\nFOR SALE")],
+        ["NEW HOMES FOR SALE NEW HOMES OPEN HOUSE SATURDAY AND SUNDAY", "FOR SALE"]),
+    "two words the detector ran together": (
+        {30: "SPECIAL NOTICE FOR SHOPPERS", 60: "WE ARE NOTOPEN TODAY"},
+        [("article", 0, (10, 25, 320, 85), "SPECIAL NOTICE FOR SHOPPERS\nWE ARE OPEN TODAY"),
+         ("article", 1, (10, 55, 320, 85), "WE ARE NOT OPEN TODAY")],
+        ["SPECIAL NOTICE FOR SHOPPERS WE ARE OPEN TODAY", "NOT"]),
+    "a heading printed again further down": (
+        {30: "LEGAL NOTICES", 60: COURT, 90: "Smith against Jones for debt", 120: COURT, 150: "Brown against Green for land"},
+        [("headline", 0, (10, 55, 560, 85), COURT),
+         ("cartoon_or_advertisement", 1, (10, 20, 560, 175),
+          f"LEGAL NOTICES\n{COURT}\nSmith against Jones for debt\n{COURT}\nBrown against Green for land")],
+        [COURT, f"LEGAL NOTICES Smith against Jones for debt {COURT} Brown against Green for land"]),
+    "a percent sign set close to its number": (
+        {30: "SPECIAL OFFERS", 60: "SAVE 50"},
+        [("article", 0, (10, 25, 150, 85), "SPECIAL OFFERS\nSAVE 50"),
+         ("article", 1, (10, 55, 150, 85), "SAVE 50 %")],
+        ["SPECIAL OFFERS SAVE 50", "%"]),
+    "one word read as two": (
+        {30: "EVENING SPECIALS", 60: "OPEN TONIGHT ONLY"},
+        [("article", 0, (10, 25, 210, 85), "EVENING SPECIALS\nOPEN TONIGHT ONLY"),
+         ("article", 1, (10, 55, 210, 85), "OPEN TO NIGHT ONLY")],
+        ["EVENING SPECIALS OPEN TONIGHT ONLY", ""]),
+    "pounds and dollars": (
+        {60: "PRICE WAS £50", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS £50\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS £50 MORE NEWS BELOW"]),
+    "a leading decimal point": (
+        {60: "PRICE WAS $.50", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS $.50\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS $.50 MORE NEWS BELOW"]),
+    "a cent sign": (
+        {60: "PRICE WAS 50¢", 90: "MORE NEWS BELOW"},
+        [("headline", 0, (10, 55, 210, 85), "PRICE WAS $50"),
+         ("article", 1, (10, 55, 210, 115), "PRICE WAS 50¢\nMORE NEWS BELOW")],
+        ["PRICE WAS $50", "PRICE WAS 50¢ MORE NEWS BELOW"]),
+    "a sign between numbers": (
+        {30: "SALE ENDS SOON", 60: "ALL LOTS 50 × 100"},
+        [("article", 0, (10, 25, 200, 85), "SALE ENDS SOON\nALL LOTS 50"),
+         ("article", 1, (10, 55, 320, 85), "ALL LOTS 50 × 100")],
+        ["SALE ENDS SOON ALL LOTS 50", "× 100"]),
+    "half a word that stayed": (
+        {30: (320, "SALE"), 60: "BEST PRICES EVER NEW CARS HERE", 90: "ACT TODAY AND SAVE ONE thou-",
+         120: (200, "sand dollars today")},
+        [("article", 0, (195, 25, 380, 115), "SALE\nNEW CARS HERE\nSAVE ONE thou-"),
+         ("article", 1, (195, 55, 380, 145), "NEW CARS HERE\nSAVE ONE thou-\nsand dollars today"),
+         ("article", 2, (10, 55, 320, 115), "BEST PRICES EVER NEW CARS\nACT TODAY AND SAVE ONE")],
+        ["SALE HERE", "thou- sand dollars today", "BEST PRICES EVER NEW CARS ACT TODAY AND SAVE ONE"]),
+    "a slogan again under the headlines": (
+        {30: "CLEARANCE SALE", 60: "EVERYTHING MUST GO", 90: "LAST DAY TODAY", 120: "Everything must go before closing."},
+        [("headline", 0, (10, 25, 210, 85), "CLEARANCE SALE\nEVERYTHING MUST GO"),
+         ("headline", 0, (10, 85, 210, 115), "LAST DAY TODAY"),
+         ("article", 1, (10, 85, 320, 145), "LAST DAY TODAY\nEverything must go before closing.")],
+        ["CLEARANCE SALE EVERYTHING MUST GO", "LAST DAY TODAY", "Everything must go before closing."]),
+    "a word that looks like an ALTO attribute": (
+        {60: 'BUY ITEM ID="123"', 90: "MORE NEWS BELOW", 120: "LOCAL EVENTS LISTED"},
+        [("article", 0, (10, 55, 240, 145), 'BUY ITEM ID="123"\nLOCAL EVENTS LISTED'),
+         ("article", 1, (10, 55, 240, 115), 'BUY ITEM ID="123"\nMORE NEWS BELOW')],
+        ['BUY ITEM ID="123" LOCAL EVENTS LISTED', "MORE NEWS BELOW"]),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_no_print_is_lost_and_a_second_run_changes_nothing(case):
+    rows, regions, want = CASES[case]
+    assert _read_page(rows, regions) == want
+
+
+def test_words_missing_from_a_file_are_no_copy():
+    from newspaper_ocr.fixes import fix_page
+    row, rest = "bridge bonds today", ("local news below", 90)
+    doc, words, alto = _page_files([[(row, 60), rest], [(row, 60)]])
+    doc["regions"][0]["text"], words["regions"][0]["lines"][:1] = rest[0], []
+    doc, words, alto, changes = fix_page(doc, words, alto, trim=False, repeats=True)
+    assert [r["text"] for r in doc["regions"]] == [rest[0], row] and [c["region"] for c in changes] == [0]
+
+
+def test_repeats_stay_without_a_word_detector():
+    arts = [[_r("article", 10, 50, 500, 170)], [_r("article", 10, 80, 500, 140)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT), (1, 0): Read(TEXT)}, None,
+                       repeats=True)
+    assert [r["text"] for r in out["json"]["regions"]] == [TEXT, TEXT] and "repeated" not in out
