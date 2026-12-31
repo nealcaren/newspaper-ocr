@@ -88,6 +88,9 @@ def _cut_counting(layout, detected, regions: list[dict]) -> None:
         read = [t for ln in lines_of([d for d in detected if _inside(d, box)]) for d in ln if (t := norm(d.text))]
         mine = [(w, t) for w in words if (t := norm(w.text))]
         first = {id(toks[i].words[0]) for i, _ in _messages.counted([t for _, t in tokens])}
+        for w, t in mine:                               # read anywhere in the region: it may be lined up with another 1
+            if id(w) in first and t in read:
+                w.wc = 1.0
         for m in SequenceMatcher(None, [t for _, t in mine], read, autojunk=False).get_matching_blocks():
             same = mine[m.a:m.a + m.size]
             row = sum(t.isdigit() for _, t in same) >= 3

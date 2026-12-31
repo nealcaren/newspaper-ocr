@@ -536,6 +536,7 @@ def test_numbers_beside_a_run_and_a_picture_note_stay():
 
 @pytest.mark.parametrize("text, seen, left", [
     ("PAGE " + " ".join(map(str, range(1, 101))), "PAGF 1", "PAGE 1"),                 # the word before it misread
+    ("VOL. 1 PAGE " + " ".join(map(str, range(1, 101))), "VOL. I PAGF 1", "VOL. 1 PAGE 1"),       # and another 1
     (" ".join(f"{n}." for n in range(1, 101)), "1.", "1."),                            # nothing before it
     (" ".join(f"{n}." for n in range(1, 101)), "7.", ""),                              # a speck further on is no print
     (" ".join(f"{n}." for n in range(1, 11)) + " " + " ".join(map(str, range(11, 101))) + " [picture of a man]",
