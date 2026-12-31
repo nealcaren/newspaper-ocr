@@ -56,6 +56,11 @@ for i, image in enumerate(page_images("issue.pdf", rotate=90)):
 `page_images` also takes `pages=` to select a subset (zero-based) and
 `prefer_embedded=False` to always render.
 
+## Image Input
+
+Any image Pillow opens, turned into 8-bit RGB. 16-bit scans are scaled to 8 bits (also when the scanner used only 10, 12
+or 14 of the 16), and transparent parts become white, like paper.
+
 ## Phase 1: Layout
 
 Four detection backends, a way to combine two of them, plus battle-tested

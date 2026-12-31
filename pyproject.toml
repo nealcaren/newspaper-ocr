@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Text Processing :: General",
 ]
 dependencies = [
-    "pillow>=10.0",
+    "pillow>=10.1",
     "opencv-python-headless>=4.8",
     "onnx>=1.14",
     "onnxruntime>=1.16",

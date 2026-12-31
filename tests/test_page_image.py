@@ -1,0 +1,96 @@
+"""Pages Pillow's convert("RGB") spoils: 16-bit scans and transparent images."""
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from newspaper_ocr import Pipeline
+from newspaper_ocr import profiles
+from newspaper_ocr.page_image import to_rgb
+from newspaper_ocr.runner import PageRef, load_page
+
+GRAY = np.array([[0, 60, 128, 200, 255]] * 8, np.uint8)          # ink to paper
+
+
+def _saved(im, fmt, **kw):
+    b = io.BytesIO()
+    im.save(b, fmt, **kw)
+    return b.getvalue()
+
+
+def _open(im, fmt, **kw):
+    return Image.open(io.BytesIO(_saved(im, fmt, **kw)))
+
+
+def _same(im, want=GRAY):
+    assert im.mode == "RGB"
+    assert np.abs(np.asarray(im).astype(int) - want[..., None]).max() <= 1
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "TIFF", "JPEG2000"])
+@pytest.mark.parametrize("bits", [8, 10, 12, 14, 16])
+def test_a_16_bit_scan_keeps_its_greys(fmt, bits):
+    a = (GRAY / 255 * (2 ** bits - 1)).round().astype(np.uint16)
+    _same(to_rgb(_open(Image.fromarray(a), fmt)))
+
+
+def test_a_16_bit_page_with_no_pure_white_keeps_its_brightness():
+    paper = to_rgb(Image.fromarray(np.full((4, 4), 0xC000, np.uint16)))
+    assert paper.getpixel((0, 0)) == (191, 191, 191)
+
+
+@pytest.mark.parametrize("dtype", [np.int32, ">u2"])
+def test_the_other_16_bit_modes(dtype):
+    a = (GRAY.astype(np.uint16) * 257).astype(dtype)
+    im = Image.fromarray(a) if dtype is np.int32 else Image.frombytes("I;16B", GRAY.shape[::-1], a.tobytes())
+    _same(to_rgb(im))
+
+
+def test_a_16_bit_tiff_whose_zero_is_white():
+    a = (255 - GRAY).astype(np.uint16) * 257
+    _same(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "LA"])
+def test_transparent_paper_is_white(mode):
+    a = np.zeros((8, 5, 4), np.uint8)
+    a[:, 0, 3] = 255                                             # black ink on nothing
+    _same(to_rgb(_open(Image.fromarray(a).convert(mode), "PNG")), np.array([[0, 255, 255, 255, 255]] * 8))
+
+
+@pytest.mark.parametrize("mode", ["P", "L", "RGB", "1"])
+def test_one_colour_marked_transparent_is_white(mode):
+    im = Image.fromarray(np.array([[0, 255, 255, 0]] * 8, np.uint8)).convert("1")
+    im = im.convert("L").point(lambda v: 10 if v else 200).convert(mode) if mode != "1" else im
+    clear = {"P": im.getpixel((1, 0)), "L": 10, "RGB": (10, 10, 10), "1": 0}[mode]
+    out = np.asarray(to_rgb(_open(im, "PNG", transparency=clear)))[0, :, 0].tolist()
+    assert out == ([255] * 4 if mode == "1" else [200, 255, 255, 200])
+
+
+def test_a_page_whose_alpha_is_all_zero_is_not_hidden():
+    a = np.dstack([GRAY, GRAY, GRAY, np.zeros_like(GRAY)])
+    _same(to_rgb(Image.fromarray(a)))
+
+
+@pytest.mark.parametrize("mode", ["RGB", "L", "CMYK", "1"])
+def test_other_images_are_converted_as_before(mode):
+    im = Image.fromarray(GRAY).convert(mode)
+    assert np.array_equal(to_rgb(im), im.convert("RGB"))
+
+
+def test_both_ways_of_reading_load_them(tmp_path):
+    data = _saved(Image.fromarray(GRAY.astype(np.uint16) * 257), "PNG")
+    path = tmp_path / "page.png"
+    path.write_bytes(data)
+    p = profiles.get("newsprint-2026")
+    for im in (Pipeline._load_image(path), Pipeline._load_image(Image.open(path)), load_page(path, p),
+               load_page(PageRef("page.png", data), p), load_page(Image.open(path), p)):
+        _same(im)
+
+
+def test_an_rgb_page_with_a_transparent_colour_goes_through_the_pipelines_loader():
+    im = Image.new("RGB", (4, 4), (10, 10, 10))
+    im.putpixel((3, 3), (90, 90, 90))
+    im = _open(im, "PNG", transparency=(10, 10, 10))
+    assert Pipeline._load_image(im).getpixel((0, 0)) == (255, 255, 255)
