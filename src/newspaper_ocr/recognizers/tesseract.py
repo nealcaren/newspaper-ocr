@@ -9,15 +9,10 @@ import numpy as np
 from newspaper_ocr.models import Line, ReadWord, Region
 from newspaper_ocr.print_size import DEFAULT_TARGET, TARGET, enlarge, scale_for
 from newspaper_ocr.recognizers.base import LineRecognizer
-from newspaper_ocr.stray_marks import join_words
 
 
 # Bundled tessdata directory (ships with the package)
 _BUNDLED_TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
-
-# Word boxes instead of plain text.  Not the "tsv" config file: a tessdata folder of one's own has none.
-_TSV = ["-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=0"]
-
 
 def region_input(region: Region, model: str, upscale: bool) -> tuple[np.ndarray, float]:
     """The region's crop in grey, enlarged when its print is small (see print_size), and the scale."""
@@ -27,7 +22,7 @@ def region_input(region: Region, model: str, upscale: bool) -> tuple[np.ndarray,
 
 
 def set_words(region: Region, tsv: str, scale: float) -> None:
-    """Fill *region*'s ``read_words``, text and confidence from Tesseract's TSV of its crop."""
+    """Fill *region*'s ``read_words`` from Tesseract's TSV of its crop, read at *scale*."""
     region.read_words = []
     for row in tsv.splitlines():
         f = row.split("\t", 11)
@@ -37,7 +32,6 @@ def set_words(region: Region, tsv: str, scale: float) -> None:
         x, y = x + region.bbox.x0, y + region.bbox.y0
         region.read_words.append(ReadWord((x, y, x + max(w, 1), y + max(h, 1)), f[11].strip(), float(f[10]),
                                           (int(f[2]), int(f[3]), int(f[4]))))
-    region.text = join_words(region.read_words)
 
 
 class TesseractRecognizer(LineRecognizer):
@@ -90,8 +84,8 @@ class TesseractRecognizer(LineRecognizer):
                 "  Ubuntu: apt install tesseract-ocr"
             )
 
-    def _build_cmd(self, image_path: str, psm: str) -> list[str]:
-        cmd = ["tesseract", image_path, "stdout", "--psm", psm]
+    def _build_cmd(self, image_path: str, psm: str, out: str = "stdout") -> list[str]:
+        cmd = ["tesseract", image_path, out, "--psm", psm]
         if self.tessdata_dir:
             cmd.extend(["--tessdata-dir", self.tessdata_dir])
         cmd.extend(["-l", self.model])
@@ -112,10 +106,15 @@ class TesseractRecognizer(LineRecognizer):
         """Recognize all text in a region crop using Tesseract's internal line segmentation (psm 6)."""
         gray, scale = region_input(region, self.model, self.upscale)
         with tempfile.TemporaryDirectory() as d:
-            path = str(Path(d) / "region.png")
+            path, out = str(Path(d) / "region.png"), Path(d) / "read"
             cv2.imwrite(path, gray)
-            result = subprocess.run(self._build_cmd(path, "6") + _TSV, capture_output=True,
-                                    encoding="utf-8", errors="replace", timeout=60 * scale ** 2)
-        set_words(region, result.stdout, scale)
+            # the text and each word's box.  Not with the "tsv" config file: a tessdata folder of one's own (the
+            # bundled one) has none
+            cmd = self._build_cmd(path, "6", str(out))
+            subprocess.run([*cmd, "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"], capture_output=True, timeout=60 * scale ** 2)
+            text, tsv = (f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
+                         for f in (out.with_suffix(".txt"), out.with_suffix(".tsv")))
+        region.text = text.strip()
+        set_words(region, tsv, scale)
         region.confidence = 0.9 if region.text else 0.0
         return region

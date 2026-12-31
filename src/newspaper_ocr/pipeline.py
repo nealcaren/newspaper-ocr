@@ -476,7 +476,7 @@ class Pipeline:
             text = read.text or ""
             if (read.status == "ok" and not self._MATH.search(text)
                     and len(self._WORD.findall(text)) >= self.PICTURE_MIN_WORDS):
-                pic.text = text
+                pic.text, pic.read_words = text, read.read_words
         return layout
 
     #: A picture read is kept when at least this share of its words (3+
@@ -1217,6 +1217,7 @@ class Pipeline:
         read again on its own crop.  Its regions replace it only if they have at
         least as many words and pass word_geometry.replacement_ok against its
         text and the words detected inside it; otherwise it stays."""
+        from dataclasses import replace
         from newspaper_ocr.labels import PICTURE_LABELS
         from newspaper_ocr.word_geometry import _inside, replacement_ok
         W, H = layout.image.size
@@ -1239,6 +1240,8 @@ class Pipeline:
                 from newspaper_ocr.word_geometry import census_id
                 for x in sub.regions:
                     x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
+                    x.read_words = [replace(w, box=(w.box[0] + b.x0, w.box[1] + b.y0, w.box[2] + b.x0,
+                                                    w.box[3] + b.y0)) for w in x.read_words]
                     x.source, x.id = "census", census_id()
                     out.append(x)
                 if record is not None:

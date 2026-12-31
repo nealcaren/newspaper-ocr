@@ -1,4 +1,6 @@
+import os
 import shutil
+import subprocess
 
 import cv2
 import numpy as np
@@ -8,7 +10,7 @@ from PIL import Image
 from newspaper_ocr import print_size
 from newspaper_ocr.models import BBox, PageLayout, ReadWord, Region
 from newspaper_ocr.recognizers.tesseract import TesseractRecognizer, set_words
-from newspaper_ocr.stray_marks import drop_stray_marks, join_words
+from newspaper_ocr.stray_marks import _cut, drop_stray_marks
 
 TEXT = ["the council met on monday", "and heard seven reports from", "members of the committee on",
         "roads and bridges near town"]
@@ -57,7 +59,7 @@ def test_words_come_back_in_page_pixels():
     region = Region(bbox=BBox(100, 200, 300, 400), image=None, label="text")
     set_words(region, tsv, 3.0)
     assert region.read_words[0] == ReadWord((110, 220, 120, pytest.approx(220 + 20 / 3)), "one", 91.5, (1, 1, 1))
-    assert region.text == 'one\na"b'
+    assert [(w.text, w.line) for w in region.read_words[1:]] == [('a"b', (1, 1, 2))]
 
 
 def _page():
@@ -73,7 +75,7 @@ def _read(*words):
     """words: (text, x0, x1, confidence), all on one line."""
     r = Region(bbox=BBox(0, 0, 300, 200), image=None, label="text")
     r.read_words = [ReadWord((x0, 20, x1, 38), t, c, (1, 1, 1)) for t, x0, x1, c in words]
-    r.text = join_words(r.read_words)
+    r.text = " ".join(w[0] for w in words)
     return PageLayout(image=Image.fromarray(_page()), regions=[r])
 
 
@@ -101,6 +103,55 @@ def test_text_that_is_no_longer_tesseracts_words_is_left_alone():
     assert drop_stray_marks(layout).regions[0].text == "read again by another model"
 
 
+@pytest.mark.parametrize("text, marks, left", [
+    ("| one two", "|", "one two"),
+    ("one | two", "|", "one two"),
+    ("one\n|\ntwo", "|", "one\ntwo"),
+    ("one\n\n|\n\ntwo", "|", "one\n\ntwo"),
+    ("中华人民|共和国", "|", "中华人民共和国"),               # no space was there, none is added
+    ("|", "|", ""),
+])
+def test_cutting_a_word_leaves_the_rest_as_tesseract_wrote_it(text, marks, left):
+    i = text.index(marks)
+    assert _cut(text, [(i, i + len(marks))]) == left
+
+
+def test_a_dash_far_from_a_right_to_left_word_is_dropped():
+    layout = _read(("שלום", 200, 260, 95), ("—", 119, 124, 60))
+    assert drop_stray_marks(layout).regions[0].text == "שלום"
+
+
+def test_a_picture_read_again_keeps_its_word_boxes():
+    from newspaper_ocr import Pipeline
+    from newspaper_ocr.recognizers.base import LineRecognizer
+
+    class Reader(LineRecognizer):
+        mode = "region"
+
+        def recognize(self, line):
+            return line
+
+        def recognize_region(self, region):
+            if region.label == "text":                  # the second look at the empty picture
+                region.read_words = _read(*[(w, 20, 80, 95) for w in ("town", "council", "meeting")],
+                                          ("|", 99, 104, 60)).regions[0].read_words
+                region.text = "town council meeting |"
+            return region
+
+    class Boxes:
+        def detect(self, image):
+            return PageLayout(image=image, width=300, height=200, regions=[
+                Region(bbox=BBox(0, 0, 300, 200), image=image, label="image")])
+
+    def text(**kw):
+        pipe = Pipeline(detector=Boxes(), recognizer=Reader(), layout_processing=False, residual_ocr=False,
+                        read_pictures=True, picture_text_filter=False, **kw)
+        return pipe.analyze(Image.fromarray(_page())).regions[0].text
+
+    assert text() == "town council meeting"
+    assert text(stray_mark_filter=False) == "town council meeting |"
+
+
 @needs_tesseract
 @pytest.mark.parametrize("model", ["eng", "news_combo_fast"])          # the bundled model has a tessdata folder of its own
 def test_small_print_is_read_and_placed_on_the_page(model):
@@ -109,3 +160,47 @@ def test_small_print_is_read_and_placed_on_the_page(model):
     assert "council" in r.text and "bridges" in r.text
     word = next(w for w in r.read_words if w.text == "council")
     assert 0 < word.box[0] < word.box[2] < 560 and 10 < word.box[1] < word.box[3] < 60
+
+
+@needs_tesseract
+def test_a_region_away_from_the_corner_is_placed_where_it_is_printed():
+    def words(x, y):
+        r = _region(_print(1))
+        r.bbox = BBox(x, y, x + r.image.width, y + r.image.height)
+        TesseractRecognizer().recognize_region(r)
+        return r.read_words
+    for a, b in zip(words(0, 0), words(700, 300), strict=True):
+        assert b.text == a.text and b.box == pytest.approx([a.box[0] + 700, a.box[1] + 300, a.box[2] + 700, a.box[3] + 300])
+
+
+@needs_tesseract
+@pytest.mark.parametrize("backend", ["tesseract", "tesserocr"])
+def test_the_text_is_tesseracts_own(backend):
+    """Its spacing too: its word list puts spaces inside Chinese."""
+    if backend == "tesserocr":
+        pytest.importorskip("tesserocr")
+        from newspaper_ocr.recognizers.tesserocr_backend import TesserocrRecognizer as Recognizer
+    else:
+        Recognizer = TesseractRecognizer
+    langs = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True).stdout.split()
+    font = "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
+    if "chi_sim" not in langs or not os.path.exists(font):
+        pytest.skip("needs Tesseract's chi_sim and a Chinese font")
+    from PIL import ImageDraw, ImageFont
+    page = Image.new("L", (700, 90), 255)
+    ImageDraw.Draw(page).text((20, 20), "中华人民共和国中国人民银行", fill=0, font=ImageFont.truetype(font, 40))
+    r = _region(np.asarray(page))
+    Recognizer("chi_sim").recognize_region(r)
+    assert len(r.read_words) > 1
+    before = r.text
+    assert " " not in before
+    assert drop_stray_marks(PageLayout(image=page, regions=[r]), "chi_sim").regions[0].text == before
+
+
+@needs_tesseract
+def test_enlarging_can_be_turned_off(monkeypatch):
+    from newspaper_ocr.recognizers import tesseract
+    monkeypatch.setattr(tesseract, "scale_for", lambda *a: pytest.fail("measured"))
+    r = _region(_print(2))
+    TesseractRecognizer(upscale=False).recognize_region(r)
+    assert "council" in r.text

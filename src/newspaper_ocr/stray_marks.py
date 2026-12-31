@@ -15,7 +15,8 @@ On 72 held-out Dangerous Press pages this cut false text from 5.8 to 1.9 per
 1,000 words with ``eng`` and from 0.9 to 0.6 with ``news_combo_fast``.  On the
 tuning pages it lost about 1 good word in 20,000.  It drops some real punctuation that stands alone (41 of 236).  The
 ink and the type size are measured on the whole page: on single crops it lost
-20 times as many good words.
+20 times as many good words.  Only the dropped words are cut from Tesseract's
+text; its spacing stays, so scripts written without spaces are safe.
 """
 from __future__ import annotations
 
@@ -62,8 +63,8 @@ def _keep(words, pieces, h: float, cutoff: float) -> list[bool]:
     def beside(i, j):
         if not 0 <= j < len(words) or words[j].line != words[i].line or not _has_text(words[j].text):
             return False
-        a, b = (words[j], words[i]) if j < i else (words[i], words[j])
-        return b.box[0] - a.box[2] < 1.5 * h
+        a, b = words[i].box, words[j].box
+        return max(a[0] - b[2], b[0] - a[2]) < 1.5 * h        # either order: Hebrew runs right to left
 
     out = []
     for i, w in enumerate(words):
@@ -76,15 +77,34 @@ def _keep(words, pieces, h: float, cutoff: float) -> list[bool]:
     return out
 
 
-def join_words(words) -> str:
-    """Tesseract's plain text for *words*: a line per line, a blank line between paragraphs."""
-    out, last = [], None
+def _spans(text: str, words) -> list[tuple[int, int]] | None:
+    """Where each of *words* is in *text*; None unless the text is these words, in this order, and nothing else."""
+    spans, end = [], 0
     for w in words:
-        if last is not None:
-            out.append(" " if w.line == last else "\n" if w.line[:2] == last[:2] else "\n\n")
-        out.append(w.text)
-        last = w.line
-    return "".join(out)
+        start = text.find(w.text, end)
+        if start < 0 or text[end:start].strip():
+            return None
+        end = start + len(w.text)
+        spans.append((start, end))
+    return None if text[end:].strip() else spans
+
+
+def _cut(text: str, spans) -> str:
+    """*text* without *spans*, and without the space or the empty line each leaves."""
+    out, end = [], 0
+    for a, b in spans:
+        out += [text[end:a], "\0"]
+        end = b
+    lines = []
+    for line in ("".join(out) + text[end:]).split("\n"):
+        if "\0" in line:
+            line = re.sub(r" ?\0", "", line).strip()
+            if not line:
+                continue
+        elif not line.strip() and (not lines or not lines[-1].strip()):
+            continue                                    # the blank line after a paragraph that went
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def drop_stray_marks(layout: PageLayout, model: str = "") -> PageLayout:
@@ -92,21 +112,21 @@ def drop_stray_marks(layout: PageLayout, model: str = "") -> PageLayout:
 
     Regions whose text is no longer the words Tesseract placed are left alone.
     """
-    regions = [r for r in layout.regions if r.read_words and r.text == join_words(r.read_words)]
+    regions = [(r, s) for r in layout.regions if r.read_words and (s := _spans(r.text or "", r.read_words))]
     if not regions:
         return layout
     pieces = _ink_pieces(np.asarray(layout.image.convert("L")))
-    heights = [w.box[3] - w.box[1] for r in regions for w in r.read_words
+    heights = [w.box[3] - w.box[1] for r, _ in regions for w in r.read_words
                if sum(c.isalnum() for c in w.text) >= 3]
     h = float(np.median(heights)) if heights else DEFAULT_HEIGHT
     cutoff = CUTOFF.get(model, DEFAULT_CUTOFF)
-    for r in regions:
+    for r, spans in regions:
         keep = _keep(r.read_words, pieces, h, cutoff)
         if all(keep):
             continue
         r.text_primary = r.text_primary or r.text
+        r.text = _cut(r.text, [s for s, k in zip(spans, keep) if not k])
         r.read_words = [w for w, k in zip(r.read_words, keep) if k]
-        r.text = join_words(r.read_words)
         if not r.text:
             r.confidence = 0.0
     return layout

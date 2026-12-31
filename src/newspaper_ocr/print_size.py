@@ -1,8 +1,8 @@
 """How large the print in a crop is, and how far to enlarge it for Tesseract.
 
-Tesseract's line finder takes letters to be at least 10 px high.  Body type on a
-2,800 px newspaper page is about that size, and ``news_combo_fast`` then skips
-half of it: on 229 article blocks it returned 52% of the words, and 101% with
+Tesseract's line finder expects an x-height of 10 px or more by default.  Body
+type on a 2,800 px newspaper page is about that size: the lines come out cut
+loosely, and ``news_combo_fast`` skips half of them: on 229 article blocks it returned 52% of the words, and 101% with
 the print enlarged to the height in ``TARGET``.
 """
 from __future__ import annotations
@@ -22,8 +22,9 @@ MIN_PIECES = 20
 
 def ink_mask(gray: np.ndarray, window: int = 41) -> np.ndarray:
     """1 where a pixel is clearly darker than the paper around it."""
-    paper = cv2.blur(gray, (window, window)).astype(int)
-    return ((gray.astype(int) < paper - 14) & (gray < paper * .9)).astype(np.uint8)
+    paper = cv2.blur(gray, (window, window)).astype(np.int16)       # 16 bits: a page can be 100 megapixels
+    ink = gray.astype(np.int16)
+    return ((paper - ink > 14) & (10 * ink < 9 * paper)).astype(np.uint8)
 
 
 def x_height(gray: np.ndarray) -> float | None:

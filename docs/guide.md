@@ -351,7 +351,7 @@ Recognition backends with different speed/accuracy tradeoffs.
 | Backend | Mode | Speed | CER* | How it works |
 |---------|------|-------|------|-------------|
 | `tesseract` (eng) | line | ~106s | 9.0% | Stock Tesseract, LSTM sequence model |
-| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | **Bundled fine-tuned model** |
+| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | **Bundled fine-tuned model** (tight single-line crops) |
 | `tesseract` | region | ~38s | — | Subprocess per region, Tesseract's own line segmentation |
 | `tesserocr` | line | ~26s | — | C API bindings, no subprocess overhead |
 | `tesserocr` | region | ~25s | — | C API, region-level |
@@ -384,9 +384,9 @@ pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
 
 ### Small print (Tesseract)
 
-Tesseract takes letters to be at least 10 px high, and body type on a 2,800 px page is about that size. In region mode
+Tesseract's line finder expects an x-height of 10 px or more by default, and body type on a 2,800 px page is about that size. In region mode
 `tesseract` and `tesserocr` therefore measure each region's print and enlarge it, up to 3×, to an x-height of 28 px for
-`news_combo_fast` and 16 px for other models. Larger print is left as it is. On 229 article blocks from Dangerous Press
+`news_combo_fast` and 16 px for other models. Larger print, and a region with too little of it to measure (a short heading), is left as it is. On 229 article blocks from Dangerous Press
 pages, words that differ from GLM-OCR's read:
 
 | Model | As scanned | Enlarged |
@@ -755,9 +755,9 @@ shares the page's words and is kept. The original read stays in `text_primary`.
 
 ### Smudges and column rules (Tesseract)
 
-Tesseract reads specks, smudges and column rules as letters. In region mode each word it places is checked against the
-ink under it: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
-two words, or is a dash beside one; a word Tesseract is less than sure of is dropped when its ink is only a line or a speck. On
+Tesseract reads specks, smudges and column rules as letters. In region mode the words it
+places are checked: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
+two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`) is dropped when the ink under it is only a line or a speck. On
 72 pages this cut false text from 5.8 to 1.9 per 1,000 words with `eng` and from 0.9 to 0.6 with `news_combo_fast`, and
 lost about 1 good word in 20,000. It also drops some real punctuation that stands alone (41 of 236). The original read stays in
 `text_primary`; `Pipeline(stray_mark_filter=False)` turns it off.
