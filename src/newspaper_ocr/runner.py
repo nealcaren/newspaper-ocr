@@ -1200,8 +1200,8 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
     out = page_outputs(img, p.articles, by_key, page_words, article_ids=[f"{name}/a{i}" for i in range(len(p.articles))],
                        page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
                        file_name=file_name, alto_settings=profile.alto_settings(p.scale),
-                       describe=profile.blank_descriptions, messages=profile.messages)
-    return out, dup
+                       describe=profile.blank_descriptions, messages=profile.messages, repeats=profile.repeats)
+    return out, dup + out.pop("repeated", 0)
 
 
 def _finish_page(p, mine, profile, outdir, root, words, image_source="", alto_suffix=".alto.xml"):

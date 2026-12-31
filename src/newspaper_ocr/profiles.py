@@ -78,6 +78,7 @@ class Profile:
     # another layout model with American Stories' labels; each recorded only where it is set
     layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
+    repeats: bool = True                        # print two regions read left in one of them, as check-alto
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -207,10 +208,12 @@ PROFILES = {
     # 2026-12-30t: printed stars all stay where the model escaped them ("\*") or read an asterism as "*,*".
     # 2026-12-30u: a photograph described instead of read ("The image shows a street view ...") goes where docTR didn't
     # see it.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-30u"),
+    # 2026-12-31: print that two regions read is left in one of them, in all three files, as check-alto does for the ALTO;
+    # a heading keeps its words.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31"),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-30u", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31", furniture=True),
 }
 
 

@@ -312,15 +312,10 @@ def remove_messages(xml: str) -> tuple[str, list[dict]]:
     return (_rewrite(xml, blocks), log) if log else (xml, [])
 
 
-def remove_repeats(xml: str) -> tuple[str, list[dict]]:
-    """*xml* (an ALTO file's text) with text that overlapping blocks repeat written once.
-
-    Returns the new text and what went: one record per pair of blocks, with
-    the ``TextBlock`` that lost words (``block``), the one that has them
-    (``kept_in``), their number, their text, and whether the whole block went.
-    A file with nothing repeated comes back as it was, byte for byte.
-    """
-    blocks = parse_alto(xml)
+def mark_repeats(blocks: list[_Block], heads=frozenset()) -> list[dict]:
+    """Marks the tokens of *blocks* (:func:`parse_alto`) that overlapping blocks repeat as gone from one of them, and
+    returns :func:`remove_repeats`' records.  *heads* are the IDs of blocks that are headings, where that is known: a
+    heading keeps the words it shares with a block that isn't one, so that an article keeps its headline."""
     widths = sorted((b.box[2] - b.box[0], len(b.tokens)) for b in blocks if b.tokens)
     half, seen, column = sum(n for _, n in widths) / 2, 0, 0.0
     for w, n in widths:                              # the width of the box a typical word is in
@@ -339,6 +334,8 @@ def remove_repeats(xml: str) -> tuple[str, list[dict]]:
         if not (_extent(a) and _extent(b)):
             continue
         loser, keeper = _loser(a, b, column)
+        if loser.id in heads and keeper.id not in heads:
+            loser, keeper = keeper, loser
         toks = _repeated(loser, keeper)
         if not toks:
             continue
@@ -347,6 +344,19 @@ def remove_repeats(xml: str) -> tuple[str, list[dict]]:
         log.append(dict(block=loser.id, kept_in=keeper.id, words=len(toks),
                         whole=all(t.gone for t in loser.tokens),
                         text=" ".join(w.full or w.text for t in toks for w in t.words[:1])))
+    return log
+
+
+def remove_repeats(xml: str) -> tuple[str, list[dict]]:
+    """*xml* (an ALTO file's text) with text that overlapping blocks repeat written once.
+
+    Returns the new text and what went: one record per pair of blocks, with
+    the ``TextBlock`` that lost words (``block``), the one that has them
+    (``kept_in``), their number, their text, and whether the whole block went.
+    A file with nothing repeated comes back as it was, byte for byte.
+    """
+    blocks = parse_alto(xml)
+    log = mark_repeats(blocks)
     return (_rewrite(xml, blocks), log) if log else (xml, [])
 
 

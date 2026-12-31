@@ -1035,13 +1035,18 @@ layouts; a blind AI check of the scans preferred the new order in 53, the old in
 mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
-does, the model's messages removed (found as `check-alto` finds them, after word placement), and the heading-spill
+does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
+read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
 trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill` and `messages` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
+- `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
+  page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
+  keeps its words and the box around it loses them. A region left with nothing is blanked, with status `repeat`; the
+  raw read stays in `raw_text`. It needs word positions, so not with `--no-words`.
 - `blank_descriptions`: an ad, photograph or figure that GLM described rather than transcribed ("A farm scene with a
   barn...") is blanked, with status `described`.
 

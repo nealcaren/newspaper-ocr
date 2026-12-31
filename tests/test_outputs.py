@@ -96,3 +96,57 @@ def test_only_text_that_could_be_a_message_is_searched():
     for t in ("NEWS The image provided is too blurry to read.", "Ads [Image of a man in a suit]",
               "3. What is the purpose of this image? It serves as a visual guide."):
         assert possible(t.split())
+
+
+COLUMN = ["the council met on monday evening", "and heard reports from every ward",
+          "the mayor said that new lamps", "would be placed along main street"]
+
+
+def _column_page(inner_label, inner, extra=(), **kw):
+    """A column of an ad, and a box inside it on its rows *inner*, with rows *extra* of its own below."""
+    det = [w for k, row in enumerate(COLUMN) for w in _words(row, 20, 60 + 30 * k)]
+    det += [w for k, row in enumerate(extra) for w in _words(row, 20, 60 + 30 * (len(COLUMN) + k))]
+    last = len(COLUMN) + len(extra) if extra else inner[-1] + 1
+    arts = [[_r("cartoon_or_advertisement", 10, 50, 500, 50 + 30 * len(COLUMN))],
+            [_r(inner_label, 10, 52 + 30 * inner[0], 500, 50 + 30 * last)]]
+    reads = {(0, 0): Read("\n".join(COLUMN)), (1, 0): Read("\n".join([COLUMN[k] for k in inner] + list(extra)))}
+    return page_outputs(Image.new("RGB", (900, 600), "white"), arts, reads, Det(det), page_path="p.jpg", **kw)
+
+
+def _texts(out):
+    """Each region's words in the JSON, words.json, the ALTO and the layout."""
+    import html
+    blocks = [" ".join(html.unescape(c) for c in re.findall(r'CONTENT="([^"]*)"', b))
+              for b in re.findall(r"<TextBlock.*?</TextBlock>", out["alto"], re.S)]
+    return ([" ".join(r["text"].split()) for r in out["json"]["regions"]],
+            [" ".join(w[4] for ln in r["lines"] for w in ln) for r in out["words"]["regions"]], blocks,
+            [" ".join(w.text for ln in r.lines for w in ln.words) for r in out["layout"].regions])
+
+
+def test_print_two_regions_read_is_left_in_one():
+    whole = " ".join(COLUMN)
+    assert _texts(_column_page("article", [1, 2]))[0] == [whole, " ".join(COLUMN[1:3])]     # off: read twice
+    out = _column_page("article", [1, 2], repeats=True)
+    assert _texts(out) == ([whole, ""], [whole], [whole], [whole, ""]) and out["repeated"] == 12
+    gone = out["json"]["regions"][1]
+    assert (gone["status"], gone["fixes"], gone["raw_text"]) == ("repeat", ["repeat"], "\n".join(COLUMN[1:3]))
+
+
+def test_words_only_one_region_has_stay():
+    own = "tickets are for sale at the door"
+    out = _column_page("article", [3], [own], repeats=True)
+    whole = " ".join(COLUMN)
+    assert _texts(out) == ([whole, own],) + ([whole, own],) * 3 and out["json"]["regions"][1]["status"] == "ok"
+
+
+def test_a_heading_keeps_its_words():
+    out = _column_page("headline", [0], repeats=True)
+    rest = " ".join(COLUMN[1:])
+    assert _texts(out) == ([rest, COLUMN[0]],) + ([rest, COLUMN[0]],) * 3
+
+
+def test_repeats_stay_without_a_word_detector():
+    arts = [[_r("article", 10, 50, 500, 170)], [_r("article", 10, 80, 500, 140)]]
+    out = page_outputs(Image.new("RGB", (900, 600), "white"), arts, {(0, 0): Read(TEXT), (1, 0): Read(TEXT)}, None,
+                       repeats=True)
+    assert [r["text"] for r in out["json"]["regions"]] == [TEXT, TEXT] and "repeated" not in out

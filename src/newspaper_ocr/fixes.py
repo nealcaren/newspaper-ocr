@@ -255,7 +255,7 @@ def _trimmed_before(r: dict) -> bool:
 
 def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = True,
              describe: bool = False, foreign: bool = False, markup: bool = False,
-             messages: bool = False) -> tuple[dict, dict | None, str | None, list]:
+             messages: bool = False, repeats: bool = False) -> tuple[dict, dict | None, str | None, list]:
     """A written page fixed: (site JSON, words.json, ALTO, [what was changed]).  A region is changed only when
     words.json and the ALTO both have its words and their ends are the tokens being removed (or have them removed
     already: a run interrupted between files is finished), so the three files stay consistent; a trimmed region is
@@ -264,7 +264,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
     changes = []
     if words_doc is None or alto is None or not is_our_pixel_alto(alto):
         return doc, words_doc, alto, ([dict(kind="page", skipped="no words.json or newspaper-ocr pixel ALTO")]
-                                      if (trim or describe or foreign or markup or messages) else [])
+                                      if (trim or describe or foreign or markup or messages or repeats) else [])
     # TextBlock TB.n: n = rank among the regions the ALTO writer was given (those with text when written,
     # which includes regions this fixer blanked since; regions blanked while reading never had a block)
     block_of, n = {}, 0
@@ -400,7 +400,7 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         toks = [norm_word(t) for t in r["text"].split()]
         strings = blocks.get(block_of.get(i))
         have = [w[4] for w in ws], [c for _, c, *_ in strings or []]
-        if kind == "message":                        # a word hyphenated across lines is one of the text's
+        if kind in ("message", "repeat"):            # a word hyphenated across lines is one of the text's
             have = [t for _, t in _word_tokens(ws)], [t for _, t in _string_tokens(strings or [])]
         # either file may have lost the region already (a run interrupted before the page JSON was written)
         if (wreg is not None and [norm_word(t) for t in have[0]] != toks) or \
@@ -414,6 +414,28 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
         nonlocal alto
         if strings:
             alto = _drop_block(alto, block_of[i])
+
+    def cut(i, bid, gone, kind, said):
+        """Take the tokens *gone* of region *i*'s text from all three files, if they are the same tokens in each (a
+        word hyphenated across lines is one of them, both its halves); else report it."""
+        nonlocal alto
+        r, wreg = regions[i], _words_of(words_doc, i)
+        ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
+        strings = blocks.get(bid) or []
+        toks = [norm_word(t) for t in (r.get("text") or "").split()]
+        wtoks, stoks = _word_tokens(ws), _string_tokens(strings)
+        if [norm_word(t) for _, t in wtoks] != toks or [norm_word(t) for _, t in stoks] != toks:
+            changes.append(dict(region=i, kind=kind, skipped="words or ALTO don't match", text=said))
+            return
+        changes.append(dict(region=i, kind=kind, text=said, whole=False))
+        _record_fix(r, kind)
+        r["text"] = verdict.drop_tokens(r["text"], gone)
+        flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
+        drop = {flat[x] for k in gone for x in wtoks[k][0]}
+        wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
+                         for li, ln in enumerate(wreg["lines"])]
+        wreg["lines"] = [ln for ln in wreg["lines"] if ln]
+        alto = _refit(_drop_strings(alto, [strings[x][0] for k in sorted(gone) for x in stoks[k][0]]), bid)
 
     if foreign:                                      # a region mostly in a foreign script (a few stray characters
         fx = verdict.foreign_fixes({i: r.get("text", "") for i, r in enumerate(regions)})   # are only reported)
@@ -477,26 +499,21 @@ def fix_page(doc: dict, words_doc: dict | None, alto: str | None, trim: bool = T
             if sum(z - a for a, z in spans) >= n:    # the whole region: blanked
                 blank(i, r, "message", "message")
                 continue
-            # part of it: the tokens go from all three files, if they are the same tokens in each (a word hyphenated
-            # across lines is one of them, both its halves)
-            wreg = _words_of(words_doc, i)
-            ws = [w for ln in (wreg or {}).get("lines", []) for w in ln]
-            strings = blocks.get(bid) or []
-            toks = [norm_word(t) for t in (r.get("text") or "").split()]
-            wtoks, stoks = _word_tokens(ws), _string_tokens(strings)
-            if [norm_word(t) for _, t in wtoks] != toks or [norm_word(t) for _, t in stoks] != toks:
-                changes.append(dict(region=i, kind="message", skipped="words or ALTO don't match", text=said))
+            cut(i, bid, {k for a, z in spans for k in range(a, z)}, "message", said)
+    if repeats:                                      # print that two regions read, as check-alto finds it
+        from newspaper_ocr.page_checks import mark_repeats, parse_alto
+        blocks, found = _alto_blocks(alto), parse_alto(alto)
+        region_of = {b: i for i, b in block_of.items()}
+        mark_repeats(found, heads={b for i, b in block_of.items() if regions[i].get("label") in HEADINGS})
+        for b in found:
+            i, gone = region_of.get(b.id), {k for k, t in enumerate(b.tokens) if t.gone}
+            if i is None or not gone:
                 continue
-            gone = {k for a, z in spans for k in range(a, z)}
-            changes.append(dict(region=i, kind="message", text=said, whole=False))
-            _record_fix(r, "message")
-            r["text"] = verdict.drop_tokens(r["text"], gone)
-            flat = [(li, wi) for li, ln in enumerate(wreg["lines"]) for wi in range(len(ln))]
-            drop = {flat[x] for k in gone for x in wtoks[k][0]}
-            wreg["lines"] = [[w for wi, w in enumerate(ln) if (li, wi) not in drop]
-                             for li, ln in enumerate(wreg["lines"])]
-            wreg["lines"] = [ln for ln in wreg["lines"] if ln]
-            alto = _refit(_drop_strings(alto, [strings[x][0] for k in sorted(gone) for x in stoks[k][0]]), bid)
+            if len(gone) == len(b.tokens):
+                blank(i, regions[i], "repeat", "repeat")
+            else:
+                cut(i, b.id, gone, "repeat", " ".join(b.tokens[k].words[0].full or b.tokens[k].words[0].text
+                                                      for k in sorted(gone)))
     return doc, words_doc, alto, changes
 
 

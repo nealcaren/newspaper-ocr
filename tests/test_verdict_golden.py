@@ -180,7 +180,8 @@ def _by_raw(out: Path) -> dict:
     return {r.get("raw_text") or r["text"]: r for r in doc["regions"]}
 
 
-OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False)
+OFF = dict(markup="keep", foreign_scripts="none", duplicates="off", trim_spill=False, messages=False,
+           repeats=False)
 needs_wordfreq = pytest.mark.skipif(not has_wordfreq(), reason="needs wordfreq")
 
 
@@ -207,6 +208,15 @@ def test_every_rule_on(tmp_path, monkeypatch):
     r = _by_raw(out)
     assert (r[DESCRIBED]["status"], r[DESCRIBED]["text"]) == ("described", "")
     _compare("all_rules", out)
+
+
+@needs_wordfreq
+def test_a_double_goes_without_the_loc_alto(tmp_path, monkeypatch):
+    out = _read(tmp_path, monkeypatch, duplicates="off")
+    _consistent(out)
+    r = _by_raw(out)
+    assert r[DOUBLED]["text"] == DOUBLED and "fixes" not in r[DOUBLED]               # the heading keeps its words
+    assert r[TABLE]["fixes"] == ["plain", "foreign_strip", "repeat"] and DOUBLED not in r[TABLE]["text"]
 
 
 @needs_wordfreq

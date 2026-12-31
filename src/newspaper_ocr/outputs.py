@@ -48,6 +48,16 @@ def _may_hold_message(region) -> bool:
                                         (region.text or "").split())))
 
 
+def _may_repeat(regions) -> bool:
+    """Whether the words of any two *regions* share a place on the page, as text read twice does."""
+    boxes = []
+    for r in regions:
+        if bs := [w.bbox for ln in r.lines or [] for w in ln.words]:
+            boxes.append((min(b.x0 for b in bs), min(b.y0 for b in bs), max(b.x1 for b in bs), max(b.y1 for b in bs)))
+    return any(min(a[2], b[2]) > max(a[0], b[0]) - 1 and min(a[3], b[3]) > max(a[1], b[1]) - 1       # px are rounded
+               for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
 def _only(lines, keep):
     """The lines with only the words *keep* says (one yes or no per word); a line that loses some shrinks to the rest."""
     from newspaper_ocr.models import BBox, Line
@@ -66,9 +76,11 @@ def _only(lines, keep):
 
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
-                 alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False) -> dict:
+                 alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False,
+                 repeats: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
-    found) and ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`).
+    found), ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`) and, where
+    *messages* or *repeats* had anything to look at, ``repeated`` (words taken out because another region has them).
 
     *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.recognizers.server.Read`
     (or anything with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
@@ -129,23 +141,26 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
                processed_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ocr_backend="glm-ocr",
                pipeline=dict(pipeline or {}), regions=regions)
     out = dict(json=doc, words=dict(width=W, height=H, regions=wregs), sources=src)
-    if alto or (messages and words is not None):
+    if alto or ((messages or repeats) and words is not None):
         name = file_name if file_name is not None else page_path.split("/")[-1]
         out["alto"] = AltoFormatter(units="pixel", file_name=name, settings=alto_settings).format(lay)
-    if messages and words is not None and any(_may_hold_message(r) for r in lay.regions):
-        # the model's messages ("The image provided is too blurry..."), found as check-alto finds them (it needs
-        # the words' confidences: a message docTR read on the page is printed) and taken out of all three files
-        # by the fixer's own code; the raw read is kept
+    messages = messages and words is not None and any(map(_may_hold_message, lay.regions))
+    repeats = repeats and words is not None and _may_repeat(lay.regions)
+    if messages or repeats:
+        # the model's messages ("The image provided is too blurry...") and print two regions read, found as check-alto
+        # finds them (it needs where the words are, and their confidences: a message docTR read on the page is printed)
+        # and taken out of all three files by the fixer's own code; the raw read is kept
         from newspaper_ocr.fixes import fix_page
-        out["json"], out["words"], out["alto"], _ = fix_page(out["json"], out["words"], out["alto"], trim=False,
-                                                             messages=True)
+        out["json"], out["words"], out["alto"], done = fix_page(out["json"], out["words"], out["alto"], trim=False,
+                                                                messages=messages, repeats=repeats)
+        out["repeated"] = sum(len(c["text"].split()) for c in done if c["kind"] == "repeat" and "skipped" not in c)
     if not alto:
         out.pop("alto", None)
     placed = {}
     kept = {w["i"]: {tuple(x[:5]) for ln in w["lines"] for x in ln} for w in out["words"]["regions"]}
     for r in lay.regions:
         i, placed[int(r.id)] = int(r.id), r.lines
-        if r.text != out["json"]["regions"][i]["text"]:   # a message cut from a region: its words too
+        if r.text != out["json"]["regions"][i]["text"]:   # a message or a repeat cut from a region: its words too
             placed[i] = _only(r.lines, [shown[id(w)] in kept.get(i, ()) for ln in r.lines for w in ln.words])
     out["layout"] = PageLayout(image=image, width=W, height=H, ordered=True, lines_detected=words is not None, regions=[
         Region(bbox=BBox(*r["bbox"]), image=None, label=r["label"], text=r["text"], status=r["status"], id=f"r{i}",

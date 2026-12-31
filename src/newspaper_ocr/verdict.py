@@ -48,7 +48,7 @@ from newspaper_ocr import messages
 from newspaper_ocr.messages import drop_tokens  # noqa: F401 - re-exported
 
 #: Region statuses these rules blank a region with (its text is empty, its read is in ``raw_text``).
-BLANKED = frozenset({"implausible", "described", "foreign_script", "message"})
+BLANKED = frozenset({"implausible", "described", "foreign_script", "message", "repeat"})
 HEADINGS = {"headline", "author", "title"}
 PICTURES = {"cartoon_or_advertisement", "photograph", "figure"}
 _TOKEN = re.compile(r"\S+")
