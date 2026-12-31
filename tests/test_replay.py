@@ -50,9 +50,13 @@ def test_replay_is_the_same_until_a_rule_changes(rec, monkeypatch):
 
 def test_an_older_recording_with_a_setting_since_removed(rec):
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
-    meta["settings"]["duplicates"] = "off"
+    meta["settings"] |= dict(duplicates="off", mask_nested=False, join_boxes=False, gaps_first=False, mask_owned=False)
     (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     assert R.check(rec) == []
+    meta["settings"]["join_boxes"] = True                               # its crops were cut otherwise
+    (rec / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="join_boxes"):
+        R.check(rec)
 
 
 def test_words_when_a_rule_blanks_more_or_less(rec, monkeypatch, capsys):

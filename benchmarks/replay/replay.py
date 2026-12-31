@@ -269,7 +269,9 @@ def check(rec, requests: bool = False, keep=None, update: bool = False) -> list[
     from newspaper_ocr import runner
     rec = Path(rec)
     meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
-    meta["settings"].pop("duplicates", None)               # a setting since removed, in older recordings
+    meta["settings"].pop("duplicates", None)               # settings since removed, in older recordings: one that
+    meta["settings"] = {k: v for k, v in meta["settings"].items()             # changed the crops is still refused
+                        if k not in runner.LAYOUT_GONE or v != runner.LAYOUT_GONE[k]}
     sizes = meta["sizes"]
     saved = _load(rec / "words.json.gz")
     if not (rec / "calls.json.gz").exists():
