@@ -972,11 +972,11 @@ It changes the articles and crops, so crop shards must be made with the same val
 repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
 `--no-words`. It misses print in a big box over several columns with smaller boxes inside it, which `join_boxes` is for.
 The other rules for this (`gaps_first`, `mask_owned`, `mask_nested`, and `duplicates`, which used LoC's words) are gone:
-next to these two they added almost nothing.
+with word positions, they added almost nothing to these two.
 
 **Boxes put together** (`join_boxes`, off; `--join-boxes`), for the retrained YOLOv8m layout model: of two article, ad,
-table or caption boxes, the smaller goes when 70% of it is inside the larger, which grows to take in what stuck out (not
-over the next column, nor over a third box). The smaller of two heading boxes goes when 80% of it is inside the larger.
+table or caption boxes, the smaller goes when 70% of it is inside the larger, which grows to take in what stuck out (to
+at most 1.15 times its width, and over at most 30% of a third box). The smaller of two heading boxes goes when 80% of it is inside the larger.
 A box it takes out can be the one that showed how wide a column is, and the gap filled under it then comes out narrower or
 is lost: on 194 real pages that changed 2 with each layout model,
 and cut no words.
@@ -992,7 +992,7 @@ of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its 
 0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
 the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap
 far too much. The published model has other confidences, so don't use `weak_boxes` with it. A column over 70% of the
-page's height is looked at a second time, as without `weak_boxes`, and the second look's boxes are picked the same way.
+page's height (of its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second look's boxes are picked the same way.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least
