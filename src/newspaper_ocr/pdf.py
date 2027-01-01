@@ -25,10 +25,15 @@ import io
 from collections.abc import Iterator
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
+
+from newspaper_ocr.page_image import to_rgb
 
 #: Fallback render resolution for pages with no embedded scan.
 DEFAULT_DPI = 300
+#: A page of layered images is rendered at their resolution, up to this.
+MAX_LAYERED_DPI = 600
 
 # Clockwise degrees -> PIL transpose. Transpose is lossless and exact, unlike
 # rotate(), which resamples; PIL's ROTATE_* constants are counter-clockwise.
@@ -78,7 +83,38 @@ def _largest_embedded_image(doc, page) -> Image.Image | None:
     extracted = doc.extract_image(best_xref)
     if not extracted or not extracted.get("image"):
         return None
-    return Image.open(io.BytesIO(extracted["image"])).convert("RGB")
+    return to_rgb(Image.open(io.BytesIO(extracted["image"])))
+
+
+def _layered_dpi(doc, page) -> int | None:
+    """The resolution to render a page at whose images are partly clear, None for a page without such: one image is
+    then not the whole page (its text may be a layer over the paper's), and what its clear parts hide isn't white."""
+    def key(xref, name):
+        return doc.xref_get_key(xref, name)
+    images = [(*i[:4], key(i[0], "ImageMask")[1] == "true" or key(i[0], "Mask")[0] == "array")      # 1 bit, or one colour
+              for i in page.get_images(full=True)]
+    if not any(smask or clear for _, smask, _, _, clear in images):       # no masks: most PDFs
+        return None
+    layered, sizes = False, []                             # (share of the page, dpi) of each image
+    for xref, smask, width, height, clear in images:
+        rects = page.get_image_rects(xref)
+        if not rects:                                      # listed for the page, but not on it
+            continue
+        if smask:
+            # a Pixmap, as Pillow can't open every kind of mask (JBIG2).  Many PDFs give a plain scan a mask that
+            # hides nothing
+            mask = _require_pymupdf().Pixmap(doc, smask)
+            clear = clear or np.frombuffer(mask.samples_mv, np.uint8).min(initial=255) < 255
+            width, height = max(width, mask.width), max(height, mask.height)
+        layered |= bool(clear)
+        side = max(rects[0].width, rects[0].height)
+        if side:
+            sizes.append((abs(rects[0]) / abs(page.rect), 72 * max(width, height) / side))
+    if not layered:
+        return None
+    # the sharpest layer's, but not a small ornament's; a thin line of text is as small, so never under the default
+    dpi = max([DEFAULT_DPI] + [d for share, d in sizes if share >= 0.01])
+    return min(round(dpi), MAX_LAYERED_DPI)
 
 
 def page_image(
@@ -91,12 +127,14 @@ def page_image(
     """Extract one page as an RGB image, rotated *rotate* degrees clockwise.
 
     Uses the largest embedded image when there is one, otherwise renders the
-    page at *dpi*.  Pass ``prefer_embedded=False`` to always render — useful when
+    page at *dpi*; a page of layered, partly clear images is rendered at their
+    own resolution.  Pass ``prefer_embedded=False`` to always render — useful when
     a page's text is vector rather than scanned.
     """
-    image = _largest_embedded_image(doc, page) if prefer_embedded else None
+    layered = _layered_dpi(doc, page) if prefer_embedded else None
+    image = _largest_embedded_image(doc, page) if prefer_embedded and not layered else None
     if image is None:
-        pixmap = page.get_pixmap(dpi=dpi)
+        pixmap = page.get_pixmap(dpi=layered or dpi)
         image = Image.open(io.BytesIO(pixmap.tobytes("png"))).convert("RGB")
     return rotate_image(image, rotate)
 

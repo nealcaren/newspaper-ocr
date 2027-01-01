@@ -36,7 +36,9 @@ Each page is taken from its **largest embedded image**, not the first one. Pages
 scanned by Google carry a small "Digitized by Google" strip ahead of the page
 image, so taking `images[0]` yields a few-hundred-pixel sliver instead of the
 broadsheet. Pages with no embedded image at all (born-digital, vector text) are
-rendered at `dpi` instead, 300 by default.
+rendered at `dpi` instead, 300 by default. So are pages made of
+layered, partly clear images (text over paper), at the sharpest layer's resolution
+(300 to 600 dpi).
 
 `rotate` accepts 0, 90, 180 or 270 **clockwise**, applied before layout
 detection — a sideways page produces nothing usable, and titles in the same
@@ -55,6 +57,11 @@ for i, image in enumerate(page_images("issue.pdf", rotate=90)):
 
 `page_images` also takes `pages=` to select a subset (zero-based) and
 `prefer_embedded=False` to always render.
+
+## Image Input
+
+Any image Pillow opens, turned into 8-bit RGB. 16-bit scans are scaled to 8 bits (also when the scanner used only 10, 12
+or 14 of the 16), and transparent parts become white, like paper.
 
 ## Phase 1: Layout
 

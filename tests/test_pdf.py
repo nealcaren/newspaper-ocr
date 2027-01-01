@@ -8,6 +8,7 @@ from PIL import Image
 
 pymupdf = pytest.importorskip("pymupdf", reason="PDF support is an optional extra")
 
+from newspaper_ocr import pdf  # noqa: E402
 from newspaper_ocr.pdf import page_images, rotate_image  # noqa: E402
 
 
@@ -141,3 +142,96 @@ class TestPipelineIntegration:
         assert results == ["page 1", "page 2"]
         # Rotation reaches the pipeline, not just the caller.
         assert seen == [(1600, 1200), (1600, 1200)]
+
+
+def test_a_16_bit_scan_in_a_pdf_keeps_its_greys(tmp_path):
+    import numpy as np
+    gray = np.tile(np.linspace(0, 65535, 300).astype(np.uint16), (400, 1))
+    buf = io.BytesIO()
+    Image.fromarray(gray).save(buf, "JPEG2000")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=buf.getvalue())
+    doc.save(str(tmp_path / "deep.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "deep.pdf")).convert("L")).astype(int)
+    assert np.abs(out - (gray >> 8)).max() <= 2
+
+
+@pytest.mark.parametrize("sharper", [1, 2])
+def test_clear_paper_in_a_pdf_is_white(tmp_path, monkeypatch, sharper):
+    """The stored colour is black all over; only the mask says where the ink is."""
+    monkeypatch.setattr(pdf, "DEFAULT_DPI", 72)                # so that it comes out in the mask's own pixels
+    import numpy as np
+    alpha = np.zeros((400 * sharper, 300 * sharper), np.uint8)
+    alpha[100 * sharper:200 * sharper] = 255
+    ink, mask = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (300, 400)).save(ink, "PNG")
+    Image.fromarray(alpha).save(mask, "PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=ink.getvalue(), mask=mask.getvalue())
+    doc.save(str(tmp_path / "clear.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "clear.pdf")).convert("L"))
+    assert np.array_equal(out, 255 - alpha)
+
+
+def _layered(path, paper, layer, clear=True):
+    """A page of two images: paper with ink at the top, and over it a black layer that shows only at the bottom."""
+    import numpy as np
+    w, h = paper
+    under = np.full((h, w), 230, np.uint8)
+    under[h // 10:h // 5] = 20
+    alpha = np.full(layer[::-1], 0 if clear else 255, np.uint8)
+    alpha[-layer[1] // 5:] = 255
+    files = [io.BytesIO() for _ in range(3)]
+    for f, im in zip(files, (Image.fromarray(under), Image.new("RGB", layer), Image.fromarray(alpha))):
+        im.save(f, "PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=files[0].getvalue())
+    page.insert_image(page.rect, stream=files[1].getvalue(), mask=files[2].getvalue())
+    doc.save(str(path))
+    return path
+
+
+@pytest.mark.parametrize("paper, layer", [((600, 800), (900, 1200)), ((900, 1200), (600, 800))])
+def test_a_page_in_layers_keeps_them_all(tmp_path, monkeypatch, paper, layer):
+    monkeypatch.setattr(pdf, "DEFAULT_DPI", 100)
+    im = next(page_images(_layered(tmp_path / "layers.pdf", paper, layer))).convert("L")
+    assert im.size == (900, 1200)                            # the sharper layer's
+    assert [round(im.getpixel((450, y)) / 10) for y in (180, 600, 1150)] == [2, 23, 0]
+
+
+def test_a_scan_with_a_mask_that_hides_nothing_is_taken_as_it_is(tmp_path, monkeypatch):
+    path = _layered(tmp_path / "opaque.pdf", (300, 400), (601, 799), clear=False)
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", lambda *a, **kw: pytest.fail("rendered"))
+    assert next(page_images(path)).size == (601, 799)
+
+
+@pytest.mark.parametrize("kind", ["stencil", "one clear colour"])
+def test_a_text_layer_without_a_mask_image_is_kept(tmp_path, kind):
+    """A sharp strip of text over a coarser scan: its clear parts are a 1-bit image's, or a colour's."""
+    import numpy as np
+    paper = io.BytesIO()
+    Image.new("L", (850, 1100), 230).save(paper, "PNG")
+    bits = np.ones((150, 1200), np.uint8)                    # 1: clear
+    bits[:, 600:610] = 0
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_image(page.rect, stream=paper.getvalue())
+    strip = io.BytesIO()
+    Image.fromarray(bits * 255).save(strip, "PNG")
+    x = page.insert_image(pymupdf.Rect(72, 72, 72 + 288, 72 + 36), stream=strip.getvalue())
+    how = "/ImageMask true" if kind == "stencil" else "/ColorSpace/DeviceGray/Mask[1 1]"
+    doc.update_object(x, f"<</Type/XObject/Subtype/Image/Width 1200/Height 150/BitsPerComponent 1{how}>>")
+    doc.update_stream(x, np.packbits(bits, axis=1).tobytes())
+    doc.save(str(tmp_path / "strip.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "strip.pdf")).convert("L"))
+    assert out.shape == (3300, 2550)                         # the strip's 300 dpi, not the paper's 100
+    assert out[375, 300 + 605] == 0 and abs(int(out[375, 400]) - 230) <= 1
+
+
+def test_a_layered_page_is_never_rendered_coarser_than_the_default(tmp_path):
+    """The dateline of a page may be a layer of its own, too thin to count as one."""
+    im = next(page_images(_layered(tmp_path / "coarse.pdf", (150, 200), (150, 200))))
+    assert im.size == (1250, 1667)                           # 300 x 400 pt at 300 dpi

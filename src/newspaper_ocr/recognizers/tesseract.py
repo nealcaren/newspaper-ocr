@@ -94,14 +94,22 @@ class TesseractRecognizer(LineRecognizer):
         cmd.extend(["-l", self.model])
         return cmd
 
+    @staticmethod
+    def _run(cmd: list[str], timeout: float) -> bytes:
+        """Tesseract's stdout.  Raises RuntimeError if it failed or was killed: what it wrote before that is only
+        part of the text."""
+        run = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        if run.returncode:
+            raise RuntimeError(f"Tesseract failed (exit code {run.returncode}): "
+                               f"{run.stderr.decode(errors='replace').strip()[-500:]}")
+        return run.stdout
+
     def recognize(self, line: Line) -> Line:
         """Recognize text in a single line crop (psm 7)."""
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-            line.image.save(f.name)
-            cmd = self._build_cmd(f.name, "7")
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            Path(f.name).unlink(missing_ok=True)
-        line.text = result.stdout.strip()
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "line.png")
+            line.image.save(path)
+            line.text = self._run(self._build_cmd(path, "7"), timeout=30).decode(errors="replace").strip()
         line.confidence = 0.9 if line.text else 0.0
         return line
 
@@ -114,11 +122,10 @@ class TesseractRecognizer(LineRecognizer):
             # the text and each word's box.  Not with the "tsv" config file: a tessdata folder of one's own (the
             # bundled one) has none
             cmd = self._build_cmd(path, "6", str(out))
-            run = subprocess.run([*cmd, "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"], capture_output=True, timeout=60 * scale ** 2)
+            self._run([*cmd, "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"], timeout=60 * scale ** 2)
             files = out.with_suffix(".txt"), out.with_suffix(".tsv")
             if not all(f.exists() for f in files):          # blank paper gives empty files, not none
-                raise RuntimeError(f"Tesseract wrote no text (exit code {run.returncode}): "
-                                   f"{run.stderr.decode(errors='replace').strip()[-500:]}")
+                raise RuntimeError("Tesseract wrote no text")
             text, tsv = (f.read_text(encoding="utf-8", errors="replace") for f in files)
         region.text = text.strip()
         set_words(region, tsv, scale)
