@@ -65,7 +65,7 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
 
 #: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
 _WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
-                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
+                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts", "no_long_s",
                  "batch_dir", "no_merge", "copy_rest"}
 
 
@@ -95,6 +95,8 @@ def _profile_pipeline(name, server, output="text", dpi=300):
         raise click.BadParameter("it is empty", param_hint="--server")
     typed = [p.name for p in _given(click.get_current_context())]
     over = {k: click.get_current_context().params[k] for k in ("foreign_scripts",) if k in typed}
+    if "no_long_s" in typed:
+        over["long_s"] = False
     pipe = Pipeline.from_profile(name, server=server, output=output, **over)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
@@ -357,6 +359,7 @@ def _parse_pages(spec: str) -> list[int]:
 @click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]))
 @click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
               help="Scripts treated as invented text (cjk or none for papers printing other scripts)")
+@click.option("--no-long-s", is_flag=True, help="Leave the old long s as it was read (\"fuch\")")
 @click.option("--word-geometry", default="doctr-regions", type=click.Choice(["doctr", "doctr-regions"]),
               help="How word boxes are found (needs the [words] extra)")
 @click.option("--word-det-model", default=None, help="docTR detection model (name, directory or hf:repo)")
@@ -374,7 +377,7 @@ def _parse_pages(spec: str) -> list[int]:
               help="Only the page images listed in this file (one path per line)")
 @click.option("--dpi", type=float, default=None,
               help="The scans' resolution, used only for an old ALTO that gives no page size")
-def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts, no_long_s,
          word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
          files_from, dpi):
     """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
@@ -401,7 +404,7 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
         spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
-        markup=markup, foreign_scripts=foreign_scripts,
+        markup=markup, foreign_scripts=foreign_scripts, no_long_s=no_long_s,
         word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     def progress(rec):

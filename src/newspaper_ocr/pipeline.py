@@ -953,6 +953,8 @@ class Pipeline:
         ``image`` may be an open :class:`PIL.Image.Image` or a path; non-RGB
         inputs (e.g. grayscale scans) are converted automatically.
         """
+        if not getattr(self._local, "nested", False):
+            self._local.has_long_s = False               # asked anew for each page (_fix_long_s)
         image = self._load_image(image)
         layout = self.detector.detect(image)
         layout = self.layout_processor.process(layout)
@@ -1122,12 +1124,17 @@ class Pipeline:
         return layout
 
     def _fix_long_s(self, layout: PageLayout) -> PageLayout:
-        """The old long s read as f back to s (long_s), in a region recognizer's reads of a whole page."""
-        from newspaper_ocr.word_geometry import has_wordfreq
-        if (self.long_s and isinstance(self.recognizer, RegionRecognizer) and not getattr(self._local, "nested", False)
-                and has_wordfreq()):
-            from newspaper_ocr.long_s import fix_page
-            for i, text in fix_page({i: r.text for i, r in enumerate(layout.regions)}).items():
+        """The old long s read as f back to s (long_s), in a region recognizer's reads of a page.  Whether the page has
+        it is asked until it does, then kept for what is read later: the census's regions, and a picture's (nested),
+        which never settle it themselves.  Regions that came with their own words keep them."""
+        from newspaper_ocr import long_s
+        if not (self.long_s and isinstance(self.recognizer, RegionRecognizer)):
+            return layout
+        texts = {i: r.text for i, r in enumerate(layout.regions) if not any(ln.text or ln.words for ln in r.lines)}
+        if not getattr(self._local, "has_long_s", False) and not getattr(self._local, "nested", False):
+            self._local.has_long_s = long_s.on_page(texts.values())
+        if getattr(self._local, "has_long_s", False):
+            for i, text in long_s.fix_regions(texts).items():
                 layout.regions[i].text = text
         return layout
 

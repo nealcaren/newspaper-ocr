@@ -216,12 +216,16 @@ in the same way.
 
 **The old long s.** Until about 1800–1810 English print used ſ for s everywhere but at a word's end, and GLM-OCR
 sometimes reads it as f ("fuch", "affortment", "to be fold"). On a page that shows this, such an f becomes s again:
-always where the word as read is no word, and for a word either way ("fold", "fame") only between neighbours that
-settle it. A page shows it with three different words of five letters or more that are common ones only with s, or two
-if one has seven letters; no other page changes. It is on by default for region recognizers and in the named profiles (setting `long_s`), needs wordfreq
-(`newspaper-ocr[words]`; without it the text stays as read), and is for English: text in German, French or Spanish is left
-alone. Off with `--no-long-s` or `Pipeline(long_s=False)`. Profiles keep the read in `raw_text`, with `long_s` in `fixes`.
-It was tested on GLM-OCR only.
+where the word as read is no word, and for a word either way ("fold", "fame") next to words that nearly always go with
+the s-word. A page shows it with three different words of five letters or more that are common ones only with s, or two
+if one has seven letters. On 30 test pages of 1773–1810 this corrected about 60% of the misread words; "fail" for "sail" is the
+commonest one left. Two kinds of mistake remain: a real f-word between neighbours of the s-word ("will fell the trees"),
+and, on about 1 later page in 2,000 (dialect, mostly), a few words changed on a page without the long s. Turn it off for
+papers after about 1830: `--no-long-s` or `Pipeline(long_s=False)`. It is on by default for region recognizers and in
+the named profiles (setting `long_s`), and needs wordfreq (`newspaper-ocr[words]`; without it the text stays as read). It is
+for English: a page or region with more common words of another language is left alone, but a short foreign phrase on an
+English page may not be. `run` keeps the read in the site JSON's `raw_text`, with `long_s` in `fixes`. It was tested on
+GLM-OCR only.
 
 **Papers that print non-Latin scripts.** The default, `foreign_scripts="all"`,
 assumes the page prints Latin script only (plus Greek), so text in Hebrew,

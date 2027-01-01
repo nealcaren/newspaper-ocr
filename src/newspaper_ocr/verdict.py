@@ -6,8 +6,8 @@ A scheme page goes through them in two phases, around word placement:
 
 1. ``plain``: GLM's markdown and LaTeX to plain text (:func:`~newspaper_ocr.markup.to_plain`)
 2. ``foreign_script`` / ``foreign_strip``: a foreign script on a Latin page (:func:`foreign_fixes`)
-3. ``long_s``: the old long s read as f ("fuch") back to s (:mod:`~newspaper_ocr.long_s`)
-4. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
+3. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
+4. ``long_s``: the old long s read as f ("fuch") back to s (:mod:`~newspaper_ocr.long_s`)
 5. ``implausible``: more text than the crop can hold (:func:`implausible`)
 
 **After words**, for the rules that need to know what docTR saw:
@@ -256,10 +256,6 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
-    if long_s:
-        from newspaper_ocr.long_s import fix_page
-        for k, new in fix_page({k: r.text for k, r in reads.items()}).items():
-            _change(reads[k], new, "long_s")
     if trim_spill:                                 # a heading's spill of the line below it
         keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
@@ -267,6 +263,14 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
                 for k, g in zip(keys, (g for art in articles for g in art))]
         for i, k in find_spills(regs).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
+    if long_s:                                     # after the spill trim, which compares two reads of one line
+        from newspaper_ocr.long_s import fix_page
+        boxes = {(ai, bi): (g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1)
+                 for ai, art in enumerate(articles) for bi, g in enumerate(art)}
+        texts = {k: r.text for k, r in reads.items()
+                 if r is not None and r.text and not (k in boxes and implausible(r.text, boxes[k]))}   # (to be blanked)
+        for k, new in fix_page(texts).items():
+            _change(reads[k], new, "long_s")
 
 
 @dataclass

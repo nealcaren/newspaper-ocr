@@ -6,7 +6,7 @@ from PIL import Image
 
 pytest.importorskip("wordfreq")
 from newspaper_ocr import long_s as L, profiles as P, verdict as V
-from newspaper_ocr.models import BBox, PageLayout, Region
+from newspaper_ocr.models import BBox, Line, PageLayout, Region
 from newspaper_ocr.pipeline import Pipeline
 from newspaper_ocr.recognizers.base import RegionRecognizer
 
@@ -30,11 +30,15 @@ def test_words_either_way_need_their_neighbours():
         assert fixed(real) == real
 
 
-def test_never_a_capital_a_final_f_or_a_name():
-    for real in ("FIRFT", "Fifh", "half of the roof", "Jefferson and Suffolk", "the forenoon"):
-        assert fixed(real).endswith("f") == real.endswith("f") and fixed(real)[0] == real[0]
-    assert fixed("Jefferson of Suffolk, the forenoon") == "Jefferson of Suffolk, the forenoon"
-    assert fixed("FIRFT") == "FIRFT"
+def test_neighbours_are_in_the_same_sentence():
+    for real in ("They paid a fee. The charge was small.", "the 10 ft. ladder", "a fee\n\nthe charge"):
+        assert fixed(real) == real
+
+
+def test_never_a_capital_or_a_final_f_or_a_name():
+    for real in ("FIRFT", "half of the roof", "Jefferson of Suffolk, the forenoon", "a flour sifter, in fine fettle"):
+        assert fixed(real) == real
+    assert fixed("Fifh") == "Fish" and fixed("Foft") == "Foft"
 
 
 def test_other_pages_stay_as_they_are():
@@ -43,8 +47,11 @@ def test_other_pages_stay_as_they_are():
     assert L.fix_page({0: later + " affortment, affortment"}) == {}
     for dialect in ("the fauces were seen from the rooft", "he fales at his profe-shun of the law"):
         assert L.fix_page({0: dialect}) == {}                          # two, neither of them long
-    assert L.fix_page({0: "the fauces were seen from the rooft, and the refort"}) != {}
+    assert L.fix_page({0: "the fauces were seen from the rooft, and the refentment"}) != {}
     assert L.fix_page({0: "a sugar sifter of the old kind and two ash sifters"}) == {}        # one word, and its plural
+    for real in ("The fizzling fireworks were half the fun. The band was in fine fettle.",
+                 "The foundry needs a fettler for the fettling shop"):
+        assert L.fix_page({0: real}) == {}
     assert L.fix_page({}) == {} and L.fix_page({0: None, 1: ""}) == {}
 
 
@@ -53,6 +60,19 @@ def test_other_languages_are_left_alone():
     assert L.fix_page({0: german}) == {}
     assert fixed(german) == german
     assert L.fix_page({0: german, 1: "Wafhington, Bofton, Maffachufetts"}) == {}
+
+
+def test_a_page_with_no_common_english_words_is_left_alone():
+    for real in ("Grand confort, aucune fuite, refort, affortment", "Máximo confort. Últimas filas"):
+        assert L.fix_page({0: real}) == {}
+
+
+def test_without_wordfreq_nothing_changes(monkeypatch):
+    from newspaper_ocr import word_geometry
+    monkeypatch.setattr(word_geometry, "has_wordfreq", lambda: False)
+    r = {(0, 0): SimpleNamespace(text=OLD, flags=[])}
+    V.before_words([], r, long_s=True)
+    assert r[0, 0].text == OLD
 
 
 def test_text_around_the_words_is_kept():
@@ -71,6 +91,22 @@ def test_in_a_profile_the_read_is_kept():
     assert r[0, 0].text == OLD
     for name in P.PROFILES:
         assert P.get(name).long_s and P.get(name, long_s=False).settings()["changed"] == {"long_s": False}
+
+
+def _box(label, x0, y0, x1, y1):
+    return SimpleNamespace(label=label, bbox=BBox(x0, y0, x1, y1))
+
+
+def test_after_the_spill_trim_and_without_what_will_be_blanked():
+    arts = [[_box("headline", 0, 0, 900, 60), _box("article", 0, 62, 900, 900)], [_box("article", 1000, 0, 1900, 900)]]
+    r = {(0, 0): SimpleNamespace(text="NOTICE Let him fee", flags=[]),
+         (0, 1): SimpleNamespace(text="Let him fee the goods.", flags=[]), (1, 0): SimpleNamespace(text=OLD, flags=[])}
+    V.before_words(arts, r, trim_spill=True, long_s=True)
+    assert r[0, 0].text == "NOTICE" and r[0, 1].text == "Let him see the goods."
+    speck = [[_box("article", 0, 0, 2, 2), _box("article", 0, 100, 900, 900)]]
+    r = {(0, 0): SimpleNamespace(text=OLD * 9, flags=[]), (0, 1): SimpleNamespace(text="The fun is over.", flags=[])}
+    V.before_words(speck, r, long_s=True)
+    assert r[0, 1].text == "The fun is over."
 
 
 class _Reader(RegionRecognizer):
@@ -95,3 +131,61 @@ def test_in_the_page_command(words):
     assert "House met on the first" in on.text and off.text == OLD
     if words:
         assert [w.text for ln in on.lines for w in ln.words][:2] == ["The", "House"]
+
+
+def _page(*regions):
+    return PageLayout(image=None, width=900, height=900, regions=list(regions))
+
+
+def _region(text, lines=()):
+    return Region(bbox=BBox(0, 0, 900, 400), image=None, label="text", text=text, lines=list(lines))
+
+
+def test_what_is_read_later_goes_by_the_page():
+    """The census's regions and a picture's, read when the page's own misread words are corrected already."""
+    pipe = Pipeline(detector=_Det(), recognizer=_Reader(), layout_processing=False, residual_ocr=False, short_read_check=False)
+    later = "To be fold by the printer"
+    assert pipe._fix_long_s(_page(_region(later))).regions[0].text == later
+    assert pipe._fix_long_s(_page(_region(OLD))).regions[0].text != OLD
+    assert pipe._fix_long_s(_page(_region(later))).regions[0].text == "To be sold by the printer"
+    pipe._local.nested = True
+    assert pipe._fix_long_s(_page(_region(later))).regions[0].text == "To be sold by the printer"
+    pipe._local.has_long_s = False
+    assert pipe._fix_long_s(_page(_region(OLD))).regions[0].text == OLD                 # a picture alone doesn't settle it
+    pipe._local.nested = False
+    pipe._fix_long_s(_page(_region(OLD)))
+    pipe.recognizer.recognize = lambda region: setattr(region, "text", later) or region
+    page = Image.effect_noise((900, 900), 90).convert("RGB")
+    assert pipe.analyze(page).regions[0].text == later                                  # the next page is asked anew
+
+
+def test_regions_with_words_of_their_own_stay():
+    pipe = Pipeline(detector=_Det(), recognizer=_Reader(), residual_ocr=False, short_read_check=False)
+    with_lines = _region(OLD, [Line(bbox=BBox(0, 0, 900, 40), image=None, text=OLD)])
+    got = pipe._fix_long_s(_page(_region(OLD), with_lines)).regions
+    assert got[0].text != OLD and got[1].text == OLD == got[1].lines[0].text
+
+
+def test_off_from_the_command_line(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+    from newspaper_ocr import cli
+    seen = {}
+
+    def stop(*a, **kw):
+        seen.update(kw)
+        raise SystemExit
+    from newspaper_ocr.recognizers import RECOGNIZERS
+    monkeypatch.setattr(RECOGNIZERS, "get", lambda name: _Reader)
+    monkeypatch.setattr(Pipeline, "from_profile", stop)
+    monkeypatch.setattr(Pipeline, "__init__", stop)
+    Image.new("L", (50, 50)).save(tmp_path / "p.png")
+    (tmp_path / "batch").mkdir()
+    CliRunner().invoke(cli.main, [str(tmp_path / "p.png"), "--profile", "newsprint-2026", "--no-long-s"])
+    assert seen.pop("long_s") is False
+    CliRunner().invoke(cli.main, [str(tmp_path / "p.png"), "--no-long-s"])
+    assert seen.pop("long_s") is False
+    CliRunner().invoke(cli.main, [str(tmp_path / "p.png")])
+    assert seen.pop("long_s") is True
+    for more in (["--profile", "ndnp-2026"], []):
+        r = CliRunner().invoke(cli.ndnp, [str(tmp_path / "batch"), "--outdir", str(tmp_path / "out"), "--no-long-s", *more])
+        assert seen.pop("long_s", None) is False, r.output
