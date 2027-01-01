@@ -235,19 +235,23 @@ class CropReader:
         return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
 
     def _read_enlarged(self, crop: bytes, span) -> str | None:
-        """A band read at twice its size, in as many bands as that takes; None where one of them fails, loops, hits the
-        limit or holds more text than print could, and on any error: the first read then stands."""
+        """A band read at twice its size, in as many bands as that takes; None where one of them fails, loops, comes back
+        empty, hits the limit or holds more text than print could, and on any error: the first read then stands."""
         try:
             band = self.band_jpeg(crop, span, 1)
             spans, texts = self.spans(band, 2), []
+            w, h = Image.open(io.BytesIO(band)).size
             for s in spans:
                 text, finish = self.read(self.band_jpeg(band, s, 2), 2)
                 text = self.clean(text)
-                if finish not in ("stop", None) or rep.is_runaway(text):
+                if (finish not in ("stop", None) or not text.strip() or rep.is_runaway(text)
+                        or implausible(text, (0, 0, w, s[1] - s[0] if s else h), pad=0)):
                     return None
                 texts.append(text)
-            text = texts[0] if len(texts) == 1 else self._join(spans, texts, [])
-            return None if implausible(text, (0, 0, *Image.open(io.BytesIO(band)).size), pad=0) else text
+            # a table's rows don't run on across a cut
+            text = texts[0] if len(texts) == 1 else merge_chunk_texts(
+                texts, spans=[s[:2] for s in spans], strict_window=SEAM_WINDOW, cuts=set())
+            return None if rep.is_runaway(text) else text
         except Exception as e:  # noqa: BLE001
             logger.warning("a band stuck on dots was not read again (%s: %s)", type(e).__name__, e)
             return None
@@ -333,6 +337,7 @@ class CropReader:
                 flags[k[0]].append(f"repetition:{k[1]}" if status == "loop" else f"reread:{k[1]}")
                 if status == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
+            n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))      # before a second read hides one
             on_dots = {k: ex.submit(self._with_doubt, self._read_enlarged, *v) for k, v in on_dots.items()}
             for (i, j), f in on_dots.items():
                 second, again = f.result()
@@ -340,7 +345,6 @@ class CropReader:
                     texts[i, j], doubt[i, j] = second, again
                     flags[i] = [x for x in flags[i] if not x.endswith(f":{j}")] + [f"enlarged:{j}"]   # of the read that went
             share = self.max_error_share if max_error_share is None else max_error_share
-            n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
             if n_err > share * max(1, len(keys)):
                 raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
             worst = [max((d for j in range(len(at)) if (d := doubt[i, j]) is not None), default=None)

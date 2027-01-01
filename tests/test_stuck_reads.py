@@ -19,15 +19,30 @@ def test_stuck_means_dots_only():
 
 @pytest.mark.parametrize("cut, second, want", [
     (CUT, TABLE, True),
-    ("", TABLE, True),                                                               # nothing was read
+    ("", TABLE, False), (". .", "Today will be a sunny day.", False),                # nothing to check it against
     (CUT, CUT, False),
     (TABLE, TABLE + "\nUtica 1 2 3 4", False),                                       # 5 more words, not half as many again
     (CUT, "Lynchburg 3 7 1\nNorfolk 4 9 2\nRoanoke 2 8 3", False),                   # another text
-    ("Smith $1.00\nJones $2.00\nBrown . .",                                          # the amounts went missing
-     "Smith\nJones\nBrown\nGreen\nWhite\nBlack\nGrey and\nmany more\n$1.00", False),
+    (CUT, TABLE.replace("Richmond", "Lynchburg"), False),                            # the entry it was cut at is gone
 ])
 def test_only_a_clearly_fuller_read_is_taken(cut, second, want):
     assert S.better(cut, second) is want
+
+
+MORE = "\nGreen 4\nWhite 5\nBlack 6\nGrey 7"
+
+
+@pytest.mark.parametrize("was, now", [
+    ("Smith 1", "Smith 2"), ("Smith 20", "Smith 26"), ("Smith -10", "Smith 10"), ("Smith .50", "Smith 50"),
+    ("Smith 1/2", "Smith 1/4"), ("Smith $10", "Smith $16"), ("Smith 309,492.36", "Smith .86"), ("Smith 7", "Smith")])
+def test_no_figure_may_change_or_go(was, now):
+    cut = was + "\nJones and Son\nBrown . ."
+    assert S.better(cut, cut.replace(". .", ". . . 3") + MORE)
+    assert not S.better(cut, cut.replace(was, now).replace(". .", ". . . 3") + MORE)
+
+
+def test_amounts_may_not_swap_names():
+    assert not S.better("Smith $1\nJones $2\nBrown . .", "Smith $2\nJones $1\nBrown $3" + MORE)
 
 
 def jpeg(w, h):
@@ -111,3 +126,44 @@ def test_the_profile_hands_it_to_the_reader():
     assert not ServerReader.of(p).enlarge_stuck and "enlarge_stuck" not in p.settings()
     on = p.with_(enlarge_stuck=True)
     assert ServerReader.of(on).enlarge_stuck and on.settings()["changed"]["enlarge_stuck"] is True
+
+
+class Halves(Stuck):
+    """A table read at twice the size in two bands, as *parts*."""
+    def _request(self, data, max_tokens):
+        text, finish = super()._request(data, max_tokens)
+        n = sum(w >= 800 for w, _ in self.sizes)
+        return (self.parts[n - 1] if text == TABLE else text), finish
+
+
+def halves(*parts):
+    r = Halves(concurrency=1, enlarge_stuck=True)
+    r.parts = parts
+    return r.read_all([jpeg(420, 900)])[0]
+
+
+HEAD = "Teams R. H. E.\nRichmond 3 7 1\nNorfolk 4 9 2\nWheat 12"
+
+
+def test_rows_do_not_run_on_between_its_bands():
+    assert "Wheat 12\noats 8" in halves(HEAD, "oats 8\nrye 9\nbarley 10").text
+    assert "No award-\noak 8" in halves(HEAD + "\nNo award-", "oak 8\nash 9").text
+
+
+LOOP = HEAD + "\nBoys wanted" * 7, "\n".join(["Boys wanted"] * 7)            # a loop only once joined
+
+
+@pytest.mark.parametrize("parts", [(HEAD, ""), (HEAD, "word " * 4000), LOOP])
+def test_a_bad_half_leaves_the_first_read(parts):
+    assert halves(*parts).text.startswith(CUT) and "Norfolk" not in halves(*parts).text
+
+
+def test_an_error_it_hides_still_counts():
+    from newspaper_ocr.recognizers.server import ServerFailing
+
+    class Down(Stuck):
+        def _request(self, data, max_tokens):
+            text, finish = super()._request(data, max_tokens)
+            return ("", "error: down") if len(self.sizes) in (2, 3) else (text, finish)       # the strips
+    with pytest.raises(ServerFailing):
+        Down(concurrency=1, enlarge_stuck=True).read_all([jpeg(420, 400)])
