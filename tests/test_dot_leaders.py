@@ -59,6 +59,19 @@ def test_a_minus_after_the_dots_stays():
     assert D.fill(first, second)[0].endswith("Utica 1 2\n-5 was the lowest mark anywhere")
 
 
+def test_a_stray_word_at_the_cut_takes_no_price_from_the_next_row():
+    first = "Hogs at Chicago today\nMixed 7.50@8.40\nHeavy . ."
+    second = "Hogs at Chicago today\nMixed 7.50@8.40\nLight 7.90@8.60\nRough 7.10@7.30\nPigs 6.00@7.00"
+    got = D.fill(first, second)[0]
+    assert got == first[:-4] + "\nLight 7.90@8.60\nRough 7.10@7.30\nPigs 6.00@7.00"
+
+
+def test_the_same_word_read_two_ways_is_there_once():
+    first = "Hogs at Chicago today\nMixed 7.50@8.40\nHeavv . ."
+    second = "Hogs at Chicago today\nMixed 7.50@8.40\nHeavy 7.90@8.60\nRough 7.10@7.30\nPigs 6.00@7.00"
+    assert D.fill(first, second)[0] == first[:-4] + " 7.90@8.60\nRough 7.10@7.30\nPigs 6.00@7.00"
+
+
 def test_another_text_or_a_word_or_two_add_nothing():
     for second in ("1928 Seahawk for sale cheap now at the garage", "the cat sat down on the mat"):
         assert D.fill("the cat sat on the mat", second) == ("the cat sat on the mat", 0)

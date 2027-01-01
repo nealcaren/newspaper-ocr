@@ -25,6 +25,8 @@ MIN_RUN = 3
 MIN_SAME = 0.5
 #: ...and it must add this many words in all.
 MIN_ADDED = 5
+#: Two words this alike (difflib's ratio) are one word read two ways.
+ALIKE = 0.6
 
 _DOT = ".·•…‥_-–—"
 _WORD = re.compile(r"\S+")
@@ -87,8 +89,11 @@ def fill(first: str, second: str) -> tuple[str, int]:
         # the same spot read two ways (replace) is the first read's, unless a row or more is missing from it
         if op not in ("insert", "replace") or more < MIN_RUN:
             continue
-        keep = i1 - i0                                     # words of the first read here: its, then the rest
-        j0 += keep
+        # words of the first read here stay; the second's that are those, read another way, go.  A stray word at the cut
+        # is not its next word: taken for it, "Heavy" got the price of "Light"
+        i = i0
+        while i < i1 and SequenceMatcher(None, a[i][0], b[j0][0], autojunk=False).ratio() >= ALIKE:
+            i, j0 = i + 1, j0 + 1
         end = a[i1 - 1][2] if i1 else 0
         parts.append(first[at:end].rstrip())
         before = second[b[j0 - 1][2] if j0 else 0:b[j0][1]]
