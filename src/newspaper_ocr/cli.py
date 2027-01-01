@@ -63,7 +63,7 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
 
 
 #: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
-_WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
+_WITH_PROFILE = {"images", "profile_name", "server", "model", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
                  "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
                  "batch_dir", "no_merge", "copy_rest"}
 
@@ -74,18 +74,35 @@ def _given(ctx) -> list:
     return [p for p in ctx.command.params if ctx.get_parameter_source(p.name) is typed]
 
 
-def _check_profile_options(profile_name, server) -> None:
-    """Refuse the options --profile settles, and --server without it."""
-    if profile_name is not None:
-        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
+#: The way ``--backend glm-ocr`` read up to 0.16: DocLayout and the steps in pipeline.py.  Goes in the release after.
+OLD_GLM = "glm-ocr-old"
+
+
+def _route(profile_name, backend, server, glm_profile) -> tuple:
+    """(profile or None, backend): ``--backend glm-ocr`` is the profile *glm_profile*, and :data:`OLD_GLM` what it was.
+    Refuses the options a profile settles, and --server without one."""
+    glm = profile_name is None and backend == "glm-ocr"
+    if profile_name is not None or glm:
+        clash = [p.opts[0] for p in _given(click.get_current_context())
+                 if p.name not in _WITH_PROFILE and not (glm and p.name == "backend")]
+        if clash and glm:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --backend glm-ocr, which now reads as "
+                                   f"--profile {glm_profile} does. In this release --backend {OLD_GLM} still reads "
+                                   "the old way, with all its options.")
         if clash:
             raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
-    elif server is not None:
-        raise click.UsageError("--server needs --profile.")
+        if glm and server is None:
+            click.echo(f"--backend glm-ocr now reads as --profile {glm_profile} does, with the model in this process; "
+                       "it no longer looks for a server at localhost:8080 (give one with --server). "
+                       f"The old way: --backend {OLD_GLM}.", err=True)
+        return glm_profile if glm else profile_name, backend
+    if server is not None:
+        raise click.UsageError("--server needs --profile or --backend glm-ocr.")
+    return None, "glm-ocr" if backend == OLD_GLM else backend
 
 
 def _profile_pipeline(name, server, output="text", dpi=300):
-    """The Pipeline for --profile, its models loaded."""
+    """The Pipeline for --profile (or --backend glm-ocr), its models loaded."""
     from newspaper_ocr import Pipeline, profiles
     if name not in profiles.PROFILES:
         raise click.BadParameter(f"unknown profile {name!r}; known: {', '.join(sorted(profiles.PROFILES))}",
@@ -93,7 +110,9 @@ def _profile_pipeline(name, server, output="text", dpi=300):
     if server is not None and not server.strip():
         raise click.BadParameter("it is empty", param_hint="--server")
     typed = [p.name for p in _given(click.get_current_context())]
-    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts",) if k in typed}
+    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts", "model") if k in typed}
+    if "model" in over and not server:                     # a Hub name or a folder here, the served name on a server
+        over["model_id"] = over.pop("model")
     pipe = Pipeline.from_profile(name, server=server, output=output, **over)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
@@ -115,11 +134,12 @@ def _profile_pipeline(name, server, output="text", dpi=300):
               help="Read pages with a named profile, as `newspaper-ocr run` does (newsprint-2026), instead of "
                    "--backend and --detector: GLM-OCR in this process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
 @click.option("--server", default=None,
-              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
+              help="With --profile or --backend glm-ocr: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
                    "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
-                   "(use --model to name the hosted model)")
+                   "(use --model to name the hosted model). glm-ocr reads as --profile newsprint-2026 does; "
+                   "glm-ocr-old is how it read up to 0.16, for this release only")
 @click.option("--detector", "-d", default="auto",
               help="Detection backend: auto (prefers doclayout_yolo, then paddlex, "
                    "then as_yolo), doclayout_yolo, paddlex, mineru, mineru-vllm, "
@@ -130,7 +150,8 @@ def _profile_pipeline(name, server, output="text", dpi=300):
 @click.option("--output", "-o", default="text",
               help="Output format: text, json, hocr, alto (NDNP ALTO v2), html")
 @click.option("--model", "-m", default=None,
-              help="Custom model path (e.g., traineddata for Tesseract)")
+              help="Custom model path (e.g., traineddata for Tesseract). With --profile or --backend glm-ocr: the "
+                   "name the --server gives the model, or without one a Hugging Face name or a folder")
 @click.option("--model-dir", default=None,
               help="Model cache directory")
 @click.option("--mode", default="region",
@@ -216,7 +237,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
     failing page is logged and skipped rather than ending the run, and the exit
     status is 1 if any page failed.
     """
-    _check_profile_options(profile_name, server)
+    profile_name, backend = _route(profile_name, backend, server, "newsprint-2026")
     pages = _parse_pages(page_spec) if page_spec else None
     images = list(images)
     if files_from is not None:
@@ -342,9 +363,10 @@ def _parse_pages(spec: str) -> list[int]:
               help="Read pages with a named profile (ndnp-2026) instead of --backend and --detector: GLM-OCR in this "
                    "process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
 @click.option("--server", default=None,
-              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
+              help="With --profile or --backend glm-ocr: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
-              help="Recognition backend, as for the page command (glm-ocr reads best)")
+              help="Recognition backend, as for the page command (glm-ocr, which reads as --profile ndnp-2026 does, "
+                   "reads best)")
 @click.option("--detector", "-d", default="auto", help="Layout detector, as for the page command")
 @click.option("--hole-fill-detector", default=None, help="Second detector filling inked holes")
 @click.option("--model", "-m", default=None, help="Custom recognizer model")
@@ -387,7 +409,7 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
     """
     from newspaper_ocr.ndnp import check_outdir, reocr_batch
     from newspaper_ocr.recognizers.server import ServerFailing
-    _check_profile_options(profile_name, server)
+    profile_name, backend = _route(profile_name, backend, server, "ndnp-2026")
     part = _parse_shard(shard) if shard else None
     try:
         check_outdir(batch_dir, outdir)                    # before the models load

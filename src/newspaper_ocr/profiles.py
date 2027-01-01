@@ -74,6 +74,7 @@ class Profile:
     layout_model: str = ""                      # the path of its ONNX file (recorded as its name and sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
     repeats: bool = True                        # print two regions read left in one of them, as check-alto
+    margins: bool = True                        # text read off a blank margin or a strip of the next page blanked
     # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
@@ -214,10 +215,12 @@ PROFILES = {
     # twice; elsewhere they overlap as before.
     # 2026-12-31d: mastheads and running headers are read (not page numbers), and stand before the page's columns
     # (NewsBench 0.979 -> 0.984); a read that is only a rule ("---") is no text.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31d", read_mastheads=True, page_order=True),
+    # 2026-12-31e: text read off a blank margin or a cut-off strip of the next page is blanked ("margin"); a headline
+    # joins the leftmost of the columns level under it, and the page's heading is no column's headline.
+    "newsprint-2026": Profile("newsprint-2026", "2026-12-31e", read_mastheads=True, page_order=True),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31d", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2026-12-31e", furniture=True),
 }
 
 
