@@ -133,7 +133,7 @@ def fix_text(text: str) -> str:
                 new = s
         if new:
             letters = iter(new)                      # back in their places, a word cut at a line's end still cut
-            out += [text[at:m.start()], "".join(next(letters) if c.isalpha() else c for c in m[0])]
+            out += [text[at:m.start()], "".join(next(letters) if c.isalnum() else c for c in m[0])]
             at = m.end()
     return "".join(out) + text[at:]
 
