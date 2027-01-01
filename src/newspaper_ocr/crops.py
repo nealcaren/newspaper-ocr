@@ -26,12 +26,14 @@ FURNITURE = {"masthead", "newspaper_header", "page_number"}
 MASTHEADS = {"masthead", "newspaper_header"}
 #: Labels whose crops are headlines (the article's ``headline`` text).
 OPENS = {"title", "headline"}
+#: Columns whose tops are this near in height, as a share of the headline's, start level under it.
+LEVEL = 0.25
 #: Labels that join the article box below them.
 HEADS = {"headline", "title", "author"}
 
 
 def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines: bool = False,
-             furniture: bool = False, mastheads: bool = False) -> list[list]:
+             furniture: bool = False, mastheads: bool = False, page_order: bool = False) -> list[list]:
     """American Stories' units, in reading order: every article box is an article of its own; each headline or byline
     joins the nearest article box below it in its column (top within *reach* px of its bottom, or the headline nested
     in the box's top), or the headline right below it, so a stacked deck of headlines joins what its lowest joins; a
@@ -43,6 +45,10 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     With *span_headlines*, a headline over several columns that start right below it
     (:func:`~newspaper_ocr.layout_processor.headline_spans`) joins the first of them, not the one it covers most.
 
+    With *page_order*, the boxes of the page's heading (:func:`~newspaper_ocr.layout_processor.heading_rows`) stay
+    articles of their own, before the columns, and of columns side by side that start equally near under a headline
+    (within :data:`LEVEL` of its height) it joins the leftmost: a few px of difference in the boxes don't decide.
+
     On 1,200 pilot pages, against AS's own articles: 97% of same-article box pairs were one AS article and 93% of AS's
     were one of these.
     """
@@ -52,7 +58,11 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
 
     read = FURNITURE if furniture else MASTHEADS if mastheads else ()
     bodies = [g for g in regions if g.label == "article"]
-    heads = sorted((g for g in regions if g.label in HEADS), key=lambda g: -g.bbox.y1)   # bottom first
+    top = set()                    # the page's heading: no column's headlines
+    if page_order:
+        from newspaper_ocr.layout_processor import heading_rows
+        top = {id(regions[i]) for row in heading_rows(regions) for i in row}
+    heads = sorted((g for g in regions if g.label in HEADS and id(g) not in top), key=lambda g: -g.bbox.y1)  # bottom first
     first = {}                     # headline -> the first of the columns it stands over
     if span_headlines:
         from newspaper_ocr.layout_processor import headline_spans
@@ -63,19 +73,19 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
         if id(h) in first:
             owner[id(h)] = first[id(h)]
             continue
-        best = None
+        near = []
         for c in bodies + [x for x in heads if id(x) in owner]:          # article boxes, headlines already placed
             if c is h or xov(h, c) < 0.5 or c.bbox.y1 <= h.bbox.y1 or c.bbox.y0 < h.bbox.y0 - 10:
                 continue
             gap = max(0, c.bbox.y0 - h.bbox.y1)
-            if gap <= reach and (best is None or gap < best[0]):
-                best = (gap, c)
-        if best is None:
-            owner[id(h)] = None
-        elif best[1].label == "article":
-            owner[id(h)] = best[1]
-        else:                      # a headline below: join what it joins
-            owner[id(h)] = owner[id(best[1])] or best[1]
+            if gap <= reach:
+                near.append((gap, c))
+        gap, best = min(near, key=lambda n: n[0], default=(0, None))
+        if page_order and best is not None and best.label == "article":
+            best = min((c for g, c in near if c is best or c.label == "article" and xov(c, best) < 0.1
+                        and g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)), key=lambda c: c.bbox.x0)
+        # with a headline below, join what that joins
+        owner[id(h)] = best if best is None or best.label == "article" else owner[id(best)] or best
     arts = []
     for g in regions:                                   # reading order of the article boxes and loose items
         if g.label in SKIP and not (ads and g.label == AD) and g.label not in read:
@@ -219,18 +229,19 @@ def nested_furniture(page, region, others) -> list[tuple[int, int, int, int]]:
 
 
 def crops(page, articles: list[list], pad: int = PAD, mask: bool = True,
-          mask_neighbours: bool = False, span_headlines: bool = False, reach: float = 150, *, only=None) -> list[Crop]:
+          mask_neighbours: bool = False, reach: float = 150, *, only=None) -> list[Crop]:
     """Every region's crop, article by article (*page* a PIL image, in the regions' px).  With *mask*, an article
     box's crop has the same article's headline, title and byline boxes whited out (unrelated boxes are left).
     With *mask_neighbours*, every other region read on the page is whited out where it falls in a crop's pad (never
     inside the crop's own box): a thin heading's crop then can't take in the first line of the region below it.
-    With *span_headlines*, a headline can join another column's article than it would without; it is still whited out
-    (with *mask*) of the box it would have joined, within *reach* px as in :func:`group_as`, so it isn't read there.
+    A headline that *span_headlines* or *page_order* gave to another column's article, or to the page's heading, is
+    still whited out (with *mask*) of the box it would have joined without them, within *reach* px as in
+    :func:`group_as`, so it isn't read there.
     A page number or running header inside a masthead is whited out of the masthead's crop (:func:`nested_furniture`).
     *only* (a test on a region) leaves out the crops of the others."""
     every = [g for art in articles for g in art] if mask_neighbours else []
-    moved = {}                     # article box -> the headlines it would have without span_headlines
-    if span_headlines and mask:
+    moved = {}                     # article box -> the headlines it would have without span_headlines and page_order
+    if mask:
         # in the order they would have without it, which settles which of two boxes equally near a headline has it
         from newspaper_ocr.layout_processor import LayoutProcessor
         before = LayoutProcessor(overlaps="keep")._reading_order([g for art in articles for g in art])

@@ -306,10 +306,10 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
         for g in regions:                                  # not sent back between processes
             g.image = None
         arts = A.group_as(regions, ads=profile.ads, reach=profile.reach, span_headlines=profile.span_headlines,
-                          furniture=profile.furniture, mastheads=profile.read_mastheads)
+                          furniture=profile.furniture, mastheads=profile.read_mastheads,
+                          page_order=profile.page_order)
         crops = A.crops(img, arts, pad=profile.pad, mask=profile.mask,
-                        mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines,
-                        reach=profile.reach)
+                        mask_neighbours=profile.mask_neighbours, reach=profile.reach)
         return Prepared(src, img.size, arts, crops, time.monotonic() - t0, rel=rel)
     except Exception as e:  # noqa: BLE001 - one bad page must not end the run
         return Prepared(src, (0, 0), [], [], time.monotonic() - t0, f"{type(e).__name__}: {e}",
@@ -408,7 +408,7 @@ def _cut_crops(p, profile: Profile):
     t0 = time.monotonic()
     try:
         c = cut(load_page(p.source, profile), p.articles, pad=profile.pad, mask=profile.mask,
-                mask_neighbours=profile.mask_neighbours, span_headlines=profile.span_headlines, reach=profile.reach)
+                mask_neighbours=profile.mask_neighbours, reach=profile.reach)
         for x in c:
             x.region = None
         p.crops = c
@@ -1175,7 +1175,8 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
     out = page_outputs(img, p.articles, by_key, page_words, article_ids=[f"{name}/a{i}" for i in range(len(p.articles))],
                        page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
                        file_name=file_name, alto_settings=profile.alto_settings(p.scale),
-                       describe=profile.blank_descriptions, messages=profile.messages, repeats=profile.repeats)
+                       describe=profile.blank_descriptions, messages=profile.messages, repeats=profile.repeats,
+                       margins=profile.margins)
     return out, out.pop("repeated", 0)
 
 

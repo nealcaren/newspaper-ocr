@@ -1047,15 +1047,20 @@ heading, so headlines at the tops of columns stay with them. It also takes a box
 wider than a column and no wider than the picture, for its caption, so it no longer closes the columns the picture
 stands in. On 137 pages not used to design it (90 Chronicling America, 47 Dangerous Press; two detectors) it changed 70
 layouts; a blind AI check of the scans preferred the new order in 53, the old in 2, and found no difference in 15,
-mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
+mostly specks boxed above the text. A box in the side margin doesn't hide the heading, and the heading's boxes are no column's headlines. Since 2026-12-31e a
+headline over columns whose tops are level (within a quarter of its height) also joins the leftmost of them, in the profiles.
+Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
 read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
 trim. The separate setting `blank_descriptions`, for other descriptions of pictures, stays off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill`, `messages`, `repeats` and `margins` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
+- `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text in a box at the page's side is blanked,
+  with status `margin`, when docTR bears under 30% of it out and the box is a narrow strip (line ends of the next page), or
+  docTR sees no word in it; so is text in a box half the page tall with no word docTR sees. Nothing is, without word positions
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
@@ -1510,7 +1515,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message` or `repeat` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message`, `repeat` or `margin` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1524,7 +1529,7 @@ the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
 and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too. The profiles blank a region as `implausible` (more text than its box can hold),
 `foreign_script`, `message` (only the model's own words, or numbers that count on without end) or `repeat` (another region
-has the same print, so there is nothing to read again); `reread` as `unconfirmed` (nothing the second model or docTR read too).
+has the same print, so there is nothing to read again) or `margin` (a blank margin, or a cut-off strip of the next page); `reread` as `unconfirmed` (nothing the second model or docTR read too).
 
 ## Review Site
 

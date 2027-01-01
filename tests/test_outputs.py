@@ -545,3 +545,28 @@ def test_numbers_the_model_counted_on_from_stay(text, seen, left):
     out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
                        Det(_row(seen, 20, 60)), messages=True, repeats=True)
     assert out["json"]["regions"][0]["text"] == left
+
+
+def test_margins_read_as_text_are_blanked():
+    """A cut-off strip of the next page and blank margins lose their text; real print that docTR missed elsewhere, and a
+    column at the page's side that docTR bears out, keep it."""
+    invented = "It will be used to regulate the use of the land by all"
+    boxes = {"strip": (0, 100, 40, 900), "column": (50, 100, 450, 480), "side": (990, 100, 1400, 480),
+             "missed": (500, 100, 900, 480), "blank": (1360, 500, 1400, 700), "tall": (910, 100, 980, 900),
+             "ad": (0, 920, 60, 990)}
+    arts = [[_r("cartoon_or_advertisement" if k == "ad" else "article", *b)] for k, b in boxes.items()]
+    said = {k: TEXT if k in ("column", "side") else "ing ter ed of the" if k == "strip" else invented for k in boxes}
+    reads = {(i, 0): Read(said[k]) for i, k in enumerate(boxes)}
+    det = Det(_words(TEXT, 60, 120, 20, 5) + _words(TEXT, 1000, 120, 20, 5) + _words("x", 5, 200, 20))
+    page = Image.new("RGB", (1400, 1000), "white")
+
+    def run(words, **kw):
+        out = page_outputs(page, arts, dict(reads), words, page_path="p.jpg", **kw)
+        regs = dict(zip(boxes, out["json"]["regions"]))
+        return out, {k for k, r in regs.items() if r["status"] == "margin"}, regs
+    out, gone, regs = run(det, margins=True)
+    assert gone == {"strip", "blank", "tall"}
+    assert all(r["text"] == ("" if k in gone else said[k]) for k, r in regs.items())
+    assert regs["strip"]["raw_text"] == said["strip"] and regs["strip"]["fixes"] == ["margin"]
+    assert "ter" not in out["alto"] and {r["i"] for r in out["words"]["regions"]} == {1, 2, 3, 6}
+    assert run(det)[1] == run(None, margins=True)[1] == run(Det([]), margins=True)[1] == set()
