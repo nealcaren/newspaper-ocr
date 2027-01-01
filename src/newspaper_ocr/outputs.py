@@ -147,7 +147,7 @@ def _only(lines, keep):
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
                  alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False,
-                 repeats: bool = False) -> dict:
+                 repeats: bool = False, margins: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
     found), ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`) and, where
     *messages* or *repeats* had anything to look at, ``repeated`` (words taken out because another region has them).
@@ -184,6 +184,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         add_word_geometry(lay, detected)
         if messages:
             _cut_counting(lay, detected, regions)
+    if margins and words is not None:                # margins read as text: likewise
+        lay.regions = verdict.blank_margins(lay.regions, regions, detected, W, H)
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
         lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     src = Counter()

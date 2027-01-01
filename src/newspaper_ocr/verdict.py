@@ -12,11 +12,12 @@ A scheme page goes through them in two phases, around word placement:
 
 **After words**, for the rules that need to know what docTR saw:
 
-6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
-8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
+6. ``margin``: text read off a blank margin or a cut-off strip of the next page (:func:`blank_margins`)
+7. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
+8. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+9. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
    ``repeats``, in :mod:`newspaper_ocr.fixes`, comes after it)
-9. the ``overfull`` flag (:func:`overfull`), from the text that is left
+10. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -43,14 +44,16 @@ printed caption has them).  Such a region gets status ``described`` and no text,
 from __future__ import annotations
 
 import re
+import statistics
 from dataclasses import dataclass, field
 
 from newspaper_ocr import messages
 from newspaper_ocr.messages import drop_tokens  # noqa: F401 - re-exported
 
 #: Region statuses these rules blank a region with (its text is empty, its read is in ``raw_text``).
-BLANKED = frozenset({"implausible", "described", "foreign_script", "message", "repeat"})
+BLANKED = frozenset({"implausible", "described", "foreign_script", "message", "repeat", "margin"})
 HEADINGS = {"headline", "author", "title"}
+MARGIN_LABELS = {"article", "text"}
 PICTURES = {"cartoon_or_advertisement", "photograph", "figure"}
 _TOKEN = re.compile(r"\S+")
 #: px of page around a region in its crop.
@@ -315,6 +318,64 @@ def settle(read, box) -> Verdict:
     return v
 
 
+#: :func:`blank_margins`: a box reaches the page's side when it ends within this share of the width from it...
+MARGIN_REACH = 0.012
+#: ...and is a strip when it is narrower than this share of the page's median column.
+MARGIN_STRIP = 0.6
+#: A box this tall, as a share of the page, with no word in it that docTR sees is blank, wherever it is.
+MARGIN_TALL = 0.5
+#: A strip is judged on this many words or more that docTR could bear out (3+ Latin letters or digits), else it stays: a
+#: column of prices, or of print in another script, has none.
+MARGIN_WORDS = 3
+#: This many different words of 3+ letters are a column's print, though docTR sees none of it (invented: up to 64 seen).
+MARGIN_PROSE = 120
+
+
+def _blank(reg: dict, why: str) -> None:
+    """The site JSON's region *reg* without its text, which its ``raw_text`` keeps; *why* is its status and its fix."""
+    reg.setdefault("raw_text", reg["text"])
+    reg["fixes"] = reg.get("fixes", []) + [why]
+    reg.update(text="", status=why)
+    flags = [f for f in reg.pop("flags", []) if f != "counted"]      # it holds nothing now
+    if flags:
+        reg["flags"] = flags
+
+
+def blank_margins(placed: list, regions: list[dict], detected: list, width: int, height: int) -> list:
+    """What GLM-OCR made of margins, blanked: running text in a narrow strip at the page's side (line ends of the next
+    page) that docTR doesn't bear out, and in a box half the page tall in which docTR sees no word.  A box where docTR
+    sees nothing stays when it holds a column's worth of different words, and so does any other box: docTR misses real
+    print too.  Arguments as in
+    :func:`blank_descriptions`, *detected* docTR's words.  Returns the placed regions that keep their text."""
+    body = [r for r in regions if r["label"] in MARGIN_LABELS]
+    if not body or not detected:                           # docTR saw nothing on the whole page: no witness
+        return placed
+    from newspaper_ocr.word_geometry import norm
+    column = statistics.median(r["bbox"][2] - r["bbox"][0] for r in body)
+    keep = []
+    for r in placed:
+        reg, b = regions[int(r.id)], r.bbox
+        if reg["label"] in MARGIN_LABELS and reg["status"] == "ok":
+            ws = [w for ln in (r.lines or []) for w in ln.words]
+            borne = sum(w.source == "anchor" for w in ws)
+            could = sum(len(norm(w.text)) >= 3 for w in ws)
+            # 3 px: as word placement takes a region's words
+            empty = not borne and not any(b.x0 - 3 <= (d.x0 + d.x1) / 2 <= b.x1 + 3
+                                          and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
+            unlike = could >= MARGIN_WORDS and borne < 0.3 * could
+            side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
+            if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
+                blank = (b.y1 - b.y0 >= MARGIN_TALL * height
+                         and len(set(re.findall(r"[^\W\d_]{3,}", reg["text"].lower()))) < MARGIN_PROSE)
+            else:
+                blank = side and unlike and b.x1 - b.x0 < MARGIN_STRIP * column
+            if blank:
+                _blank(reg, "margin")
+                continue
+        keep.append(r)
+    return keep
+
+
 def blank_descriptions(placed: list, regions: list[dict], have_words: bool = True) -> list:
     """Picture descriptions blanked, once words are placed.  *placed* are the page's regions with text and their
     lines of words, each ``id`` an index into *regions* (the site JSON's), whose text and status change here.
@@ -326,11 +387,7 @@ def blank_descriptions(placed: list, regions: list[dict], have_words: bool = Tru
                  if ws and have_words else None)
         reg = regions[int(r.id)]
         if is_description(r.text, r.label, share):
-            reg.setdefault("raw_text", reg["text"])
-            reg["fixes"] = reg.get("fixes", []) + ["described"]
-            reg.update(text="", status="described")
-            if "counted" in reg.get("flags", []):          # it holds nothing now
-                reg["flags"] = [f for f in reg["flags"] if f != "counted"]
+            _blank(reg, "described")
         else:
             keep.append(r)
     return keep

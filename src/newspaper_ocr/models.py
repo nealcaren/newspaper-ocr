@@ -84,7 +84,8 @@ class Line:
 #   message         — only the model's own message, or numbers counting on without end
 #   repeat          — only print that another region has too
 REGION_STATUSES = ("ok", "timeout", "repetition", "error", "chunked_partial",
-                   "hallucination", "described", "implausible", "foreign_script", "message", "repeat")
+                   "hallucination", "described", "implausible", "foreign_script", "message", "repeat",
+                   "margin")
 
 
 @dataclass
