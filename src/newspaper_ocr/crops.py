@@ -46,8 +46,8 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     (:func:`~newspaper_ocr.layout_processor.headline_spans`) joins the first of them, not the one it covers most.
 
     With *page_order*, the boxes of the page's heading (:func:`~newspaper_ocr.layout_processor.heading_rows`) stay
-    articles of their own, before the columns, and of columns side by side that start equally near under a headline
-    (within :data:`LEVEL` of its height) it joins the leftmost: a few px of difference in the boxes don't decide.
+    articles of their own, before the columns, and of columns side by side (or their own headings) that start
+    equally near under a headline (within :data:`LEVEL` of its height) it joins the leftmost: a few px of difference in the boxes don't decide.
 
     On 1,200 pilot pages, against AS's own articles: 97% of same-article box pairs were one AS article and 93% of AS's
     were one of these.
@@ -55,6 +55,11 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
     def xov(a, b):
         w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
         return w / max(1, min(a.bbox.x1 - a.bbox.x0, b.bbox.x1 - b.bbox.x0))
+
+    def holds(a, b):               # a box inside a column: the column is what stands under the headline
+        w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
+        high = min(a.bbox.y1, b.bbox.y1) - max(a.bbox.y0, b.bbox.y0)
+        return min(w, high) > 0 and w * high >= 0.8 * (b.bbox.x1 - b.bbox.x0) * (b.bbox.y1 - b.bbox.y0)
 
     read = FURNITURE if furniture else MASTHEADS if mastheads else ()
     bodies = [g for g in regions if g.label == "article"]
@@ -81,9 +86,9 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             if gap <= reach:
                 near.append((gap, c))
         gap, best = min(near, key=lambda n: n[0], default=(0, None))
-        if page_order and best is not None and best.label == "article":
-            best = min((c for g, c in near if c is best or c.label == "article" and xov(c, best) < 0.1
-                        and g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)), key=lambda c: c.bbox.x0)
+        if page_order and best is not None:
+            best = min((c for g, c in near if c is best or g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)
+                        and (xov(c, best) < 0.1 or c.label == "article" and holds(c, best))), key=lambda c: c.bbox.x0)
         # with a headline below, join what that joins
         owner[id(h)] = best if best is None or best.label == "article" else owner[id(best)] or best
     arts = []

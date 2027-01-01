@@ -255,6 +255,10 @@ def test_a_headline_joins_the_first_of_the_columns_level_under_it():
     h, c1, c2 = _r("headline", 100, 100, 700, 160), _r("article", 0, 174, 390, 900), _r("article", 410, 170, 800, 900)
     assert A.group_as([c1, h, c2]) == [[c1], [h, c2]]
     assert A.group_as([c1, h, c2], page_order=True) == [[h, c1], [c2]]
+    sub, under = _r("headline", 20, 172, 380, 190), _r("article", 0, 195, 390, 900)   # the first has a heading of its own
+    assert A.group_as([sub, under, h, c2], page_order=True) == [[h, sub, under], [c2]]
+    column, box = _r("article", 0, 174, 390, 900), _r("article", 30, 170, 360, 300)   # a box drawn inside a column
+    assert A.group_as([column, _r("headline", 0, 100, 390, 160), box], page_order=True)[0][-1] is column
     low = _r("article", 0, 190, 390, 900)                                    # starts half the headline's height lower
     assert A.group_as([low, h, c2], page_order=True) == [[low], [h, c2]]
 
