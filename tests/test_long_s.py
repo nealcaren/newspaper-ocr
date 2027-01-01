@@ -44,6 +44,7 @@ def test_other_pages_stay_as_they_are():
     for dialect in ("the fauces were seen from the rooft", "he fales at his profe-shun of the law"):
         assert L.fix_page({0: dialect}) == {}                          # two, neither of them long
     assert L.fix_page({0: "the fauces were seen from the rooft, and the refort"}) != {}
+    assert L.fix_page({0: "a sugar sifter of the old kind and two ash sifters"}) == {}        # one word, and its plural
     assert L.fix_page({}) == {} and L.fix_page({0: None, 1: ""}) == {}
 
 

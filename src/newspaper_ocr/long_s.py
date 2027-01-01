@@ -87,7 +87,9 @@ def shown_by(text: str) -> set:
 
 
 def shows(words) -> bool:
-    """Whether a page's different misread *words* are enough to show the long s."""
+    """Whether a page's different misread *words* are enough to show the long s (a plural is no second word: "sifter",
+    "sifters")."""
+    words = {w for w in words if not (w.endswith("s") and w[:-1] in words)}
     return len(words) >= 3 or len(words) == 2 and any(len(w) >= LONG for w in words)
 
 
