@@ -94,3 +94,16 @@ def test_an_rgb_page_with_a_transparent_colour_goes_through_the_pipelines_loader
     im.putpixel((3, 3), (90, 90, 90))
     im = _open(im, "PNG", transparency=(10, 10, 10))
     assert Pipeline._load_image(im).getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_specks_on_a_blank_16_bit_tiff_whose_zero_is_white_stay_faint():
+    a = np.array([[0, 250, 16000]], np.uint16)
+    out = np.asarray(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))[0, :, 0]
+    assert out.tolist() == [255, 254, 193]
+
+
+@pytest.mark.parametrize("clear", [0, 65535])
+def test_a_16_bit_png_with_a_clear_value(clear):
+    a = np.array([[clear, 400, 4095]], np.uint16)                # a 12-bit scan
+    out = np.asarray(to_rgb(_open(Image.fromarray(a), "PNG", transparency=clear)))[0, :, 0]
+    assert out.tolist() == [255, 25, 255]

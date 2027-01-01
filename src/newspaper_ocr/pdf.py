@@ -65,14 +65,14 @@ def rotate_image(image: Image.Image, degrees: int) -> Image.Image:
 
 def _largest_embedded_image(doc, page) -> Image.Image | None:
     """Return the page's largest embedded image by pixel area, if any."""
-    best_xref = None
+    best_xref, best_mask = None, 0
     best_area = 0
     for info in page.get_images(full=True):
         # (xref, smask, width, height, ...) — see PyMuPDF's Page.get_images.
         xref, width, height = info[0], info[2], info[3]
         area = width * height
         if area > best_area:
-            best_xref, best_area = xref, area
+            best_xref, best_mask, best_area = xref, info[1], area
 
     if best_xref is None:
         return None
@@ -80,7 +80,16 @@ def _largest_embedded_image(doc, page) -> Image.Image | None:
     extracted = doc.extract_image(best_xref)
     if not extracted or not extracted.get("image"):
         return None
-    return to_rgb(Image.open(io.BytesIO(extracted["image"])))
+    image = to_rgb(Image.open(io.BytesIO(extracted["image"])))
+    # A PDF keeps an image's transparency apart from it, as a second image, often a sharper one
+    mask = doc.extract_image(best_mask) if best_mask else None
+    if mask and mask.get("image"):
+        alpha = to_rgb(Image.open(io.BytesIO(mask["image"]))).convert("L")
+        size = max(image.width, alpha.width), max(image.height, alpha.height)
+        image, alpha = image.resize(size), alpha.resize(size)
+        image.putalpha(alpha)
+        image = to_rgb(image)
+    return image
 
 
 def page_image(

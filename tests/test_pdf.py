@@ -154,3 +154,20 @@ def test_a_16_bit_scan_in_a_pdf_keeps_its_greys(tmp_path):
     doc.save(str(tmp_path / "deep.pdf"))
     out = np.asarray(next(page_images(tmp_path / "deep.pdf")).convert("L")).astype(int)
     assert np.abs(out - (gray >> 8)).max() <= 2
+
+
+@pytest.mark.parametrize("sharper", [1, 2])
+def test_clear_paper_in_a_pdf_is_white(tmp_path, sharper):
+    """The stored colour is black all over; only the mask says where the ink is."""
+    import numpy as np
+    alpha = np.zeros((400 * sharper, 300 * sharper), np.uint8)
+    alpha[100 * sharper:200 * sharper] = 255
+    ink, mask = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (300, 400)).save(ink, "PNG")
+    Image.fromarray(alpha).save(mask, "PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=ink.getvalue(), mask=mask.getvalue())
+    doc.save(str(tmp_path / "clear.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "clear.pdf")).convert("L"))
+    assert np.array_equal(out, 255 - alpha)
