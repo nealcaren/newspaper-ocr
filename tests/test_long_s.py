@@ -41,6 +41,9 @@ def test_other_pages_stay_as_they_are():
     later = "To be fold by the printer, at the fame time; a fack of flour"
     assert L.fix_page({0: later}) == {} and L.fix_page({0: later + " and an affortment"}) == {}     # one word only
     assert L.fix_page({0: later + " affortment, affortment"}) == {}
+    for dialect in ("the fauces were seen from the rooft", "he fales at his profe-shun of the law"):
+        assert L.fix_page({0: dialect}) == {}                          # two, neither of them long
+    assert L.fix_page({0: "the fauces were seen from the rooft, and the refort"}) != {}
     assert L.fix_page({}) == {} and L.fix_page({0: None, 1: ""}) == {}
 
 
@@ -48,6 +51,7 @@ def test_other_languages_are_left_alone():
     german = "Der Kaifer und die Kaiferin waren mit dem Profeffor auf der Reife, und das Waffer war nicht gut"
     assert L.fix_page({0: german}) == {}
     assert fixed(german) == german
+    assert L.fix_page({0: german, 1: "Wafhington, Bofton, Maffachufetts"}) == {}
 
 
 def test_text_around_the_words_is_kept():

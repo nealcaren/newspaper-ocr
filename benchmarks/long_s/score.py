@@ -47,7 +47,7 @@ def main():
         if out:
             out.write(json.dumps(dict(p, regions=[new[i] for i in regs]), ensure_ascii=False) + "\n")
         n = sum(len(words(t)) for t in regs.values())
-        shown = L.shown_by(t for t in regs.values() if t and L._in_english(t))
+        shown = L.shown_by("\n".join(t for t in regs.values() if t and L.in_english(t)))
         kinds = Counter(w.lower() for t in regs.values() for w in words(t)
                         if w.lower() in shown)
         ch = 0

@@ -217,8 +217,8 @@ in the same way.
 **The old long s.** Until about 1800–1810 English print used ſ for s everywhere but at a word's end, and GLM-OCR
 sometimes reads it as f ("fuch", "affortment", "to be fold"). On a page that shows this, such an f becomes s again:
 always where the word as read is no word, and for a word either way ("fold", "fame") only between neighbours that
-settle it. A page shows it with two different words of five letters or more that are common ones only with s; no other
-page changes. It is on by default for region recognizers and in the named profiles (setting `long_s`), needs wordfreq
+settle it. A page shows it with three different words of five letters or more that are common ones only with s, or two
+if one has seven letters; no other page changes. It is on by default for region recognizers and in the named profiles (setting `long_s`), needs wordfreq
 (`newspaper-ocr[words]`; without it the text stays as read), and is for English: text in German, French or Spanish is left
 alone. Off with `--no-long-s` or `Pipeline(long_s=False)`. Profiles keep the read in `raw_text`, with `long_s` in `fixes`.
 It was tested on GLM-OCR only.
