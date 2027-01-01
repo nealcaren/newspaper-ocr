@@ -988,10 +988,11 @@ With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--prin
 **Tables cut at their dots.** GLM-OCR can get stuck writing a table's dot leaders ("Richmond . . . . . ."), and the loop
 guard then cuts the table there ("Richmond . ."). With `--enlarge-stuck` (off in the named profiles) a band stuck that way,
 and that the 250-px strips don't read cleanly, is read once more at twice the size. That read replaces the cut one if it
-doesn't loop, has at least half as many words again (and five more), and still has the cut read's words in the same order: 80%
-of them, 95% of the figures exactly as they were and after the same word, and the last three before each cut. Otherwise the cut read stays. Nothing checks
-the rows it adds. Such regions carry the flag `enlarged`. It has no effect on crops already enlarged (`--scale 2`). Don't use
-it on faint lists of names and amounts (the Negro World's donation lists): amounts came loose from their names there.
+doesn't loop, has at least half as many words again (and five more), keeps 80% of the cut read's words and has as many
+figures; otherwise the cut read stays. Nothing checks that the figures are right or beside the right names: about 4% of the
+words it added to a test's tables were wrong, repeated or out of place (judged by Claude against the scans). Such regions
+carry the flag `enlarged`. It has no effect on crops already enlarged (`--scale 2`). Don't use it on faint lists of names
+and amounts (the Negro World's donation lists): amounts came loose from their names there.
 
 **Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
 else on the CPU), with the same crops, bands, reply caps and re-reads:
