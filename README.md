@@ -41,7 +41,7 @@ pip install "newspaper-ocr[mineru,doclayout]"
 
 # Mac / local (lowest memory): DocLayout-YOLO + GLM-OCR
 pip install "newspaper-ocr[doclayout]"    # DocLayout-YOLO detector
-pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model
+pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model, and docTR for --backend glm-ocr
 
 # Other optional backends:
 pip install "newspaper-ocr[paddlex]"      # PP-DocLayout detector
@@ -90,7 +90,8 @@ results = pipe.ocr_batch(["page1.jp2", "page2.jp2", "page3.jp2"])
 
 ```bash
 newspaper-ocr page.jp2                                     # basic OCR
-newspaper-ocr page.jp2 --backend glm-ocr --output json    # Mac/local: DocLayout + GLM-OCR, JSON
+newspaper-ocr page.jp2 --backend glm-ocr --output json    # GLM-OCR in this process (a GPU helps), JSON
+newspaper-ocr page.jp2 --backend glm-ocr --server http://localhost:8000/v1    # ... on an OCR server
 newspaper-ocr page.jp2 --detector mineru --hole-fill-detector doclayout_yolo \
     --backend mineru                                       # Linux + CUDA: best accuracy
 newspaper-ocr page.jp2 --model news_combo_fast            # bundled fine-tuned model

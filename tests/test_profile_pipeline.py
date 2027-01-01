@@ -3,6 +3,7 @@ import json
 import sys
 from xml.etree import ElementTree
 
+import click
 import pytest
 import test_verdict_golden as G
 from click.testing import CliRunner
@@ -189,3 +190,41 @@ def test_a_dead_server_stops_a_batch(run_out, tmp_path, monkeypatch):
     assert got.exit_code == 1 and "Error: stopped: 22 of the last 22 regions" in got.output
     recs = [json.loads(x) for x in log.read_text().splitlines()]
     assert [r["status"] for r in recs] == ["error", "error"] and "_stop" not in recs[1]      # not the other two
+
+
+@pytest.mark.parametrize("command, profile", [("page", "newsprint-2026"), ("ndnp", "ndnp-2026")])
+def test_backend_glm_ocr_is_the_profile(command, profile, tmp_path, monkeypatch):
+    """One way to read with GLM-OCR: the backend's name gives the profile, and the old way has a name of its own."""
+    from newspaper_ocr import cli
+    made, cmd = [], main if command == "page" else cli.ndnp
+    base = [__file__] if command == "page" else [str(tmp_path / "batch"), "--outdir", str(tmp_path / "new")]
+    (tmp_path / "batch").mkdir()
+
+    def profiled(name, server, *a):
+        made.append((name, server))
+        raise click.ClickException("made")
+
+    def old(**kw):
+        made.append((kw["backend"], kw["markup"]))
+        raise click.ClickException("made")
+    monkeypatch.setattr(cli, "_profile_pipeline", profiled)
+    monkeypatch.setattr(cli, "_build_pipeline", old)
+    got = CliRunner().invoke(cmd, [*base, "--backend", "glm-ocr", "--server", "http://h:1/v1"])
+    assert made.pop() == (profile, "http://h:1/v1") and "now reads" not in got.output
+    got = CliRunner().invoke(cmd, [*base, "--backend", "glm-ocr"])
+    assert made.pop() == (profile, None) and f"now reads as --profile {profile}" in got.output
+    got = CliRunner().invoke(cmd, [*base, "--backend", "glm-ocr", "--detector", "paddlex", "--markup", "raw"])
+    assert got.exit_code == 2 and not made and "--detector, --markup can't be used with --backend glm-ocr" in " ".join(
+        got.output.split())
+    CliRunner().invoke(cmd, [*base, "--backend", "glm-ocr-old", "--markup", "raw"])
+    assert made.pop() == ("glm-ocr", "raw")
+    got = CliRunner().invoke(cmd, [*base, "--backend", "glm-ocr-old", "--server", "http://h:1/v1"])
+    assert got.exit_code == 2 and not made and "--server needs" in got.output
+
+
+def test_model_names_the_model(monkeypatch):
+    made = []
+    monkeypatch.setattr(Pipeline, "from_profile", lambda name, server=None, output="text", **kw: made.append(kw) or 1 / 0)
+    for server in ([], ["--server", "http://h:1/v1"]):
+        CliRunner().invoke(main, [__file__, "--backend", "glm-ocr", "--model", "some/glm", *server])
+    assert made == [{"model_id": "some/glm"}, {"model": "some/glm"}]

@@ -422,7 +422,17 @@ Requires: `pip install "newspaper-ocr[lightonocr]"`
 pipe = Pipeline(recognizer="glm-ocr")
 ```
 
-Runs either against a local MLX/vLLM server (`mode="api"`, the default) or
+On the command line, `--backend glm-ocr` is another name for `--profile newsprint-2026` (and for `--profile ndnp-2026`
+in `newspaper-ocr ndnp`), so GLM-OCR reads a page the same way whichever command you use: see "In the ordinary command"
+below for what it does. The model runs in this process, or on `--server URL`; `--model` names it. Options the profile
+settles, such as `--detector` or `--word-geometry`, are refused. Until 0.16 this backend put DocLayout boxes, GLM-OCR and
+the steps of `Pipeline` together, on a server at `localhost:8080`. For one more release, `--backend glm-ocr-old` still
+does, with all its options.
+
+`Pipeline(recognizer="glm-ocr")`, above, is unchanged: it puts a pipeline together from parts. In Python, the profile is
+`Pipeline.from_profile("newsprint-2026")`.
+
+The recognizer runs either against a local MLX/vLLM server (`mode="api"`, the default) or
 directly through transformers on a GPU (`mode="local"`).
 
 ```python
@@ -931,8 +941,8 @@ pipe = Pipeline.from_profile("newsprint-2026")                                  
 text = pipe.ocr("page.jp2")
 ```
 
-Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
-rest, so options like `--backend` are refused beside it (`--foreign-scripts` works). Coordinates are in the pixels of the image you gave, also for a
+`--backend glm-ocr` means the same as `--profile newsprint-2026`. Without either, Tesseract reads the page. The profile settles the detector, the recognizer and the
+rest, so options like `--backend` are refused beside it (`--foreign-scripts` and `--model` work). Coordinates are in the pixels of the image you gave, also for a
 JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
@@ -1276,7 +1286,8 @@ layout = pipe.analyze("0532.jp2")
 xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(layout)
 ```
 
-On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
+On the CLI: `newspaper-ocr page.jp2 --backend mineru --word-geometry doctr -o alto`. With `--backend glm-ocr` the
+word boxes come without an option.
 
 `word_geometry="doctr-regions"` (`--word-geometry doctr-regions`) reads each layout region with text on its own crop
 (6 px of page around it, tiled inside it when large) and keeps the words centred in it, instead of tiling the whole
@@ -1424,7 +1435,7 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
 - gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
 - goes to its old relative path under `--outdir`.
 
-**With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
+**With a profile.** `--profile ndnp-2026`, which `--backend glm-ocr` stands for, reads the pages with the newsprint settings (see "A named profile on a GPU
 server") instead of `--backend` and `--detector`, and also reads the page numbers, which
 `newsprint-2026` leaves out:
 
