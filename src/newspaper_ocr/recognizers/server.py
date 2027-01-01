@@ -240,28 +240,41 @@ class CropReader:
     def _read_band(self, crop: bytes, span, scale):
         return self.read(self.band_jpeg(crop, span, scale), scale)
 
-    def _reread_band(self, crop: bytes, span, scale, stopped: bool = False):
-        """A looping band read again: in strips, or, where it is too short for them and the server *stopped* it,
-        whole without the stop.  As :meth:`strip_reread`."""
+    def _reread_band(self, crop: bytes, span, scale, stopped: str | None = None):
+        """A looping band read again: in strips, or, where it is too short for them and the server stopped it (its text
+        then is *stopped*), whole without the stop.  As :meth:`strip_reread`."""
         jpeg = self.band_jpeg(crop, span, scale)
         res = self.strip_reread(jpeg, scale)
-        return self._unstopped(jpeg, scale) if res is None and stopped else res
+        return self._unstopped(jpeg, scale, stopped) if res is None and stopped is not None else res
 
-    def _unstopped(self, jpeg: bytes, scale: int | None = None) -> tuple[str, str]:
-        """An image whose read the server stopped, read without the stop: (text, status) as :meth:`strip_reread`.
-        "error" or "empty": nothing better than the stopped read, which is cut right where its loop starts."""
+    def _unstopped(self, jpeg: bytes, scale: int | None, stopped: str) -> tuple[str, str]:
+        """An image whose read the server stopped at the text *stopped*, read without the stop: (text, status) as
+        :meth:`strip_reread`.  "error" or "empty": nothing better than *stopped*, cut right where its loop starts."""
         text, finish = self.read(jpeg, scale, stop=False)
         if finish and finish.startswith("error"):
             return "", "error"
         text = self.clean(text)
-        # the loop the server saw can be longer than is_runaway looks for
-        tail = rep._server_tail(strip_html(text))
-        end = len(strip_html(text).rstrip())
-        if tail and end - tail[0] >= max(rep.LOOP_MIN_REPS * tail[1], rep.LOOP_MIN_CHARS):
-            return rep.truncate_server_loop(text), "loop"
+        bare = strip_html(text).rstrip()
+        if not re.search(r"\w", bare):                     # nothing, or markup alone
+            return "", "empty"
+        if self._loops_on(bare, strip_html(stopped)):
+            cut = rep.truncate_server_loop(text)
+            return ("", "empty") if cut == text.strip() else (cut, "loop")       # uncut: its loop is inside markup
         if rep.is_runaway(text, hit_limit=finish == "length"):
             return "", "empty"                             # no loop at its end to cut: a cut elsewhere takes real text
-        return (text, "length" if finish == "length" else "ok") if text.strip() else ("", "empty")
+        return text, "length" if finish == "length" else "ok"
+
+    @staticmethod
+    def _loops_on(text: str, stopped: str) -> bool:
+        """Whether *text* ends in a loop: the one *stopped* ends in, however few times, or any that would pass for one in
+        :func:`~newspaper_ocr.repetition.tail_loop`, at any length the server looks for."""
+        tail, was = rep._server_tail(text), rep._server_tail(stopped)
+        if tail is None:
+            return False
+        start, period = tail
+        if len(text) - start >= max(rep.LOOP_MIN_REPS * period, rep.LOOP_MIN_CHARS):
+            return True
+        return was is not None and was[1] == period and text[start:start + period] in stopped[was[0]:was[0] + 2 * period]
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
@@ -280,7 +293,7 @@ class CropReader:
             t, how = self.clean(t), "length" if f == "length" else "ok"
             if f == "repetition":
                 mid = len(seen)
-                again, how = self._unstopped(strip, scale)
+                again, how = self._unstopped(strip, scale, t)
                 if how in ("error", "empty"):              # the stopped read, cut; only the doubt of the one kept counts
                     t, how = _cut_loop(t, f), "loop"
                     del seen[mid:]
@@ -334,7 +347,7 @@ class CropReader:
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
                 elif _looped(text, finish):
-                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k), finish == "repetition")
+                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k), *([text] if finish == "repetition" else []))
                     text = _cut_loop(text, finish)              # kept if the band can't be re-read
                 elif finish == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
@@ -413,7 +426,10 @@ class ServerReader(CropReader):
                         d = least_sure((c.get("logprobs") or {}).get("content"))
                         if d is not None and hasattr(self._doubts, "seen"):
                             self._doubts.seen.append(d)
-                    return c["message"]["content"] or "", c.get("finish_reason")
+                    finish = c.get("finish_reason")
+                    if finish == "repetition" and "repetition_detection" not in body:
+                        finish = "stop"                    # not asked for: a read like any other
+                    return c["message"]["content"] or "", finish
                 except Exception as e:  # noqa: BLE001
                     err = repr(e)[:200]
             return "", "error: " + str(err)

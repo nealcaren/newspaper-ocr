@@ -57,18 +57,18 @@ class SecondReader(ServerReader):
     def __init__(self, url: str = "http://localhost:8001/v1", model: str = "second-reader", prompt: str = "", **kw):
         super().__init__(url, model, prompt, **kw)
 
-    def read(self, jpeg, scale=None, stop=True):
+    def read(self, jpeg, scale=None):
         """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else left out (a
         list with the same words in every line isn't a loop).  So is a loop inside markup, which can't be cut off."""
         cap = self.max_tokens_for(jpeg, scale)
         for limit in dict.fromkeys((cap, MAX_TOKENS)):
-            text, finish = self._request(jpeg, limit, stop)
+            text, finish = self._request(jpeg, limit)
             loops = tail_loop(self.clean(text)), tail_loop(strip_html(self.clean(text)))
             if loops[0] or finish != "length" and not loops[1]:
                 return text, finish
         return "", "length"
 
-    def _reread_band(self, crop, span, scale, stopped=False):
+    def _reread_band(self, crop, span, scale):
         return None
 
     def _post(self, body):

@@ -356,7 +356,7 @@ def test_with_a_long_s_put_back_no_word_both_readings_have_goes(tmp_path):
         assert "fee." in left and "notice." in left
 
 
-def test_a_loop_its_server_reports_is_cut_not_read_again():
+def test_a_loop_its_server_reports_is_a_read_like_any_other():
     import io
 
     from PIL import Image
@@ -368,4 +368,4 @@ def test_a_loop_its_server_reports_is_cut_not_read_again():
         def _post(self, body):
             return {"choices": [{"message": {"content": "Row . . . . . ."}, "finish_reason": "repetition"}]}
 
-    assert Fake().read_all([buf.getvalue()])[0].text == "Row . ."
+    assert Fake().read_all([buf.getvalue()])[0].text == "Row . . . . . ."

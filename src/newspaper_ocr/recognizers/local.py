@@ -58,7 +58,7 @@ class LocalReader(CropReader):
         ends = set(ends if isinstance(ends, (list, tuple)) else [ends])
         return proc.decode(new, skip_special_tokens=True), len(new) >= max_tokens and int(new[-1]) not in ends
 
-    def _request(self, jpeg: bytes, max_tokens: int, stop: bool = True) -> tuple[str, str | None]:
+    def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
         try:
             image = Image.open(io.BytesIO(jpeg)).convert("RGB")
             with self._one:

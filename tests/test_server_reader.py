@@ -115,27 +115,40 @@ def test_print_that_looks_like_a_loop_is_read_without_the_stop():
     assert out[0].flags == ["error:0", "repetition:0"] and out[0].text == "No. 1 . ."
 
 
+class Strips(R.ServerReader):
+    """Answers a 300x600 band and its three strips in order; the first strip is stopped, and *free* is its read without."""
+
+    def __init__(self, free, **kw):
+        super().__init__(stop_loops=32, concurrency=1, unsure=1.0, **kw)
+        self.free, self.asked = free, []
+        self.stopping = iter([("No. 1 . . . . . .", "repetition", -4.0), ("Row Alpha . . . . . .", "repetition", -2.0),
+                              ("Row Beta", "stop", -0.25), ("Row Gamma", "stop", -0.5)])
+
+    def _post(self, body):
+        self.asked.append("repetition_detection" in body)
+        text, finish, lp = next(self.stopping) if self.asked[-1] else self.free
+        if text is None:
+            raise OSError("server down")
+        return {"choices": [{"message": {"content": text}, "finish_reason": finish,
+                             "logprobs": {"content": [{"token": text or "x", "logprob": lp}]}}]}
+
+
+def test_a_stopped_strip_is_read_without_the_stop():
+    r = Strips(("Row Alpha to the end", "stop", -0.3))
+    out = r.read_all([_crop(300, 600)])[0]
+    assert out.text.split("\n") == ["Row Alpha to the end", "Row Beta", "Row Gamma"]
+    assert out.flags == ["reread:0"] and out.doubt == 0.25           # of "Row Gamma", not the stopped 1.0 or 2/7
+    assert r.asked == [True, True, False, True, True]
+
+
 def test_a_stopped_strip_is_never_dropped():
-    # strips of a 300x600 band: one stopped, whose read without the stop is empty or fails; the others fine
-    for free in (("", "stop"), (None, None), ("```\n```", "stop")):
-        n = []
-
-        class Mixed(Fake):
-            def _post(self, body):
-                h = int(body["max_tokens"])
-                n.append(h)
-                if "repetition_detection" not in body:
-                    self.answer = lambda *a: free
-                elif len(n) == 1:                                    # the band
-                    self.answer = lambda *a: ("No. 1 . . . . . .", "repetition")
-                elif len(n) == 2:                                    # its first strip
-                    self.answer = lambda *a: ("Row Alpha . . . . . .", "repetition")
-                else:
-                    self.answer = lambda *a: ("Row Beta", "stop")
-                return super()._post(body)
-
-        out = Mixed(None, stop_loops=32, concurrency=1).read_all([_crop(300, 600)], max_error_share=1)
-        assert "Row Alpha" in out[0].text and "Row Beta" in out[0].text and out[0].flags == ["repetition:0"]
+    # its read without the stop is empty, markup alone, or fails: the stopped one stays, cut, with its own doubt
+    for free in ("", "---", "```\n```", "<table><tr><td></td></tr></table>", None):
+        r = Strips((free, "stop", -9.0))
+        out = r.read_all([_crop(300, 600)], max_error_share=1)[0]
+        assert out.text.split("\n") == ["Row Alpha . .", "Row Beta", "Row Gamma"] and out.flags[0] == "repetition:0"
+        assert out.doubt == 2 / 7                                    # "Row Alpha . . . . ."'s, not its failed re-read's 9
+        assert r.asked == [True, True] + [False] * (2 if free is None else 1) + [True, True]
 
 
 def test_a_loop_that_goes_on_without_the_stop_is_cut():
@@ -152,23 +165,30 @@ def test_a_loop_that_goes_on_without_the_stop_is_cut():
     assert r.read_all([_crop(300, 200)])[0].text == "No. 1 . ."
 
 
-def test_only_the_kept_reads_doubt_counts():
-    def reply(text, finish, lp):
-        return {"choices": [{"message": {"content": text}, "finish_reason": finish, "logprobs": {
-            "content": [{"token": text or "x", "logprob": lp}]}}]}
+def test_a_known_loop_is_cut_at_fewer_copies():
+    unit = ("The Negro next Tuesday will spit it out and the Negro next Wednesday will join him and place his hand on a "
+            "ticket to the end of time. Both parties are always appealing to him for support of their own candidates. ")
 
-    class Doubting(R.ServerReader):
+    class Known(Fake):
         def _post(self, body):
-            if "repetition_detection" in body:
-                return reply("Row . . . . . .", "repetition", -2.0)
-            return reply("Row", "stop", -0.25) if self.better else reply("", "stop", -3.0)
+            stop = "repetition_detection" in body
+            self.answer = lambda *a: (self.lead + unit * (4 if stop else 5), "repetition" if stop else "stop")
+            return super()._post(body)
 
-    r = Doubting(stop_loops=32, unsure=1.0)
-    r.better = True
-    for h in (200, 600):
-        assert r.read_all([_crop(300, h)])[0].doubt == 0.25
-    r.better = False                                                 # the stopped strips are kept, and their doubt
-    assert r.read_all([_crop(300, 600)])[0].doubt < 3.0
+    r = Known(None, stop_loops=4)
+    r.lead = "Lot 47 sold for $356.50. "
+    out = r.read_all([_crop(300, 200)])[0]
+    assert out.text.startswith("Lot 47 sold") and out.text.count("spit it out") == 2 and out.flags == ["repetition:0"]
+    # a loop inside markup can't be cut there: the stopped read stays
+    cell = "<table><tr><td>Lot 47 sold for $356.50. " + "and so on " * 110 + "</td></tr></table>"
+    out = Stopping(lambda w, h, m: (cell, "stop"), always=True).read_all([_crop(300, 200)])[0]
+    assert out.text == "No. 1 . ."
+
+
+def test_a_repetition_nobody_asked_about_is_a_read_like_any_other():
+    r = Fake(lambda w, h, m: ("Row Alpha . . . . . .", "repetition"))
+    out = r.read_all([_crop(300, 600)])[0]
+    assert out.text == "Row Alpha . . . . . ." and out.flags == [] and len(r.calls) == 1
 
 
 def test_stop_loops_is_asked_for_only_when_set():
