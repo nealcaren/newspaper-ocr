@@ -88,8 +88,8 @@ class Profile:
         if not 0 <= self.unsure < float("inf") or (self.unsure and self.reader == "local"):
             raise ValueError(f'unsure must be a number, 0 or more, and needs reader="server"; got {self.unsure!r}')
         if isinstance(self.stop_loops, bool) or not isinstance(self.stop_loops, int) or not (
-                self.stop_loops == 0 or self.stop_loops >= 2) or (self.stop_loops and self.reader == "local"):
-            raise ValueError(f'stop_loops must be 0 or a whole number >= 2, and needs reader="server"; got {self.stop_loops!r}')
+                self.stop_loops == 0 or self.stop_loops >= 16) or (self.stop_loops and self.reader == "local"):
+            raise ValueError(f'stop_loops must be 0 or a whole number >= 16 (printed rows repeat too), and needs reader="server"; got {self.stop_loops!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')

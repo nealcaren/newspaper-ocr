@@ -143,7 +143,7 @@ def test_a_stopped_strip_is_read_without_the_stop():
 
 def test_a_stopped_strip_is_never_dropped():
     # its read without the stop is empty, markup alone, or fails: the stopped one stays, cut, with its own doubt
-    for free in ("", "---", "```\n```", "<table><tr><td></td></tr></table>", None):
+    for free in ("", "---", r"$\ldots$", "```\n```", "<table><tr><td></td></tr></table>", None):
         r = Strips((free, "stop", -9.0))
         out = r.read_all([_crop(300, 600)], max_error_share=1)[0]
         assert out.text.split("\n") == ["Row Alpha . .", "Row Beta", "Row Gamma"] and out.flags[0] == "repetition:0"
@@ -151,38 +151,27 @@ def test_a_stopped_strip_is_never_dropped():
         assert r.asked == [True, True] + [False] * (2 if free is None else 1) + [True, True]
 
 
-def test_a_loop_that_goes_on_without_the_stop_is_cut():
-    words = "one two three four five six seven eight nine ten eleven twelve".split()
-    unit = " ".join(f"{w}{i}" for i in range(4) for w in words)[:228] + " "
-    prices = " ".join(f"No. {i}, {i * 7} bales sold at auction." for i in range(45))
-    assert R.rep.tail_loop(prices + " " + unit * 20) is None         # longer than is_runaway looks for
-    for finish in ("stop", "length"):
-        r = Stopping(lambda w, h, m: (prices + " " + unit * 20, finish), always=True)
-        out = r.read_all([_crop(300, 200)])
-        assert out[0].flags == ["repetition:0"] and "No. 44," in out[0].text and out[0].text.count(unit.strip()) == 2
-    # real print that repeats, cut short by the limit with no loop at its end: the stopped read stays
-    r = Stopping(lambda w, h, m: (prices + " and so the", "length"), always=True)
-    assert r.read_all([_crop(300, 200)])[0].text == "No. 1 . ."
-
-
-def test_a_known_loop_is_cut_at_fewer_copies():
+def test_a_read_without_the_stop_is_treated_as_if_there_were_no_stop():
     unit = ("The Negro next Tuesday will spit it out and the Negro next Wednesday will join him and place his hand on a "
             "ticket to the end of time. Both parties are always appealing to him for support of their own candidates. ")
+    replies = [("May wheat 98 98 98 98", "stop"), (LOOP, "stop"), ("Lot 47 sold. " + unit * 20, "stop"),
+               ("<table><tr><td>Albany</td><td>9.15</td></tr><tr><td>Buffalo . . . .</td></tr></table>", "stop"),
+               ("$100 Preferred $87.50 " + " ".join(f"{i} National Biscuit Company pfd" for i in range(99)), "length")]
+    for reply in replies:
+        on = Stopping(lambda w, h, m: reply, always=True).read_all([_crop(300, 200)])[0]
+        off = Fake(lambda w, h, m: reply).read_all([_crop(300, 200)])[0]
+        assert on.text == off.text
 
-    class Known(Fake):
+
+def test_a_stopped_band_whose_strips_have_no_words_stays():
+    class Ruled(Fake):
         def _post(self, body):
-            stop = "repetition_detection" in body
-            self.answer = lambda *a: (self.lead + unit * (4 if stop else 5), "repetition" if stop else "stop")
+            n = len(self.calls)
+            self.answer = lambda *a: ("Albany Troy Utica . . . . . .", "repetition") if n == 0 else ("---", "stop")
             return super()._post(body)
 
-    r = Known(None, stop_loops=4)
-    r.lead = "Lot 47 sold for $356.50. "
-    out = r.read_all([_crop(300, 200)])[0]
-    assert out.text.startswith("Lot 47 sold") and out.text.count("spit it out") == 2 and out.flags == ["repetition:0"]
-    # a loop inside markup can't be cut there: the stopped read stays
-    cell = "<table><tr><td>Lot 47 sold for $356.50. " + "and so on " * 110 + "</td></tr></table>"
-    out = Stopping(lambda w, h, m: (cell, "stop"), always=True).read_all([_crop(300, 200)])[0]
-    assert out.text == "No. 1 . ."
+    out = Ruled(None, stop_loops=32, concurrency=1).read_all([_crop(300, 400)])[0]
+    assert out.text == "Albany Troy Utica . ." and out.flags == ["repetition:0"]
 
 
 def test_a_repetition_nobody_asked_about_is_a_read_like_any_other():

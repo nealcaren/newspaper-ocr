@@ -513,7 +513,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
                    "(0: off; for `newspaper-ocr reread`)")
 @click.option("--stop-loops", type=int, default=None,
-              help="Have the server end a reply whose tokens repeat this many times in a row (0: off, or 2 or more; 32 "
+              help="Have the server end a reply whose tokens repeat this many times in a row (0: off, or 16 or more; 32 "
                    "measured). Faster, but it can lose print that looks like a loop, such as rows of dots; vLLM 0.31+")
 @click.option("--page-order/--no-page-order", default=None,
               help="Read the page's heading (name, date, and page number if read) before its columns, not between two of them "
