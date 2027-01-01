@@ -217,7 +217,7 @@ in the same way.
 **The old long s.** Until about 1800–1810 English print used ſ for s everywhere but at a word's end, and GLM-OCR
 sometimes reads it as f ("fuch", "affortment", "to be fold"). On a page that shows this, such an f becomes s again:
 where the word as read is no word, and for a word either way ("fold", "fame") next to words that nearly always go with
-the s-word. A page shows it with three different words of five letters or more that are common ones only with s, or two
+the s-word, if the other neighbour doesn't go with the f-word ("the fame of"). A page shows it with three different words of five letters or more that are common ones only with s, or two
 if one has seven letters. On 30 test pages of 1773–1810 this corrected about 60% of the misread words; "fail" for "sail" is the
 commonest one left. Two kinds of mistake remain: a real f-word between neighbours of the s-word ("will fell the trees"),
 and, on about 1 later page in 2,000 (dialect, mostly), a few words changed on a page without the long s. Turn it off for

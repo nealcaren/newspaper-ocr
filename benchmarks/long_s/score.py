@@ -15,7 +15,7 @@ from newspaper_ocr import long_s as L
 
 
 def words(t):
-    return [w for w in L._WORD.findall(t or "")]
+    return L.words(t or "")
 
 
 def fold(w):

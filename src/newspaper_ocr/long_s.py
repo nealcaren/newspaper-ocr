@@ -9,7 +9,7 @@ the long s, and nothing on any other:
    dialect ("profe-shun") or a rare word ("fauces") can look like one, but hardly ever so many on a page.
 2. **No word as read** ("fuch", "affortment"): changed if it is a word with s for f.
 3. **A word either way** ("fold", "fame"): changed only between neighbours that go with the s-word and hardly ever with
-   the f-word ("to be fold", "the fame time"): ``long_s_phrases.json``, counted in newspapers of 1770-1810 by
+   the f-word ("to be fold", "the fame time"), and none that goes with the f-word ("the fame of"): ``long_s_phrases.json``, counted in newspapers of 1770-1810 by
    ``benchmarks/long_s/phrases.py``.
 
 The neighbours leave a few words of the second kind wrong: "fell the trees" becomes "sell" as "fell the goods" does.
@@ -38,7 +38,9 @@ _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty f
     fettling finless fizzling flaxen flayer flayers fledge fletching gaffed gaffing leafing refection refold unfound wefts
     sifter sifters wifely""".split())
 
-_WORD = re.compile(r"[^\W\d_]+")
+#: A word, or one cut at a line's end ("bufi-" / "nefs").
+_WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n\s*[^\W\d_]+)?")
+_CUT = re.compile(r"[-¬]\s*")
 #: What may stand between two neighbours: no full stop, number or new paragraph.
 _BETWEEN = re.compile(r"(?:[^\S\n]|[,'’\"“”*_-])*\n?(?:[^\S\n]|[,'’\"“”*_-])*")
 _ENGLISH = frozenset("the and of to that is was for with which by be this are from have has his".split())
@@ -50,7 +52,8 @@ _FOREIGN = frozenset("der sie ihn ich wir aus bei nach und das ist von mit nicht
 
 @lru_cache(maxsize=1)
 def phrases() -> dict:
-    """{f-word: (s-word, words before it, words after it)}, in lower case, the neighbours with s for every f."""
+    """{f-word: (s-word, words before it and after it that go with the s-word, before and after that may be the
+    f-word's)}, in lower case, the neighbours with s for every f."""
     read = json.loads((Path(__file__).parent / "long_s_phrases.json").read_text(encoding="utf-8"))
     return {w: (s, *map(frozenset, sides)) for w, (s, *sides) in read.items()}
 
@@ -62,7 +65,7 @@ def _zipf(w: str) -> float:
 
 
 @lru_cache(maxsize=200_000)
-def with_s(word: str) -> tuple[str, float, float]:
+def with_s(word: str) -> tuple[str, float, float]:                      # (whole: letters alone)
     """The commonest word that *word* is with s for one or more of its f's, that word's frequency and *word*'s; "" if
     it has no f that could be a long s."""
     at = [i for i, c in enumerate(word[:-1]) if c == "f"]
@@ -83,9 +86,14 @@ def no_word(w: str, common: float) -> str:
     return "" if w.lower() in _REAL else new if was < NO_WORD and z >= max(common, was + MORE) else ""
 
 
+def words(text: str) -> list[str]:
+    """The words of *text*, those cut at a line's end whole."""
+    return [_CUT.sub("", w) for w in _WORD.findall(text)]
+
+
 def _languages(text: str) -> tuple[int, int]:
     """How many of the commonest English words *text* has, and how many of other languages'."""
-    ws = [w.lower() for w in _WORD.findall(text)]
+    ws = [w.lower() for w in words(text)]
     return sum(w in _ENGLISH for w in ws), sum(w in _FOREIGN for w in ws)
 
 
@@ -97,32 +105,35 @@ def in_english(text: str) -> bool:
 
 def shown_by(text: str) -> set:
     """The different words in *text* that show the long s."""
-    return {w.lower() for w in _WORD.findall(text)
+    return {w.lower() for w in words(text)
             if len(w) >= MIN_LETTERS and no_word(w, COMMON) and not with_s(w)[2]}
 
 
-def shows(words) -> bool:
-    """Whether a page's different misread *words* are enough to show the long s (a plural is no second word: "sifter",
+def shows(kinds) -> bool:
+    """Whether a page's different misread words (*kinds*) are enough to show the long s (a plural is no second word: "sifter",
     "sifters")."""
-    words = {w for w in words if not (w.endswith("s") and w[:-1] in words)}
-    return len(words) >= 3 or len(words) == 2 and any(len(w) >= LONG for w in words)
+    kinds = {w for w in kinds if not (w.endswith("s") and w[:-1] in kinds)}
+    return len(kinds) >= 3 or len(kinds) == 2 and any(len(w) >= LONG for w in kinds)
 
 
 def fix_text(text: str) -> str:
     """*text*, English and of a page with the long s, with the f's that are misread long s's as s."""
     found = list(_WORD.finditer(text))
-    fold = [m[0].lower().replace("f", "s") for m in found]
+    whole = [_CUT.sub("", m[0]) for m in found]
+    fold = [w.lower().replace("f", "s") for w in whole]
     together = [bool(_BETWEEN.fullmatch(text, a.end(), b.start())) for a, b in zip(found, found[1:])] + [False]
     out, at = [], 0
-    for i, m in enumerate(found):
-        w = m[0]
+    for i, (m, w) in enumerate(zip(found, whole)):
         new = no_word(w, LONG_WORD if len(w) >= MIN_LETTERS else SHORT_WORD)
         if not new and w in phrases():
-            s, before, after = phrases()[w]
-            if i and together[i - 1] and fold[i - 1] in before or together[i] and fold[i + 1] in after:
+            s, before, after, not_before, not_after = phrases()[w]
+            b = fold[i - 1] if i and together[i - 1] else ""
+            a = fold[i + 1] if together[i] else ""
+            if (b in before or a in after) and b not in not_before and a not in not_after:
                 new = s
         if new:
-            out += [text[at:m.start()], new]
+            letters = iter(new)                      # back in their places, a word cut at a line's end still cut
+            out += [text[at:m.start()], "".join(next(letters) if c.isalpha() else c for c in m[0])]
             at = m.end()
     return "".join(out) + text[at:]
 

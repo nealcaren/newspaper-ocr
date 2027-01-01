@@ -26,7 +26,7 @@ def test_words_that_are_none_as_read():
 def test_words_either_way_need_their_neighbours():
     assert fixed("To be fold by the printer, at the fame time") == "To be sold by the printer, at the same time"
     for real in ("a fold of sheep", "his fame and fortune", "they found the fort", "if the crops fail again",
-                 "five fine feather beds", "the wife of the chief", "a safe and sound roof"):
+                 "five fine feather beds", "the wife of the chief", "a safe and sound roof", "the fame of Washington"):
         assert fixed(real) == real
 
 
@@ -73,6 +73,12 @@ def test_without_wordfreq_nothing_changes(monkeypatch):
     r = {(0, 0): SimpleNamespace(text=OLD, flags=[])}
     V.before_words([], r, long_s=True)
     assert r[0, 0].text == OLD
+
+
+def test_a_word_cut_at_a_line_end_is_one():
+    assert fixed("fuch bufi-\nnefs and an affort-\n  ment") == "such busi-\nness and an assort-\n  ment"
+    for real in ("a con-\nfession", "de-\nfeated", "the de-\nfense of the coun-\ntry", "his profe-\nssion"):
+        assert fixed(real) == real
 
 
 def test_text_around_the_words_is_kept():
