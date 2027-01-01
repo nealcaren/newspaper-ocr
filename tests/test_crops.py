@@ -188,22 +188,20 @@ def test_a_headline_moved_to_the_first_column_stays_out_of_the_others_crops():
         c = A.crops(page, arts, **kw)[2]
         assert c.region is b2
         return Image.open(io.BytesIO(c.jpeg)).getpixel((160, 24)) < 50           # in the headline's bottom 25 px
-    assert dark() and dark(mask=False, span_headlines=True)
-    assert not dark(span_headlines=True)
+    assert dark(mask=False) and not dark()
     # so is a deck narrower than the column it moved from
     page.paste((0, 0, 0), (355, 65, 645, 100))
     h, deck = _r("headline", 256, 0, 744, 60), _r("headline", 355, 65, 645, 100)
     c1, c2, c3 = (_r("article", x, 87, x + 320, 900) for x in (0, 340, 680))
     arts = A.group_as([h, deck, c1, c2, c3], span_headlines=True)
     assert arts == [[h, deck, c1], [c2], [c3]]
-    c = A.crops(page, arts, span_headlines=True)[3]
+    c = A.crops(page, arts)[3]
     assert c.region is c2 and Image.open(io.BytesIO(c.jpeg)).getpixel((160, 20)) > 200
     # a heading that only laps a box it never belonged to blanks nothing there
     page = Image.new("RGB", (1000, 900), "black")
     x, lap = _r("article", 340, 50, 660, 900), _r("headline", 0, 0, 356, 70)
     arts = [[lap, _r("article", 0, 80, 320, 900)], [x]]
-    for kw in ({}, {"span_headlines": True}):
-        assert Image.open(io.BytesIO(A.crops(page, arts, **kw)[2].jpeg)).getpixel((18, 20)) < 50
+    assert Image.open(io.BytesIO(A.crops(page, arts)[2].jpeg)).getpixel((18, 20)) < 50
 
 
 def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed():
@@ -217,7 +215,7 @@ def test_a_moved_headline_is_masked_in_the_box_it_had_though_the_order_changed()
     for on in (False, True):
         order = LayoutProcessor(overlaps="keep", span_headlines=on)._reading_order(regions)
         arts = A.group_as(order, span_headlines=on)
-        for c in A.crops(page, arts, span_headlines=on):
+        for c in A.crops(page, arts):
             if c.kind == "article":
                 b = c.region.bbox
                 im = Image.open(io.BytesIO(c.jpeg))
@@ -250,3 +248,30 @@ def test_a_mastheads_crop_leaves_out_the_page_number_in_it():
     got = {c.region.label: Image.open(io.BytesIO(c.jpeg)) for c in A.crops(page, arts)}
     assert got["masthead"].getpixel((30, 37)) > 200 and got["masthead"].getpixel((200, 40)) < 60
     assert got["page_number"].getpixel((30 - 3, 37 - 13)) < 60
+
+
+def test_a_headline_joins_the_first_of_the_columns_level_under_it():
+    """A few px between the tops of the boxes don't decide which column a headline over two of them is read with."""
+    h, c1, c2 = _r("headline", 100, 100, 700, 160), _r("article", 0, 174, 390, 900), _r("article", 410, 170, 800, 900)
+    assert A.group_as([c1, h, c2]) == [[c1], [h, c2]]
+    assert A.group_as([c1, h, c2], page_order=True) == [[h, c1], [c2]]
+    sub, under = _r("headline", 20, 172, 380, 190), _r("article", 0, 195, 390, 900)   # the first has a heading of its own
+    assert A.group_as([sub, under, h, c2], page_order=True) == [[h, sub, under], [c2]]
+    column, box = _r("article", 0, 174, 390, 900), _r("article", 30, 170, 360, 300)   # a box drawn inside a column
+    assert A.group_as([column, _r("headline", 0, 100, 390, 160), box], page_order=True)[0][-1] is column
+    assert A.group_as([box, column, _r("headline", 0, 100, 390, 160)], page_order=True)[0][-1] is box   # the one read first
+    thin, side = _r("article", 5, 172, 388, 200), _r("article", 420, 162, 700, 300)   # a low box on top of the first
+    assert A.group_as([thin, _r("article", 0, 202, 390, 900), h, c2], page_order=True)[0] == [h, thin]
+    assert A.group_as([c1, h, c2, side], page_order=True)[0] == [h, c1]       # one inside the second doesn't count
+    assert len(A.group_as([c1, _r("headline", 100, 170, 700, 160), c2], page_order=True)) == 2        # an inverted box
+    low = _r("article", 0, 190, 390, 900)                                    # starts half the headline's height lower
+    assert A.group_as([low, h, c2], page_order=True) == [[low], [h, c2]]
+
+
+def test_the_pages_heading_is_no_columns_headline():
+    from newspaper_ocr.layout_processor import LayoutProcessor
+    name, place = _r("masthead", 300, 10, 900, 40), _r("headline", 0, 60, 250, 75)
+    date, number = _r("headline", 300, 60, 900, 75), _r("headline", 950, 60, 1200, 75)
+    cols = [_r("article", x, 100, x + 390, 1900) for x in (0, 400, 800)]
+    order = LayoutProcessor(overlaps="keep", page_order=True)._reading_order([*cols, number, date, place, name])
+    assert A.group_as(order, mastheads=True, page_order=True) == [[g] for g in (name, place, date, number, *cols)]
