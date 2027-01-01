@@ -985,6 +985,17 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
 
+**Dot leaders.** GLM-OCR can get stuck writing a table's dots ("Richmond . . . . . ."), and the loop guard then cuts the
+table at its first row ("Richmond . ."). With `--dot-leaders` (off in the named profiles) a band stuck that way, and that the
+250-px strips don't save, is read once more with its leaders painted out, and the rows the first read lacks are put in from
+that read. What the first read has never changes. Such regions carry the flag `leaders` instead of `repetition`. It makes no
+difference to tables whose dots are too far apart to be found, or whose second read gets stuck too.
+
+On 405 Library of Congress pages (1880-1930) it filled 12 regions on 9 pages, about 525 words (0.03%), for at most 0.5% more
+requests. In 25 filled regions of 22 pages it wasn't built on, 87 of the 1,137 words added were wrong by eye (one reader), 50
+of them in one stock table whose fractions came out as "23%"; without that table 37 of 991. Look at flagged regions
+before using their figures.
+
 **Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
 else on the CPU), with the same crops, bands, reply caps and re-reads:
 

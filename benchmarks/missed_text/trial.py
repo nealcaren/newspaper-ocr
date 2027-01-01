@@ -5,7 +5,6 @@ census) run on finished pages, with a record of every block of print docTR saw t
     trial.py find   PAIRS.tsv OUT --url http://h:8000/v1   GPU: docTR, the census and its reads
     trial.py sheets PAIRS.tsv OUT --n 200                  a picture per sampled block, for a check against the scan
     trial.py report OUT                                    counts
-    trial.py compare PAIRS.tsv OUT --new DIR               the same pages read with --keep-dropped: what came and went
 
 PAIRS.tsv: page image <tab> the page JSON `run` wrote.  Nothing it reads is changed.
 """
@@ -299,61 +298,10 @@ def report(a):
         print("  ", v, k)
 
 
-def compare(a):
-    """Two runs over the same pages: the regions only the new one has (as blocks.jsonl, for `sheets`), and by page the
-    words gained and lost (more or fewer of a word on the page), and the words in runs of 8 that the page has twice."""
-    def twice(ts):
-        runs = [tuple(ts[i:i + 8]) for i in range(len(ts) - 7)]
-        c = Counter(runs)
-        return len({k for i, r in enumerate(runs) if c[r] > 1 for k in range(i, i + 8)})
-
-    def box(r):
-        return r["label"], *r["bbox"]
-    new = defaultdict(list)
-    for p in a.new.rglob("*.json"):
-        if not p.name.endswith(".words.json"):
-            new[p.name].append(p)
-    fb, rows = open(a.out / "blocks.jsonl", "w"), []
-    for image, old in pairs(a.pairs):
-        key, old = key_of(image), Path(old)
-        found = new[old.name]
-        if len(found) > 1:                                 # the same file name in several folders
-            found = [p for p in found if p.parts[-4:] == old.parts[-4:]]
-        if len(found) != 1:
-            rows.append(dict(key=key, error=f"{len(found)} new pages"))
-            continue
-        o, n = json.loads(old.read_text()), json.loads(found[0].read_text())
-        ot, nt = ([t for r in d["regions"] for t in wg._tokens(r["text"])] for d in (o, n))
-        grams = {tuple(ot[i:i + 3]) for i in range(len(ot) - 2)}
-        before, after = {box(r) for r in o["regions"]}, {box(r) for r in n["regions"]}
-        added = [r for r in n["regions"] if box(r) not in before]
-        for i, r in enumerate(added):
-            ts, b = wg._tokens(r["text"]), r["bbox"]
-            g = [tuple(ts[k:k + 3]) for k in range(len(ts) - 2)]
-            fb.write(json.dumps(dict(
-                id=f"{key}#{i}", key=key, image=image, where="kept box", label=r["label"], bbox=b, words=len(ts), detected="",
-                stage="added" if r["text"].strip() else f"no text ({r['status']})", read=r["text"], flags=r.get("flags", []),
-                already=round(sum(x in grams for x in g) / len(g), 2) if g else None,
-                edge=b[0] < 0.015 * n["width"] or b[2] > 0.985 * n["width"]), ensure_ascii=False) + "\n")
-        co, cn = Counter(ot), Counter(nt)
-        rows.append(dict(key=key, old=len(ot), new=len(nt), boxes=len(added), gone=len(before - after),
-                         gained=sum((cn - co).values()), lost=sum((co - cn).values()),
-                         twice_old=twice(ot), twice_new=twice(nt)))
-    fb.close()
-    (a.out / "compare.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    ok = [r for r in rows if "error" not in r]
-    print(len(ok), "pages,", len(rows) - len(ok), "without a new read")
-    print({k: sum(r[k] for r in ok) for k in ("old", "new", "boxes", "gone", "gained", "lost", "twice_old", "twice_new")})
-    for what in ("gained", "lost"):
-        print("most", what)
-        for r in sorted(ok, key=lambda r: -r[what])[:15]:
-            print("  ", r)
-
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="do", required=True)
-    for name, fn in dict(layout=layout, find=find, sheets=sheets, report=report, compare=compare).items():
+    for name, fn in dict(layout=layout, find=find, sheets=sheets, report=report).items():
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         if name != "report":
@@ -364,7 +312,6 @@ if __name__ == "__main__":
         s.add_argument("--pages", type=int, default=8)
         s.add_argument("--limit", type=int)
         s.add_argument("--n", type=int, default=200)
-        s.add_argument("--new", type=Path)
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     a.fn(a)
