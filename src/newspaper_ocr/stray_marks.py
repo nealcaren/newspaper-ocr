@@ -28,8 +28,8 @@ from newspaper_ocr.print_size import ink_mask
 
 _DASH = re.compile(r"[-–—~_=]+")
 KEEP = re.compile(r"[&$½¼¾]|^\.{2,}$")
-#: A word is judged by its ink only below this Tesseract confidence (0-100), by model.
-CUTOFF = {"news_combo_fast": 90.0, "eng": 96.0}
+#: A word is judged by its ink only below this Tesseract confidence (0-100), by model; 101 is always.
+CUTOFF = {"news_alto_fast": 101.0, "news_combo_fast": 90.0, "eng": 96.0}
 DEFAULT_CUTOFF = 90.0
 #: Type height (px) assumed on a page with no word of three letters.
 DEFAULT_HEIGHT = 18.0

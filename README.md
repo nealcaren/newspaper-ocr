@@ -77,7 +77,7 @@ pipe = Pipeline(recognizer="glm-ocr")     # detector="auto" -> doclayout_yolo
 pages = pipe.ocr_pdf("issue.pdf")
 
 # Bundled fine-tuned Tesseract model (free, fully local)
-pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
+pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 
 # JSON output with bounding boxes, confidence, and status
 pipe = Pipeline(output="json")
@@ -93,7 +93,7 @@ newspaper-ocr page.jp2                                     # basic OCR
 newspaper-ocr page.jp2 --backend glm-ocr --output json    # Mac/local: DocLayout + GLM-OCR, JSON
 newspaper-ocr page.jp2 --detector mineru --hole-fill-detector doclayout_yolo \
     --backend mineru                                       # Linux + CUDA: best accuracy
-newspaper-ocr page.jp2 --model news_combo_fast            # bundled fine-tuned model
+newspaper-ocr page.jp2 --model news_alto_fast             # bundled fine-tuned model
 newspaper-ocr *.jp2 --outdir results/ --output text       # batch to files
 newspaper-ocr issue.pdf --outdir results/                 # multi-page PDF, one file per page
 newspaper-ocr page.jp2 --backend mineru --markup raw      # keep VLM HTML tables/LaTeX (default: plain text)

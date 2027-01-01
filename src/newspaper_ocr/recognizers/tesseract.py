@@ -53,7 +53,7 @@ class TesseractRecognizer(LineRecognizer):
         Parameters
         ----------
         model : str
-            Tesseract language/model name (e.g. "eng", "news_combo_fast").
+            Tesseract language/model name (e.g. "eng", "news_alto_fast").
         tessdata_dir : str or Path, optional
             Custom tessdata directory.  When *None* the recognizer checks
             the bundled ``models/tessdata/`` directory first, falling back

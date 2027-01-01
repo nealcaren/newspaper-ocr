@@ -232,7 +232,7 @@ def test_a_picture_read_again_keeps_its_word_boxes():
 
 
 @needs_tesseract
-@pytest.mark.parametrize("model", ["eng", "news_combo_fast"])          # the bundled model has a tessdata folder of its own
+@pytest.mark.parametrize("model", ["eng", "news_combo_fast", "news_alto_fast"])    # the bundled ones have a folder of their own
 def test_small_print_is_read_and_placed_on_the_page(model):
     r = _region(_print(1))
     TesseractRecognizer(model).recognize_region(r)
