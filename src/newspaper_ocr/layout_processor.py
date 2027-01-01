@@ -436,6 +436,32 @@ HEADING_LABELS = frozenset({"abandon", "header", "newspaper_header", "page_numbe
 HEADING_REACH = 0.1
 
 
+#: :func:`_heading_view`: a box in the page's margin is narrower than this share of the median column and taller than
+#: this share of the text; a title wider than this many columns may be this tall.
+MARGIN_WIDTH, MARGIN_HEIGHT = 0.7, 0.25
+TITLE_COLUMNS, TITLE_TALL = 2, 0.1
+
+
+def _heading_view(regions: list[Region]) -> dict[int, Region]:
+    """*regions*, by index, as :func:`heading_rows` looks at them: without the tall narrow boxes in the side margins (they
+    stand beside every row), and a title printed larger than a row's height is taken for its foot."""
+    body = [r.bbox.width for r in regions if role(r.label) == BODY]
+    column = float(np.median(body)) if body else 0
+    tall = max(r.bbox.y1 for r in regions) - min(r.bbox.y0 for r in regions)
+    out = {}
+    for i, r in enumerate(regions):
+        b = r.bbox
+        if role(r.label) == BODY and b.width < MARGIN_WIDTH * column and b.height > MARGIN_HEIGHT * tall:
+            others = [q.bbox for q in regions if q is not r]
+            if not (any(q.x0 > b.x1 - 0.3 * b.width for q in others) and any(q.x1 < b.x0 + 0.3 * b.width for q in others)):
+                continue
+        if (r.label in HEADING_LABELS and b.width > TITLE_COLUMNS * column
+                and HEADING_ROW * tall < b.height < TITLE_TALL * tall):
+            r = Region(bbox=BBox(b.x0, round(b.y1 - 0.9 * HEADING_ROW * tall), b.x1, b.y1), image=None, label=r.label)
+        out[i] = r
+    return out
+
+
 def _over_columns(r: Region, below: list[Region], reach: float) -> bool:
     """Whether *r* stands over two columns: two boxes side by side that start within *reach* under it."""
     under = [b for b in below if b.bbox.y0 - r.bbox.y1 <= reach and _x_overlaps(r, b)]
@@ -453,10 +479,11 @@ def heading_rows(regions: list[Region]) -> list[list[int]]:
     date line under the paper's name).  The first row that isn't one ends the heading, so headlines at the tops of
     columns stay with their columns.
     """
-    left = sorted(range(len(regions)), key=lambda i: (regions[i].bbox.y0, regions[i].bbox.x0))
-    if len(left) < 2:
+    if len(regions) < 2:
         return []
     tall = max(r.bbox.y1 for r in regions) - min(r.bbox.y0 for r in regions)
+    regions = _heading_view(regions)
+    left = sorted(regions, key=lambda i: (regions[i].bbox.y0, regions[i].bbox.x0))
     rows: list[list[int]] = []
     while left:
         row = [left[0]]

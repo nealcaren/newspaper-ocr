@@ -44,7 +44,7 @@ Issues = "https://github.com/nealcaren/newspaper-ocr/issues"
 tesseract = []
 paddlex = ["paddlepaddle", "paddlex", "opencv-contrib-python", "pypdfium2"]
 doclayout = ["doclayout-yolo>=0.0.3", "dill", "huggingface-hub>=0.20"]
-glm-ocr = ["transformers>=5.1", "torch"]
+glm-ocr = ["transformers>=5.1", "torch", "python-doctr>=1.0", "wordfreq>=3.0"]
 kraken = ["kraken>=5.0", "huggingface-hub>=0.20"]
 trocr = ["transformers>=4.30", "torch"]
 lightonocr = ["transformers>=4.50", "torch"]

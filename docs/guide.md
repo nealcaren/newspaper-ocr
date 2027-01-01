@@ -454,7 +454,17 @@ Requires: `pip install "newspaper-ocr[lightonocr]"`
 pipe = Pipeline(recognizer="glm-ocr")
 ```
 
-Runs either against a local MLX/vLLM server (`mode="api"`, the default) or
+On the command line, `--backend glm-ocr` is another name for `--profile newsprint-2026` (and for `--profile ndnp-2026`
+in `newspaper-ocr ndnp`), so GLM-OCR reads a page the same way whichever command you use: see "In the ordinary command"
+below for what it does. The model runs in this process (without an NVIDIA GPU, on a Mac too, a page takes minutes), or on `--server URL`; `--model` names it. Options the profile
+settles, such as `--detector` or `--word-geometry`, are refused. Until 0.16 this backend put DocLayout boxes, GLM-OCR and
+the steps of `Pipeline` together, on a server at `localhost:8080`. For one more release, `--backend glm-ocr-old` still
+does, with all its options.
+
+`Pipeline(recognizer="glm-ocr")`, above, is unchanged: it puts a pipeline together from parts. In Python, the profile is
+`Pipeline.from_profile("newsprint-2026")`.
+
+The recognizer runs either against a local MLX/vLLM server (`mode="api"`, the default) or
 directly through transformers on a GPU (`mode="local"`).
 
 ```python
@@ -964,8 +974,8 @@ pipe = Pipeline.from_profile("newsprint-2026")                                  
 text = pipe.ocr("page.jp2")
 ```
 
-Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
-rest, so options like `--backend` are refused beside it (`--foreign-scripts` works). Coordinates are in the pixels of the image you gave, also for a
+`--backend glm-ocr` means the same as `--profile newsprint-2026`. Without either, Tesseract reads the page. The profile settles the detector, the recognizer and the
+rest, so options like `--backend` are refused beside it (`--foreign-scripts` and `--model` work). Coordinates are in the pixels of the image you gave, also for a
 JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
@@ -1080,15 +1090,21 @@ heading, so headlines at the tops of columns stay with them. It also takes a box
 wider than a column and no wider than the picture, for its caption, so it no longer closes the columns the picture
 stands in. On 137 pages not used to design it (90 Chronicling America, 47 Dangerous Press; two detectors) it changed 70
 layouts; a blind AI check of the scans preferred the new order in 53, the old in 2, and found no difference in 15,
-mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
+mostly specks boxed above the text. A box in the side margin doesn't hide the heading, and the heading's boxes are no column's headlines. Since 2026-12-31e a
+headline over columns whose tops are level (within a quarter of its height) also joins the leftmost of them, in the profiles.
+Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
 read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
 trim. The separate setting `blank_descriptions`, for other descriptions of pictures, stays off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill`, `messages`, `repeats` and `margins` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
+- `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text is blanked, with status `margin`, in a
+  narrow strip at the page's side (line ends of the next page) when docTR bears out under 30% of its words, and in a box
+  half the page tall in which docTR sees no word. Where docTR sees nothing, 120 or more different words count as a real
+  column on a scan too noisy for docTR, and stay. Nothing is blanked without word positions.
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
@@ -1304,7 +1320,8 @@ layout = pipe.analyze("0532.jp2")
 xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(layout)
 ```
 
-On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
+On the CLI: `newspaper-ocr page.jp2 --backend mineru --word-geometry doctr -o alto`. With `--backend glm-ocr` the
+word boxes come without an option.
 
 `word_geometry="doctr-regions"` (`--word-geometry doctr-regions`) reads each layout region with text on its own crop
 (6 px of page around it, tiled inside it when large) and keeps the words centred in it, instead of tiling the whole
@@ -1452,7 +1469,7 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
 - gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
 - goes to its old relative path under `--outdir`.
 
-**With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
+**With a profile.** `--profile ndnp-2026`, which `--backend glm-ocr` stands for, reads the pages with the newsprint settings (see "A named profile on a GPU
 server") instead of `--backend` and `--detector`, and also reads the page numbers, which
 `newsprint-2026` leaves out:
 
@@ -1543,7 +1560,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message` or `repeat` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message`, `repeat` or `margin` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1557,7 +1574,7 @@ the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
 and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too. The profiles blank a region as `implausible` (more text than its box can hold),
 `foreign_script`, `message` (only the model's own words, or numbers that count on without end) or `repeat` (another region
-has the same print, so there is nothing to read again); `reread` as `unconfirmed` (nothing the second model or docTR read too).
+has the same print, so there is nothing to read again) or `margin` (a blank margin, or a cut-off strip of the next page); `reread` as `unconfirmed` (nothing the second model or docTR read too).
 
 ## Review Site
 

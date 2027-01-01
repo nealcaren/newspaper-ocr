@@ -1145,3 +1145,16 @@ def test_the_gap_under_a_wide_ad_keeps_the_columns_full_width():
     layout = PageLayout(image=page, regions=regions, width=1500, height=2000)
     got = [g.bbox.to_tuple() for g in LayoutProcessor(overlaps="keep").process(layout).regions if g.source == "gap"]
     assert got == [(530, 460, 1015, 1950)]
+
+
+@pytest.mark.parametrize("extra", [(0, 5, 30, 900, "article"), (1210, 0, 1240, 1000, "article")])
+def test_page_order_finds_the_heading_beside_a_margin_box(extra):
+    boxes = [(40, 100, 420, 1900, "article"), (440, 100, 820, 1900, "article"), (840, 100, 1200, 1900, "article"),
+             (500, 20, 760, 50, "newspaper_header")]
+    assert _paged(boxes)[0] == 3 and _paged([*boxes, extra])[0] == 3
+
+
+def test_page_order_reads_a_large_title_first():
+    boxes = [(0, 320, 390, 1900, "article"), (400, 320, 790, 1900, "article"), (800, 320, 1190, 1900, "article"),
+             (150, 130, 1100, 260, "masthead"), (0, 270, 1190, 300, "newspaper_header")]
+    assert _paged(boxes)[:2] == [3, 4]

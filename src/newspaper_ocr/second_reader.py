@@ -223,8 +223,7 @@ def region_crops(image, doc: dict, wanted: list[int], profile) -> dict[int, byte
     want = set(wanted)
     return {c.region.i: c.jpeg for c in crops(
         image, articles, pad=profile.pad, mask=profile.mask, mask_neighbours=profile.mask_neighbours,
-        span_headlines=profile.span_headlines, reach=profile.reach,
-        only=lambda g: g.i in want)}
+        reach=profile.reach, only=lambda g: g.i in want)}
 
 
 def to_read(doc: dict, unsure: float | None = None) -> list[int]:
