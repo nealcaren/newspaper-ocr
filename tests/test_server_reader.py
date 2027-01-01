@@ -172,6 +172,23 @@ def test_a_stopped_table_of_empty_cells_does_not_take_the_next_strip():
     assert "Buffalo $8.00" in out.text and "Troy $9.00" in out.text and "<td" not in out.text
 
 
+def test_cut_markup_from_the_read_without_the_stop_does_not_take_the_next_strip():
+    r = Strips(("<table><tr>" + "<td></td>" * 40 + "</td", "length", -9.0), plain=True)
+    r.stopping = iter([("No. 1 . . . . . .", "repetition", -9.0), ("<td></td>" * 32, "repetition", -4.0),
+                       ("Buffalo $8.00", "stop", -0.25), ("Troy $9.00", "stop", -0.5)])
+    out = r.read_all([_crop(300, 600)])[0]
+    assert "Buffalo $8.00" in out.text and "Troy $9.00" in out.text and "td" not in out.text
+    assert out.flags == ["reread:0"] and out.doubt == 0.25 and r.asked[-2:] == [True, True]      # the band isn't read whole
+
+
+def test_the_doubt_of_strips_that_are_not_kept_does_not_count():
+    r = Strips(("Albany $5.00 Buffalo $8.00", "stop", -0.2))
+    r.stopping = iter([("Albany . . . . . .", "repetition", -9.0), ("---", "stop", -5.0), ("---", "stop", -3.0),
+                       ("---", "stop", -3.0)])
+    out = r.read_all([_crop(300, 600)])[0]
+    assert out.text == "Albany $5.00 Buffalo $8.00" and out.flags == ["reread:0"] and out.doubt == 0.05         # 0.2 over four words
+
+
 def test_a_stopped_band_whose_strips_have_no_words_is_read_whole():
     class Blank(Fake):
         def _post(self, body):

@@ -252,6 +252,7 @@ class CropReader:
         res = self.strip_reread(jpeg, scale)
         if not stopped or res is not None and (res[1] == "error" or _has_words(res[0])):
             return res
+        getattr(self._doubts, "seen", []).clear()          # the strips' reads aren't kept, nor their doubt
         return self._unstopped(jpeg, scale)
 
     def _unstopped(self, jpeg: bytes, scale: int | None) -> tuple[str, str]:
@@ -287,8 +288,11 @@ class CropReader:
                 if how == "error" or how == "empty" and _has_words(cut):         # only the doubt of the one kept counts
                     t, how = cut, "loop"
                     del seen[mid:]
+                elif how == "empty":                       # no words in either: nothing to keep, and cut markup could
+                    t, how = "", "ok"                      # swallow the next strip
+                    del seen[start:]
                 else:
-                    t, how = again, "ok" if how == "empty" else how
+                    t = again
                     del seen[start:mid]
             elif _looped(t, f):
                 t, how = _cut_loop(t, f), "loop"
