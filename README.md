@@ -149,7 +149,8 @@ Practical guidance:
 - **Linux + CUDA GPU (best accuracy):** MinerU2.5 with DocLayout-YOLO filling its holes (0.974) — see [below](#best-result-mineru--doclayout-hole-fill-0974-local-free).
 - **Mac / local (lowest memory):** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr` (0.959). On a CUDA box without MinerU, `paddleocr-vl` scores a bit higher (0.970).
 - **Cheapest hosted:** PaddleX + Gemini-flash-lite reaches 0.936 at ~$4.51/100 pages.
-- **Free / fully local / no GPU:** DocLayout-YOLO + Tesseract still reaches 0.919.
+- **Free / fully local / no GPU:** DocLayout-YOLO + Tesseract (0.919 in version 0.8.1 on 15 pages;
+  the guide [compares today's Tesseract models](docs/guide.md#bundled-fine-tuned-models)).
 - **Avoid** the whole-page (no-detector) path on dense pages — layout is the bottleneck.
 
 _(0.8.1, 0.9.0 and 0.10.0 rows are the GPU matrix (L40S); the vLLM row runs
@@ -199,7 +200,7 @@ own layout and reading-order stage internally, so it reaches 0.966 — essential
 tied with our harness (0.970). The lesson isn't "our recognizer wins," it's
 **layout handling is the whole game**: a raw model needs a layout pipeline — ours,
 or one built in — to read a full page. Our harness supplies that layer to *any*
-recognizer, from free Tesseract (0.919) to a hosted VLM (0.975).
+recognizer, from free Tesseract (0.919 in version 0.8.1) to a hosted VLM (0.975).
 
 ### Best result: MinerU + DocLayout hole fill (0.974, local, free)
 

@@ -377,14 +377,14 @@ error instead of pushing the whole machine into swap. Raise or remove the cap wi
 ### Bundled Fine-Tuned Models
 
 The package ships two Tesseract models for historical newspapers. Neither is the default: name one with
-`recognizer_model` (CLI: `--model`). Use `news_alto_fast` for pages.
+`recognizer_model` (CLI: `--model`). Use `news_alto_fast` for pages. For a model of your own with the same name, pass
+`tessdata_dir` to the recognizer: the bundled one is found first.
 
 ```python
 pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
 
-On the 19 NewsBench pages (DocLayout-YOLO, region mode, on main after PR 193; not comparable with the README's older
-table of 15 pages) and on 94 patches typed from Dangerous Press scans:
+On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
 
 | Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
 |-------|---------|-------|--------|-------|----------------------|
@@ -392,8 +392,12 @@ table of 15 pages) and on 94 patches typed from Dangerous Press scans:
 | `eng` (stock) | .970 | .941 | 0.67% | 0.93% | 37.1% |
 | `news_combo_fast` (1.5 MB) | .961 | .937 | 0.97% | **0.63%** | 35.3% |
 
-For the patches the image was enlarged by a fixed amount (3× for `news_combo_fast`, 1.5× for the others). They were typed by an AI and no person has checked them. Their levels are high for every model because about a quarter of them hold
-tiny or tilted print or part of the next column.
+Overall, `news_alto_fast` and `eng` are level; the new model gets more words right and misses less. NewsBench was read at
+commit 866a26f plus this model with `benchmarks/regression/bench.py` (`doclayout-tess`, region mode, CPU, `--no-cache`, the
+model set on the recognizer) and scored with `bench.py score`; it isn't comparable with the README's older table of 15
+pages. The patch figure is words wrong per 100 typed words, with the image enlarged by a fixed amount (3× for
+`news_combo_fast`, 1.5× for the others). The patches were typed by an AI and no person has checked them. About a quarter go
+badly for every model; the worst of those we looked at hold tiny or tilted print or part of the next column.
 
 - **`news_alto_fast`** was fine-tuned from Tesseract's `tessdata_best` English model (Apache 2.0) on 38,527 lines from
   99 Black newspapers, 1900-1934. The text is GLM-OCR's, kept where a second reader agreed on every word; no person
