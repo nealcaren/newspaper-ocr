@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "newspaper-ocr"
 version = "0.16.0"
 description = "Modular OCR pipeline for historical newspaper scans"
 readme = "README.md"
-license = "MIT"
+license = "MIT AND Apache-2.0"  # Apache: the Tesseract model news_alto_fast
+license-files = ["LICENSE", "src/newspaper_ocr/tessdata/LICENSE"]
 requires-python = ">=3.11"
 authors = [
     {name = "Neal Caren", email = "neal.caren@gmail.com"},
@@ -65,4 +66,4 @@ newspaper-ocr = "newspaper_ocr.cli:entry"
 where = ["src"]
 
 [tool.setuptools.package-data]
-newspaper_ocr = ["tessdata/*.traineddata"]
+newspaper_ocr = ["tessdata/*.traineddata", "tessdata/README.md", "tessdata/LICENSE"]

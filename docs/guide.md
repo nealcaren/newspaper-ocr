@@ -358,7 +358,8 @@ Recognition backends with different speed/accuracy tradeoffs.
 | Backend | Mode | Speed | CER* | How it works |
 |---------|------|-------|------|-------------|
 | `tesseract` (eng) | line | ~106s | 9.0% | Stock Tesseract, LSTM sequence model |
-| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | **Bundled fine-tuned model** (tight single-line crops) |
+| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | Bundled fine-tuned model for single lines (tight crops) |
+| `tesseract` (news_alto_fast) | region | — | — | **Bundled fine-tuned model for pages** (see below) |
 | `tesseract` | region | ~38s | — | Subprocess per region, Tesseract's own line segmentation |
 | `tesserocr` | line | ~26s | — | C API bindings, no subprocess overhead |
 | `tesserocr` | region | ~25s | — | C API, region-level |
@@ -380,14 +381,45 @@ error instead of pushing the whole machine into swap. Raise or remove the cap wi
 `NEWSPAPER_OCR_MPS_MEMORY_FRACTION` (e.g. `0.8`, or `0` for no limit); an explicit
 `PYTORCH_MPS_HIGH_WATERMARK_RATIO` takes precedence.
 
-### Bundled Fine-Tuned Model
+### Bundled Fine-Tuned Models
 
-The package ships with `news_combo_fast` — a quantized Tesseract model (1.4MB) fine-tuned on ~60K lines of pre-1930 historical newspaper text. On tight crops of single lines it achieves **2.9% CER** vs 9.0% for the stock `eng` model, with no speed penalty. On whole regions it needs small print enlarged (below).
+The package ships two Tesseract models for historical newspapers. Neither is the default: name one with
+`recognizer_model` (CLI: `--model`). Use `news_alto_fast` for pages. For a model of your own with the same name, pass
+`tessdata_dir` to the recognizer: the bundled one is found first.
 
 ```python
-# Use the fine-tuned model (recommended for historical newspapers)
-pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
+pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
+
+On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
+
+| Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
+|-------|---------|-------|--------|-------|----------------------|
+| `news_alto_fast` (5.2 MB) | **.972** | **.956** | **0.40%** | 0.68% | **31.8%** |
+| `eng` (stock) | .971 | .942 | 0.69% | 0.92% | 37.1% |
+| `news_combo_fast` (1.5 MB) | .962 | .938 | 0.96% | **0.62%** | 35.3% |
+
+Overall, `news_alto_fast` and `eng` are nearly tied; `news_alto_fast` has a higher bag-of-words F1 (bowF1) and misses less.
+It isn't comparable with the README's older table of 15 pages. The pages were read at commit 866a26f with this model
+added and its stray-mark cutoff set to 101, as it is now, and scored against NewsBench 3818351. To repeat it, from
+`benchmarks/regression`:
+
+```bash
+NB=/path/to/newsbench      # checked out at 3818351
+python bench.py run doclayout-tess --label alto --newsbench $NB --no-cache \
+    --pipeline-kw '{"recognizer_model": "news_alto_fast"}'
+python bench.py score runs/doclayout-tess/alto --newsbench $NB
+```
+
+The patches are an unpublished comparison: words wrong per 100 typed words, with the image enlarged by a fixed amount (3×
+for `news_combo_fast`, 1.5× for the others). They were typed by an AI and no person has checked them.
+
+- **`news_alto_fast`** was fine-tuned from Tesseract's `tessdata_best` English model (Apache 2.0) on 38,527 lines from
+  99 Black newspapers, 1900-1934. The text is GLM-OCR's, kept where a second reader agreed on every word; no person
+  transcribed it. 7,067 of the lines have a column rule or a speck added at an end, to teach it to ignore them. Its weak
+  spot is pictures, which it can read as scraps of text.
+- **`news_combo_fast`** was fine-tuned on about 60,000 lines of pre-1930 newspaper text. On tight crops of single lines it
+  gets 2.9% of characters wrong against 9.0% for `eng`; `mode="line"` and the `tesseract-news` backend are where it was tested.
 
 ### Small print (Tesseract)
 
@@ -774,13 +806,14 @@ shares the page's words and is kept. The original read stays in `text_primary`.
 
 Tesseract reads specks, smudges and column rules as letters. In region mode the words it
 places are checked: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
-two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`) is dropped when the ink under it is only a line or a speck. The original read stays in
+two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`; any, for `news_alto_fast`) is dropped when the ink under it is only a line or a speck. The original read stays in
 `text_primary`; `Pipeline(stray_mark_filter=False)` turns it off. On 72 held-out Dangerous Press pages:
 
 | Model | False words per 1,000, without | With | Good words lost | Real punctuation standing alone, lost |
 |-------|-----|-----|-----|-----|
 | `eng` | 5.7 | 1.7 | 3 of 176,627 | 73 of 275 |
 | `news_combo_fast` | 0.8 | 0.5 | 5 of 176,730 | 24 of 189 |
+| `news_alto_fast` | 2.1 | 1.1 | 5 of 182,668 | 45 of 225 |
 
 ## Phase 3: Post-Processing
 
