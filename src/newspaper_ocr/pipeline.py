@@ -1130,10 +1130,10 @@ class Pipeline:
         from newspaper_ocr import long_s
         if not (self.long_s and isinstance(self.recognizer, RegionRecognizer)):
             return layout
-        texts = {i: r.text for i, r in enumerate(layout.regions) if not any(ln.text or ln.words for ln in r.lines)}
         if not getattr(self._local, "has_long_s", False) and not getattr(self._local, "nested", False):
-            self._local.has_long_s = long_s.on_page(texts.values())
+            self._local.has_long_s = long_s.on_page([r.text for r in layout.regions])
         if getattr(self._local, "has_long_s", False):
+            texts = {i: r.text for i, r in enumerate(layout.regions) if not any(ln.text or ln.words for ln in r.lines)}
             for i, text in long_s.fix_regions(texts).items():
                 layout.regions[i].text = text
         return layout

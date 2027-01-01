@@ -35,19 +35,20 @@ MORE = 1.0
 
 #: English words rare enough to be taken for none.
 _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty feeing ferial fettle fettled fettler fettlers
-    fettling finless fizzling flaxen flayer flayers fledge fletching gaffed gaffing leafing refection refold unfound wefts
+    fettling finless fizzling flaxen floppily flayer flayers fledge fletching gaffed gaffing leafing refection refold resift resifted
+    resifting unfought unfound unlifted wefts
     sifter sifters wifely""".split())
 
 #: A word, or one cut at a line's end ("bufi-" / "nefs").
 _WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n\s*[^\W\d_]+)?")
 _CUT = re.compile(r"[-¬]\s*")
-#: What may stand between two neighbours: no full stop, number or new paragraph.
-_BETWEEN = re.compile(r"(?:[^\S\n]|[,'’\"“”*_-])*\n?(?:[^\S\n]|[,'’\"“”*_-])*")
-_ENGLISH = frozenset("the and of to that is was for with which by be this are from have has his".split())
+#: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
+_APART = re.compile(r"[^\s,'’\"“”*_-]")
+_ENGLISH = frozenset("the and of to that for with which by be this are from have has his".split())
 # not "die", "den" or "on", words in English too
 _FOREIGN = frozenset("der sie ihn ich wir aus bei nach und das ist von mit nicht dem des sich ein eine zu auf für im dass werden wurde "
                      "le la les et du une qui que dans pour est au aux sur par el los las del y en se por con su "
-                     "og det som til af paa er ikke har het van een".split())
+                     "voor hij zijn niet dat og det som til af paa er ikke har het van een".split())
 
 
 @lru_cache(maxsize=1)
@@ -116,12 +117,16 @@ def shows(kinds) -> bool:
     return len(kinds) >= 3 or len(kinds) == 2 and any(len(w) >= LONG for w in kinds)
 
 
+def _near(gap: str) -> bool:
+    return gap.count("\n") < 2 and not _APART.search(gap)
+
+
 def fix_text(text: str) -> str:
     """*text*, English and of a page with the long s, with the f's that are misread long s's as s."""
     found = list(_WORD.finditer(text))
     whole = [_CUT.sub("", m[0]) for m in found]
     fold = [w.lower().replace("f", "s") for w in whole]
-    together = [bool(_BETWEEN.fullmatch(text, a.end(), b.start())) for a, b in zip(found, found[1:])] + [False]
+    together = [_near(text[a.end():b.start()]) for a, b in zip(found, found[1:])] + [False]
     out, at = [], 0
     for i, (m, w) in enumerate(zip(found, whole)):
         new = no_word(w, LONG_WORD if len(w) >= MIN_LETTERS else SHORT_WORD)

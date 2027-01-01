@@ -50,7 +50,8 @@ def test_other_pages_stay_as_they_are():
     assert L.fix_page({0: "the fauces were seen from the rooft, and the refentment"}) != {}
     assert L.fix_page({0: "a sugar sifter of the old kind and two ash sifters"}) == {}        # one word, and its plural
     for real in ("The fizzling fireworks were half the fun. The band was in fine fettle.",
-                 "The foundry needs a fettler for the fettling shop"):
+                 "The foundry needs a fettler for the fettling shop",
+                 "Resift the flour even if it was resifted yesterday."):
         assert L.fix_page({0: real}) == {}
     assert L.fix_page({}) == {} and L.fix_page({0: None, 1: ""}) == {}
 
@@ -63,7 +64,8 @@ def test_other_languages_are_left_alone():
 
 
 def test_a_page_with_no_common_english_words_is_left_alone():
-    for real in ("Grand confort, aucune fuite, refort, affortment", "Máximo confort. Últimas filas"):
+    for real in ("Grand confort, aucune fuite, refort, affortment", "Máximo confort. Últimas filas",
+                 "Die maffe hond is bang voor liften. Hij blaft altijd."):
         assert L.fix_page({0: real}) == {}
 
 
@@ -109,6 +111,10 @@ def test_after_the_spill_trim_and_without_what_will_be_blanked():
          (0, 1): SimpleNamespace(text="Let him fee the goods.", flags=[]), (1, 0): SimpleNamespace(text=OLD, flags=[])}
     V.before_words(arts, r, trim_spill=True, long_s=True)
     assert r[0, 0].text == "NOTICE" and r[0, 1].text == "Let him see the goods."
+    r = {(0, 0): SimpleNamespace(text="NOTICE The Houfe met", flags=[]),                    # the line read two ways
+         (0, 1): SimpleNamespace(text="The House met on Monday.", flags=[]), (1, 0): SimpleNamespace(text=OLD, flags=[])}
+    V.before_words(arts, r, trim_spill=True, long_s=True)
+    assert r[0, 0].text == "NOTICE"
     speck = [[_box("article", 0, 0, 2, 2), _box("article", 0, 100, 900, 900)]]
     r = {(0, 0): SimpleNamespace(text=OLD * 9, flags=[]), (0, 1): SimpleNamespace(text="The fun is over.", flags=[])}
     V.before_words(speck, r, long_s=True)
@@ -169,6 +175,8 @@ def test_regions_with_words_of_their_own_stay():
     pipe = Pipeline(detector=_Det(), recognizer=_Reader(), residual_ocr=False, short_read_check=False)
     with_lines = _region(OLD, [Line(bbox=BBox(0, 0, 900, 40), image=None, text=OLD)])
     got = pipe._fix_long_s(_page(_region(OLD), with_lines)).regions
+    later = pipe._fix_long_s(_page(_region("To be fold by the printer"), with_lines)).regions
+    assert later[0].text == "To be sold by the printer" and later[1].text == OLD             # but they show the long s
     assert got[0].text != OLD and got[1].text == OLD == got[1].lines[0].text
 
 

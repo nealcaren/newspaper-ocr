@@ -256,20 +256,24 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
+    keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
+    old = False                                    # a page with the long s read as f
+    if long_s:
+        from newspaper_ocr.long_s import fix_regions, on_page
+        boxes = {k: (g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1)
+                 for k, g in zip(keys, (g for art in articles for g in art))}
+        old = on_page([r.text for k, r in reads.items()                   # not by what is going to be blanked
+                       if r.text and not (k in boxes and implausible(r.text, boxes[k]))])
     if trim_spill:                                 # a heading's spill of the line below it
-        keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
                      text=(getattr(reads.get(k), "text", "") or "").strip())
                 for k, g in zip(keys, (g for art in articles for g in art))]
-        for i, k in find_spills(regs).items():
+        # the line read twice may be read with an f once and an s once
+        same = [dict(r, text=r["text"].replace("f", "s")) for r in regs] if old else regs
+        for i, k in find_spills(same).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
-    if long_s:                                     # after the spill trim, which compares two reads of one line
-        from newspaper_ocr.long_s import fix_page
-        boxes = {(ai, bi): (g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1)
-                 for ai, art in enumerate(articles) for bi, g in enumerate(art)}
-        texts = {k: r.text for k, r in reads.items()
-                 if r is not None and r.text and not (k in boxes and implausible(r.text, boxes[k]))}   # (to be blanked)
-        for k, new in fix_page(texts).items():
+    if old:
+        for k, new in fix_regions({k: r.text for k, r in reads.items()}).items():
             _change(reads[k], new, "long_s")
 
 
