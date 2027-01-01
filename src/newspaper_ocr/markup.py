@@ -66,11 +66,12 @@ def strip_code_fences(text: str) -> str:
     return "\n".join(kept).strip("\r\n")
 
 # Tags VLMs emit. Only text containing one of these is treated as HTML.
-_HTML_TAG = re.compile(
-    r"</?(?:table|thead|tbody|tfoot|tr|td|th|br|p|div|span|sup|sub|b|i|u|em"
-    r"|strong|caption|h[1-6])\b[^>]*>",
-    re.IGNORECASE,
-)
+_TAG_NAMES = r"(?:table|thead|tbody|tfoot|tr|td|th|br|p|div|span|sup|sub|b|i|u|em|strong|caption|h[1-6])\b"
+_HTML_TAG = re.compile(rf"</?{_TAG_NAMES}[^>]*>", re.IGNORECASE)
+#: One cut off at the text's end ("<td", "</", "<td colspan=").  "Children < 12 free" is print.
+_CUT_TAG = re.compile(rf"</?(?:[a-z][a-z0-9]*|{_TAG_NAMES}[^<>]*)?$", re.IGNORECASE)
+#: A "<" that opens no tag; HTMLParser fails on "<![illegible]>".
+_PRINTED_LT = re.compile(r"<(?!/?[a-z]|!--)", re.IGNORECASE)
 _CELL_END = {"td", "th"}
 _LINE_END = {"tr", "br", "p", "div", "caption", "h1", "h2", "h3", "h4", "h5", "h6"}
 
@@ -169,7 +170,7 @@ def strip_html(text: str) -> str:
 
 def _strip_html(text: str) -> str:
     # A region cut off mid-tag (e.g. by repetition truncation) ends in "<td".
-    text = re.sub(r"<[^<>]*$", "", text)
+    text = _PRINTED_LT.sub("&lt;", _CUT_TAG.sub("", text))
     parser = _TextExtractor()
     parser.feed(text)
     parser.close()
