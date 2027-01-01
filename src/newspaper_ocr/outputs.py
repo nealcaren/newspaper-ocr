@@ -24,7 +24,8 @@ returns:
 Quality flags, on a region in ``json`` when it has any (none of them changes its text):
 
 - ``repetition``: a band still looped after its strip re-read (cut); ``truncated``: a read hit the token limit;
-  ``reread``: a band looped and its strips read cleanly
+  ``reread``: a band looped and its strips read cleanly; ``leaders`` (profile ``dot_leaders``): rows lost to a loop of
+  dots put back from a second read: check their figures (with ``repetition`` too where a cut is left)
 - ``implausible``: its text was left out (see ``status``)
 - ``disagrees``: under 30% of its words are anchored on a detected word that reads the same (8+ words): GLM-OCR and
   docTR read different text there

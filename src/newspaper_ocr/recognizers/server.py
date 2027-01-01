@@ -22,7 +22,8 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
 
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
 ``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
-``truncated:<band>`` (a strip or read hit the token limit), ``leaders:<band>`` (rows lost to a loop of dots put back).
+``truncated:<band>`` (a strip or read hit the token limit), ``leaders:<band>`` (rows lost to a loop of dots put back;
+with ``repetition:<band>`` too where a cut is left).
 :func:`implausible` is the test for invented text.
 
 - **Doubt.**  With *unsure* set, the server is asked how likely each token was, and a region's :attr:`Read.doubt` is that
@@ -34,6 +35,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import re
 import threading
 import urllib.request
@@ -59,6 +61,9 @@ MIN_TOKENS = 96
 PX_PER_TOKEN = 40
 #: Words in a row that :func:`least_sure` averages over.
 UNSURE_WORDS = 10
+
+
+logger = logging.getLogger(__name__)
 
 
 class ServerFailing(RuntimeError):
@@ -229,16 +234,25 @@ class CropReader:
         return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
 
     def _without_leaders(self, crop: bytes, span, scale) -> str | None:
-        """A band read with its dot leaders painted out; None where it has none, or that read fails or loops too."""
+        """A band read with its dot leaders painted out (found before it is enlarged); None where it has none, where that
+        read fails or loops too, or on any error: the first read then stands."""
         from newspaper_ocr import dot_leaders
-        img, gone = dot_leaders.paint_out(Image.open(io.BytesIO(self.band_jpeg(crop, span, scale))))
-        if not gone:
+        k = self.scale if scale is None else scale
+        try:
+            img, gone = dot_leaders.paint_out(Image.open(io.BytesIO(self.band_jpeg(crop, span, 1))))
+            if not gone:
+                return None
+            size = img.size
+            if k > 1:
+                img = img.resize((img.width * k, img.height * k), Image.LANCZOS)
+            text, finish = self.read(jpeg_bytes(img, 92), scale)
+            text = self.clean(text)
+            if finish not in ("stop", None) or rep.is_runaway(text) or implausible(text, (0, 0, *size), pad=0):
+                return None
+            return text
+        except Exception as e:  # noqa: BLE001
+            logger.warning("dot leaders: a band was not read again (%s: %s)", type(e).__name__, e)
             return None
-        text, finish = self.read(jpeg_bytes(img, 92), scale)
-        text = self.clean(text)
-        if finish == "length" or (finish or "").startswith("error") or rep.is_runaway(text):
-            return None
-        return text
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
@@ -311,7 +325,7 @@ class CropReader:
                 kept.pop(k, None)
             for k, f in retry.items():
                 res, again = f.result()
-                if k in on_dots and res is not None and res[1] not in ("error", "empty", "loop"):
+                if k in on_dots and res is not None and res[1] == "ok":
                     del on_dots[k]                          # the strips read it
                 if res is None or res[1] in ("error", "empty"):
                     if res is not None and res[1] == "error":
@@ -325,9 +339,11 @@ class CropReader:
             on_dots = {k: ex.submit(self._with_doubt, self._without_leaders, *v) for k, v in on_dots.items()}
             for k, f in on_dots.items():
                 second, again = f.result()
-                texts[k], added = dot_leaders.fill(texts[k], second) if second else (texts[k], 0)
-                if added:                                  # no longer cut, as far as can be told
-                    flags[k[0]] = [x for x in flags[k[0]] if x != f"repetition:{k[1]}"] + [f"leaders:{k[1]}"]
+                texts[k], added, left = dot_leaders.fill(texts[k], second) if second else (texts[k], 0, 1)
+                if added:
+                    flags[k[0]].append(f"leaders:{k[1]}")
+                    if not left and f"repetition:{k[1]}" in flags[k[0]]:       # cut nowhere else, as far as can be told
+                        flags[k[0]].remove(f"repetition:{k[1]}")
                     doubt[k] = max((d for d in (doubt[k], again) if d is not None), default=None)
             share = self.max_error_share if max_error_share is None else max_error_share
             n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))

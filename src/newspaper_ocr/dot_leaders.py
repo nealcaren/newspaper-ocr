@@ -1,14 +1,14 @@
 """Rows a read lost to dot leaders ("Richmond . . . . . . 3 7 1"): GLM-OCR can get stuck writing the dots, and the loop
-guard then cuts the table at its first row.
+guard then cuts the table there ("Richmond . .").
 
-The band is read once more with its leaders painted out, and only what the first read lacks is taken from that read
-(:func:`fill`): where the two differ, the first one stands, so a figure it has is never changed.  On the 43 regions of
-374 Library of Congress pages (1880-1930) that the loop guard cut in English print, 30 were stuck on dots, and they held
-94% of the words lost there.
+The band is read once more with its leaders painted out, and the rows that stood at the cut are taken from that read
+(:func:`fill`).  They go in at the cut and nowhere else, whole lines at a time, and only where the lines around it are
+found in the second read; the first read keeps every word it has.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 
 import numpy as np
@@ -17,19 +17,21 @@ from PIL import Image
 from newspaper_ocr import repetition as rep
 from newspaper_ocr.markup import strip_html
 
-#: Dots in a row, at even steps, that make a leader.
+#: Dots in a row, near each other with nothing between, that make a leader.
 MIN_DOTS = 6
-#: A run of words only the second read has is taken from this many on: fewer are as likely a word read two ways.
-MIN_RUN = 3
-#: Of the first read's words, the second must have this share, in order: it is the same print.
+#: Of the first read's words, the second must have this share (and two of them): it is the same print.
 MIN_SAME = 0.5
 #: ...and it must add this many words in all.
 MIN_ADDED = 5
-#: Two words this alike (difflib's ratio) are one word read two ways.
-ALIKE = 0.6
+#: Two words of five letters or more that are this alike (difflib's ratio) are one word read two ways.
+ALIKE = 0.8
+#: Lines before a cut, and after it, that are looked for in the second read.
+NEAR = 3
 
 _DOT = ".·•…‥_-–—"
-_WORD = re.compile(r"\S+")
+#: The dots a line was cut at: two or more at its end.
+_CUT = re.compile(rf"\s*(?:[{re.escape(_DOT)}]\s*){{2,}}\Z|\s*[…‥]\s*\Z")
+_TABLE = re.compile(r"<t[dr]\b|^\s*\|.*\|\s*$", re.I | re.M)
 
 
 def stuck(text: str) -> bool:
@@ -41,7 +43,7 @@ def stuck(text: str) -> bool:
 
 def paint_out(img: Image.Image) -> tuple[Image.Image, int]:
     """*img* in grey without its leaders, and how many dots went: specks no bigger than a full stop, MIN_DOTS or more on
-    one line with little between them."""
+    one line with no other ink between them (decimal points have figures between)."""
     import cv2
     g = np.asarray(img.convert("L"))
     _, ink = cv2.threshold(g, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
@@ -49,12 +51,20 @@ def paint_out(img: Image.Image) -> tuple[Image.Image, int]:
     letters = [s[3] for s in stats[1:] if s[3] >= 6]
     dot = max(3, 0.45 * float(np.median(letters))) if letters else 5
     runs: list[list] = []
+    open_: list[list] = []                                 # the runs a speck further right can still go on
     for x, y, i in sorted((*middle[i], i) for i in range(1, n) if max(stats[i][2:4]) <= dot):
-        on = next((r for r in reversed(runs) if 0 < x - r[-1][0] <= 4 * dot and abs(y - r[-1][1]) <= 0.5 * dot), None)
+        open_ = [r for r in open_ if x - r[-1][0] <= 4 * dot]
+        on = next((r for r in reversed(open_) if x > r[-1][0] and abs(y - r[-1][1]) <= 0.5 * dot), None)
+        if on is not None:
+            last = stats[on[-1][2]]
+            between = ink[max(0, int(y - dot)):int(y + dot) + 1, last[0] + last[2]:stats[i][0]]
+            if between.any():
+                on = None
         if on is None:
-            runs.append([(x, y, i)])
-        else:
-            on.append((x, y, i))
+            runs.append([])
+            on = runs[-1]
+            open_.append(on)
+        on.append((x, y, i))
     out, paper, gone = g.copy(), int(np.percentile(g, 70)), 0
     for r in runs:
         if len(r) < MIN_DOTS:
@@ -66,45 +76,122 @@ def paint_out(img: Image.Image) -> tuple[Image.Image, int]:
     return Image.fromarray(out), gone
 
 
-def _words(text: str) -> list[tuple[str, int, int]]:
-    """Each word of *text* that is not only dots: (as compared, where it starts, where it ends)."""
-    out = []
-    for m in _WORD.finditer(text):
-        key = m.group().lower().strip(_DOT + ",:;'\"()")
-        if any(c.isalnum() for c in key):
-            out.append((key, m.start(), m.end()))
-    return out
+def _key(word: str) -> str:
+    """A word as compared: in small letters without the punctuation around it; a figure keeps its point, sign and
+    brackets (5, .5, -5 and (5) are four figures)."""
+    word = word.lower()
+    if any(c.isdigit() for c in word):
+        return word.rstrip(",;:.")
+    return word.strip(_DOT + ",:;'\"()[]!?*")
 
 
-def fill(first: str, second: str) -> tuple[str, int]:
-    """*first* with the runs of words only *second* has put in where they stand there, and how many words that is;
-    *first* itself and 0 where the second read isn't of the same print or adds too little."""
-    a, b = _words(first), _words(second)
-    m = SequenceMatcher(None, [w[0] for w in a], [w[0] for w in b], autojunk=False)
-    if not a or sum(x.size for x in m.get_matching_blocks()) < MIN_SAME * len(a):
-        return first, 0
-    parts, at, added = [], 0, 0
-    for op, i0, i1, j0, j1 in m.get_opcodes():
-        more = (j1 - j0) - (i1 - i0)
-        # the same spot read two ways (replace) is the first read's, unless a row or more is missing from it
-        if op not in ("insert", "replace") or more < MIN_RUN:
+def _words(line: str) -> list[tuple[str, int]]:
+    """The words of *line* (not its dots and lone signs), as compared, and where each ends."""
+    found = ((_key(m.group()), m.end()) for m in re.finditer(r"\S+", line))
+    return [(k, end) for k, end in found if any(c.isalnum() for c in k)]
+
+
+def _keys(line: str) -> list[str]:
+    return [k for k, _ in _words(line)]
+
+
+def _same_word(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    return (min(len(a), len(b)) >= 5 and a.isalpha() and b.isalpha()
+            and SequenceMatcher(None, a, b, autojunk=False).ratio() >= ALIKE)
+
+
+def _same_row(a: list[str], b: list[str]) -> bool:
+    """Whether two lines are one row of print, read twice: they start with the same word, and have most of the
+    shorter one's words in common."""
+    if not a or not b or not _same_word(a[0], b[0]):
+        return False
+    common = sum((Counter(a) & Counter(b)).values()) + (a[0] != b[0])
+    return common >= 0.6 * min(len(a), len(b)) and common >= 0.4 * max(len(a), len(b))
+
+
+def _the_only(rows: list[int]) -> int | None:
+    return rows[0] if len(rows) == 1 else None
+
+
+def _rows_at(lines: list[str], i: int, second: list[list[str]]) -> tuple[int, int, int] | None:
+    """Where the rows lost at line *i* of *lines* stand in *second* (its lines' words): (the cut row itself or -1, the
+    first line after it, the line that ends them), or None where that can't be told."""
+    words = [_keys(ln) for ln in lines]
+    words[i] = _keys(_CUT.sub("", lines[i]))
+    before = [k for k in range(i - 1, -1, -1) if words[k]][:NEAR]
+    after = [k for k in range(i + 1, len(lines)) if words[k]][:NEAR]
+    # the nearest line above the cut that is one line of the second read, and no other
+    low = -1
+    for steps, k in enumerate(before, 1):
+        at = _the_only([j for j, s in enumerate(second) if _same_row(words[k], s)])
+        if at is not None:
+            low = at
+            break
+    else:
+        steps = 0
+    high = len(second)
+    if after:
+        found = None
+        for skipped, k in enumerate(after):
+            at = _the_only([j for j, s in enumerate(second) if j > low and _same_row(words[k], s)])
+            if at is not None:
+                found = at - skipped                       # the lines passed over are the first read's own
+                break
+        if found is None:
+            return None
+        high = found
+    row = -1
+    if words[i]:
+        n = len(words[i])
+        row = _the_only([j for j in range(low + 1, high) if second[j] and _same_word(words[i][0], second[j][0])
+                         and (len(second[j]) <= n or second[j][:n] == words[i] or n == 1
+                              or sum((Counter(second[j]) & Counter(words[i])).values()) >= 0.5 * n)])
+        row = -1 if row is None else row
+    if row >= 0:
+        return row, row + 1, high
+    if low < 0 or steps > 1:                               # no line to go by, or not the one right above
+        return None
+    return -1, low + 1, high
+
+
+def fill(first: str, second: str) -> tuple[str, int, int]:
+    """*first* with the rows it was cut at put in from *second*: (the text, how many words that added, how many cuts are
+    left).  *first* itself where the second read isn't of the same print or adds too little."""
+    lines, others = first.split("\n"), second.split("\n")
+    cuts = [i for i, ln in enumerate(lines) if _CUT.search(ln)]
+    a, b = Counter(_keys(first)), Counter(_keys(second))
+    same = sum((a & b).values())
+    if not cuts or same < 2 or same < MIN_SAME * sum(a.values()) or _TABLE.search(first) or _TABLE.search(second):
+        return first, 0, len(cuts)
+    rows = [_keys(ln) for ln in others]
+    have = {tuple(_keys(ln)) for i, ln in enumerate(lines) if i not in cuts}
+    out, added, left, used = [], 0, 0, 0
+    for i, ln in enumerate(lines):
+        spot = _rows_at(lines, i, rows) if i in cuts else None
+        if spot is None or max(spot[0], spot[1]) < used or spot[2] < spot[1]:
+            left += i in cuts
+            out.append(ln)
             continue
-        # words of the first read here stay; the second's that are those, read another way, go.  A stray word at the cut
-        # is not its next word: taken for it, "Heavy" got the price of "Light"
-        i = i0
-        while i < i1 and SequenceMatcher(None, a[i][0], b[j0][0], autojunk=False).ratio() >= ALIKE:
-            i, j0 = i + 1, j0 + 1
-        end = a[i1 - 1][2] if i1 else 0
-        parts.append(first[at:end].rstrip())
-        before = second[b[j0 - 1][2] if j0 else 0:b[j0][1]]
-        parts.append(("\n" if "\n" in before else " ") if end else "")
-        parts.append(second[b[j0][1]:b[j1 - 1][2]])
-        added += j1 - j0
-        at = end
-        after = re.match(rf"(?:\s+|[{re.escape(_DOT)}]+(?=\s|\Z))*", first[at:]).end()       # the dots it was cut at
-        at += after
-        if at < len(first):
-            parts.append("\n" if j1 >= len(b) or "\n" in second[b[j1 - 1][2]:b[j1][1]] else " ")
+        row, start, end = spot
+        new = [k for k in range(start, end) if rows[k]]
+        if any(len(rows[k]) >= 2 and tuple(rows[k]) in have for k in new):         # rows the first read has elsewhere
+            left += 1
+            out.append(ln)
+            continue
+        own = _keys(_CUT.sub("", ln))
+        rest = ""
+        if row >= 0 and len(rows[row]) > len(own) and all(map(_same_word, own, rows[row])):
+            rest = others[row][_words(others[row])[len(own) - 1][1]:]              # the rest of the row it was cut in
+        if not rest and not new:
+            left += 1
+            out.append(ln)
+            continue
+        out.append(_CUT.sub("", ln) + rest)
+        out += [others[k] for k in range(start, end) if others[k].strip()]
+        added += len(_keys(rest)) + sum(len(rows[k]) for k in new)
+        used = end
     if added < MIN_ADDED:
-        return first, 0
-    return "".join(parts) + first[at:], added
+        return first, 0, len(cuts)
+    return "\n".join(out), added, left
