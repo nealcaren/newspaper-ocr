@@ -76,7 +76,7 @@ def _keep(words, pieces, h: float, cutoff: float) -> list[bool]:
     return out
 
 
-def _spans(text: str, words) -> list[tuple[int, int]] | None:
+def word_spans(text: str, words) -> list[tuple[int, int]] | None:
     """Where each of *words* is in *text*; None unless the text is these words, in this order, and nothing else."""
     spans, end = [], 0
     for w in words:
@@ -88,7 +88,7 @@ def _spans(text: str, words) -> list[tuple[int, int]] | None:
     return None if text[end:].strip() else spans
 
 
-def _cut(text: str, spans) -> str:
+def cut_words(text: str, spans) -> str:
     """*text* without *spans*, and without the space or the empty line each leaves."""
     out, end = [], 0
     for a, b in spans:
@@ -112,7 +112,7 @@ def drop_stray_marks(layout: PageLayout, model: str = "", only: list | None = No
     Regions whose text is no longer the words Tesseract placed are left alone, and with *only* (a list of the
     layout's regions) every region not in it.
     """
-    regions = [(r, s) for r in layout.regions if r.read_words and (s := _spans(r.text or "", r.read_words))]
+    regions = [(r, s) for r in layout.regions if r.read_words and (s := word_spans(r.text or "", r.read_words))]
     if not regions:
         return layout
     pieces = _ink_pieces(np.asarray(layout.image.convert("L")))
@@ -127,7 +127,7 @@ def drop_stray_marks(layout: PageLayout, model: str = "", only: list | None = No
         if all(keep):
             continue
         r.text_primary = r.text_primary or r.text
-        r.text = _cut(r.text, [s for s, k in zip(spans, keep) if not k])
+        r.text = cut_words(r.text, [s for s, k in zip(spans, keep) if not k])
         r.read_words = [w for w, k in zip(r.read_words, keep) if k]
         if not r.text:
             r.confidence = 0.0

@@ -802,6 +802,21 @@ recognizers such as Tesseract) blanks a picture's read when under 30% of its
 words occur in the page's other text; real copy inside an illustrated ad mostly
 shares the page's words and is kept. The original read stays in `text_primary`.
 
+In region mode, where Tesseract also gives each word's box and confidence, a closer rule replaces the 30% one. A word is
+known when it holds three or more letters that occur as a word in the page's text outside pictures. A read with under 5% known
+words is blanked, however sure Tesseract was; otherwise the unknown words with a confidence under 50 are dropped. Pages with
+fewer than 50 such words outside pictures, and reads mostly in another script, are left alone. On 64 held-out pages with
+pictures, against the 30% rule:
+
+| Model | Scraps left | Real words lost |
+|-------|-------------|-----------------|
+| `news_alto_fast` | 2,441 → 847 | 17% → 7% |
+| `news_combo_fast` | 923 → 242 | 15% → 13% |
+| `eng` | 1,965 → 872 | 20% → 9% |
+
+The cut in scraps is clear; the gain in real words is not certain on so few pages. Names, headings in display type and a
+price standing alone can still be dropped.
+
 ### Smudges and column rules (Tesseract)
 
 Tesseract reads specks, smudges and column rules as letters. In region mode the words it
