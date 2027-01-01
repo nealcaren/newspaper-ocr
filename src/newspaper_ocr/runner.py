@@ -322,12 +322,13 @@ def load_page(source, profile: Profile):
     this image's px."""
     import io
     from PIL import Image
+    from newspaper_ocr.page_image import to_rgb
     if isinstance(source, Image.Image):
-        return source.convert("RGB")
+        return to_rgb(source)
     with Image.open(io.BytesIO(source.data) if isinstance(source, PageRef) else source) as im:
         if im.format == "JPEG2000" and profile.jp2_reduce:
             im.reduce = profile.jp2_reduce
-        return im.convert("RGB")
+        return to_rgb(im)
 
 
 class _OomRetry:

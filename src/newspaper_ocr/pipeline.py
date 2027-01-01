@@ -5,6 +5,7 @@ from typing import Callable
 from PIL import Image
 from newspaper_ocr import chunking
 from newspaper_ocr.models import BBox, Region, PageLayout
+from newspaper_ocr.page_image import to_rgb
 from newspaper_ocr.labels import FORMULA, FURNITURE, NOISE, PICTURE, TITLE, labels_with
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.recognizers.base import LineRecognizer, RegionRecognizer
@@ -906,7 +907,8 @@ class Pipeline:
         """Normalize an input into an RGB :class:`PIL.Image.Image`.
 
         Accepts an open image or a path (loaded from disk), and converts any
-        non-RGB mode — grayscale scans are common — so detectors and recognizers
+        non-RGB mode — grayscale scans are common; 16-bit and transparent
+        ones need care, see :mod:`newspaper_ocr.page_image` — so detectors and recognizers
         get a consistent 3-channel image. Anything else raises a clear
         ``TypeError`` instead of failing cryptically deep in a detector.
         """
@@ -917,8 +919,8 @@ class Pipeline:
                 "expected a PIL Image or a path to one, got "
                 f"{type(image).__name__}"
             )
-        if image.mode != "RGB":
-            image = image.convert("RGB")
+        if image.mode != "RGB" or image.has_transparency_data:
+            image = to_rgb(image)
         return image
 
     def _dedup_regions(self) -> bool:
