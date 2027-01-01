@@ -89,25 +89,32 @@ def _largest_embedded_image(doc, page) -> Image.Image | None:
 def _layered_dpi(doc, page) -> int | None:
     """The resolution to render a page at whose images are partly clear, None for a page without such: one image is
     then not the whole page (its text may be a layer over the paper's), and what its clear parts hide isn't white."""
-    images = page.get_images(full=True)
-    if not any(i[1] for i in images):                      # no masks: nearly every PDF
+    def key(xref, name):
+        return doc.xref_get_key(xref, name)
+    images = [(*i[:4], key(i[0], "ImageMask")[1] == "true" or key(i[0], "Mask")[0] == "array")      # 1 bit, or one colour
+              for i in page.get_images(full=True)]
+    if not any(smask or clear for _, smask, _, _, clear in images):       # no masks: most PDFs
         return None
-    layered, most, dpi = False, 0, DEFAULT_DPI
-    for xref, smask, width, height, *_ in images:
-        # a Pixmap, as Pillow can't open every kind of mask (JBIG2)
-        mask = _require_pymupdf().Pixmap(doc, smask) if smask else None
-        # many PDFs give a plain scan a mask that hides nothing
-        sees_through = mask is not None and np.frombuffer(mask.samples_mv, np.uint8).min(initial=255) < 255
+    layered, sizes = False, []                             # (share of the page, dpi) of each image
+    for xref, smask, width, height, clear in images:
         rects = page.get_image_rects(xref)
         if not rects:                                      # listed for the page, but not on it
             continue
-        layered |= sees_through
-        if mask is not None:
+        if smask:
+            # a Pixmap, as Pillow can't open every kind of mask (JBIG2).  Many PDFs give a plain scan a mask that
+            # hides nothing
+            mask = _require_pymupdf().Pixmap(doc, smask)
+            clear = clear or np.frombuffer(mask.samples_mv, np.uint8).min(initial=255) < 255
             width, height = max(width, mask.width), max(height, mask.height)
-        if width * height > most:
-            most, side = width * height, max(rects[0].width, rects[0].height)
-            dpi = round(72 * max(width, height) / side) if side else DEFAULT_DPI
-    return min(max(dpi, 1), MAX_LAYERED_DPI) if layered else None
+        layered |= bool(clear)
+        side = max(rects[0].width, rects[0].height)
+        if side:
+            sizes.append((abs(rects[0]) / abs(page.rect), 72 * max(width, height) / side))
+    if not layered:
+        return None
+    # the sharpest layer's, but not a small ornament's
+    dpi = max([d for share, d in sizes if share >= 0.01] or [DEFAULT_DPI])
+    return min(max(round(dpi), 1), MAX_LAYERED_DPI)
 
 
 def page_image(

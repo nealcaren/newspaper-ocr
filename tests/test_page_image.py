@@ -114,3 +114,19 @@ def test_a_16_bit_png_with_a_clear_value(clear):
     a = np.array([[clear, 400, 4095]], np.uint16)                # a 12-bit scan
     out = np.asarray(to_rgb(_open(Image.fromarray(a), "PNG", transparency=clear)))[0, :, 0]
     assert out.tolist() == [255, 25, 255]
+
+
+def test_a_page_number_alone_on_a_16_bit_tiff_whose_zero_is_white():
+    a = np.full((500, 500), 3855, np.uint16)
+    a[:5, :5] = 60000
+    out = np.asarray(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))[..., 0]
+    assert (out[9, 9], out[0, 0]) == (240, 22)
+
+
+def test_a_16_bit_colour_pngs_clear_value():
+    """As Pillow opens it: 8-bit pixels, and the value still in 16."""
+    im = Image.new("RGB", (3, 1), (128, 128, 128))
+    im.putpixel((0, 0), (0, 0, 0))
+    im.info["transparency"] = (32768, 32768, 32768)
+    assert np.asarray(to_rgb(im))[0, :, 0].tolist() == [0, 255, 255]
+    assert im.info["transparency"] == (32768, 32768, 32768)

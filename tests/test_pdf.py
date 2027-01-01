@@ -203,3 +203,26 @@ def test_a_scan_with_a_mask_that_hides_nothing_is_taken_as_it_is(tmp_path, monke
     path = _layered(tmp_path / "opaque.pdf", (300, 400), (601, 799), clear=False)
     monkeypatch.setattr(pymupdf.Page, "get_pixmap", lambda *a, **kw: pytest.fail("rendered"))
     assert next(page_images(path)).size == (601, 799)
+
+
+@pytest.mark.parametrize("kind", ["stencil", "one clear colour"])
+def test_a_text_layer_without_a_mask_image_is_kept(tmp_path, kind):
+    """A sharp strip of text over a coarser scan: its clear parts are a 1-bit image's, or a colour's."""
+    import numpy as np
+    paper = io.BytesIO()
+    Image.new("L", (850, 1100), 230).save(paper, "PNG")
+    bits = np.ones((150, 1200), np.uint8)                    # 1: clear
+    bits[:, 600:610] = 0
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_image(page.rect, stream=paper.getvalue())
+    strip = io.BytesIO()
+    Image.fromarray(bits * 255).save(strip, "PNG")
+    x = page.insert_image(pymupdf.Rect(72, 72, 72 + 288, 72 + 36), stream=strip.getvalue())
+    how = "/ImageMask true" if kind == "stencil" else "/ColorSpace/DeviceGray/Mask[1 1]"
+    doc.update_object(x, f"<</Type/XObject/Subtype/Image/Width 1200/Height 150/BitsPerComponent 1{how}>>")
+    doc.update_stream(x, np.packbits(bits, axis=1).tobytes())
+    doc.save(str(tmp_path / "strip.pdf"))
+    out = np.asarray(next(page_images(tmp_path / "strip.pdf")).convert("L"))
+    assert out.shape == (3300, 2550)                         # the strip's 300 dpi, not the paper's 100
+    assert out[375, 300 + 605] == 0 and abs(int(out[375, 400]) - 230) <= 1

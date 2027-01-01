@@ -14,6 +14,10 @@ def to_rgb(im: Image.Image) -> Image.Image:
     if im.mode == "I" or im.mode.startswith("I;16"):
         return _eight_bit(im).convert("RGB")
     if im.has_transparency_data:
+        key = im.info.get("transparency")
+        if isinstance(key, tuple) and max(key) > 255:      # a 16-bit colour PNG's, which Pillow opens in 8 bits
+            im = im.copy()
+            im.info["transparency"] = tuple(v >> 8 for v in key)
         rgba = im.convert("RGBA")
         if rgba.getextrema()[3][1] > 0:                    # an alpha of all zeros is a mistake: it would hide the page
             return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
@@ -25,7 +29,7 @@ def _eight_bit(im: Image.Image) -> Image.Image:
     """A 16-bit grey image in 8 bits.  Its file needn't say how many of the 16 bits the scanner used, so it is the
     smallest depth that holds the page's values, but for the top 0.1%, which may be specks: paper is never so dark that
     a deeper scan would fit a smaller one.  Where zero is white the top values are ink, and a page may have hardly any:
-    the depth is then at least 12, so that the grain of blank paper isn't taken for ink."""
+    then every value counts, and the depth is at least 12, so that the grain of blank paper isn't taken for ink."""
     a = np.clip(np.asarray(im), 0, 65535).astype(np.uint16)
     # Pillow turns the other depths' white-is-zero TIFFs the right way round, but not these
     inverted = im.mode.startswith("I;16") and getattr(im, "tag_v2", {}).get(262) == _WHITE_IS_ZERO
@@ -34,7 +38,7 @@ def _eight_bit(im: Image.Image) -> Image.Image:
     if clear.all():                                        # a mistake, as in to_rgb
         clear[:] = False
     counts = np.bincount(a[~clear], minlength=65536).cumsum()
-    high = int(np.searchsorted(counts, counts[-1] * 0.999))
+    high = int(np.searchsorted(counts, counts[-1] * (1 if inverted else 0.999)))
     top = 2 ** max(12 if inverted else 8, high.bit_length()) - 1
     table = (np.minimum(np.arange(65536), top) * 255 / top).round().astype(np.uint8)
     if inverted:
