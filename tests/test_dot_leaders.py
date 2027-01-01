@@ -75,6 +75,75 @@ def test_lost_rows_go_in_at_the_cut_and_nothing_read_changes(first, second, want
     assert got == want and added >= 5 and left == 0
 
 
+@pytest.mark.parametrize("first, second, want", [
+    # 1. rows much alike (1922 list of gifts): the line above is the one most like it, though four start with J. or A.
+    ("J. Young, Biquirrea, Costa Rica .60\nJ. Samuela, Biquirrea, Costa .50\nJ. Bamuela, Biquirrea, Costa Rica . .\n"
+     "Belina Wilson, Dayton, O 5 00",
+     "J. Young, Biquirrea, Costa Rica .50\nJ. Samuela, Biquirrea, Costa Rica .50\n"
+     "J. Bartlett, Biquirrea, Costa Rica .50\nL. Arboyne, Biquirrea, Costa Rica .50\n"
+     "William Griffin, Louisville, Ky 500\nBellina Wilson, Dayton, O 500",
+     "J. Young, Biquirrea, Costa Rica .60\nJ. Samuela, Biquirrea, Costa .50\nJ. Bamuela, Biquirrea, Costa Rica\n"
+     "L. Arboyne, Biquirrea, Costa Rica .50\nWilliam Griffin, Louisville, Ky 500\nBelina Wilson, Dayton, O 5 00"),
+    # 2. several rows start like the cut one: the only one with all its words (1912 salaries; C. A. Gordon is another)
+    ("L. A. Smith, cases 12 50\nC. R. Wharton, salary . .",
+     "L. A. Smith, cases 12 50\nD. L. Turner, salary 85 00\nC. R. Wharton, salary 5 00\nC. A. Gordon, salary 5 00",
+     "L. A. Smith, cases 12 50\nC. R. Wharton, salary 5 00\nC. A. Gordon, salary 5 00"),
+    # ...or, of two with all its words, the one right below the line above (1919 box score, 1909 train times)
+    ("Washington . .\nHarper.", "Washington ... 001 000001-2\nDetroit ... 00113002x-7\nLeft on bases—\n"
+     "Washington, 6; Detroit, 6. Losing pitcher—\nHarper.",
+     "Washington ... 001 000001-2\nDetroit ... 00113002x-7\nLeft on bases—\n"
+     "Washington, 6; Detroit, 6. Losing pitcher—\nHarper."),
+    ("Louisville, Cincinnati, east. 3:52 am\nLouisville . .\nCairo, St. Louis, Chicago 7:35 am",
+     "Louisville, Cincinnati, east. 3:52 am\nLouisville 4:15 pm\nLouisville, Cincinnati, east 6:10 pm\n"
+     "Mayfield and Fulton 7:40 am\nCairo, St. Louis, Chicago 7:35 am\nCairo, St. Louis, Chicago 8:00 pm",
+     "Louisville, Cincinnati, east. 3:52 am\nLouisville 4:15 pm\nLouisville, Cincinnati, east 6:10 pm\n"
+     "Mayfield and Fulton 7:40 am\nCairo, St. Louis, Chicago 7:35 am"),
+    # ...and the cut row is not put in a second time (1906 ad)
+    ("IRISH DRESS LINEN.\n36-inch Dress Linen, lot 350, fine quality. .\nPILLOW CASE LINEN.",
+     "IRISH DRESS LINEN.\n36-inch Dress Linen, lot 350, fine quality. . . 85c. yd.\n"
+     "36-inch Dress Linen, lot 60, only 75 yards 60c. yd.\nPILLOW CASE LINEN.",
+     "IRISH DRESS LINEN.\n36-inch Dress Linen, lot 350, fine quality . . 85c. yd.\n"
+     "36-inch Dress Linen, lot 60, only 75 yards 60c. yd.\nPILLOW CASE LINEN."),
+    # 4. one word is all there is (1919 box score)
+    ("Richmond . .", "Richmond 3 0 0-3\nPetersburg 0 1 2-4\nUmpire—Orth.",
+     "Richmond 3 0 0-3\nPetersburg 0 1 2-4\nUmpire—Orth."),
+    # 5. a row that is printed more than once is no repeat (1908 stocks)
+    ("People's Gas 87½\nPressed Steel . .\nUnion Pacific 123\ndo. preferred —",
+     "People's Gas 87½\nPullman 150½\nSt. Paul 118½\ndo. preferred —\nUnion Pacific 123\ndo. preferred —",
+     "People's Gas 87½\nPressed Steel\nPullman 150½\nSt. Paul 118½\ndo. preferred —\nUnion Pacific 123\n"
+     "do. preferred —"),
+    # ...and a passage the first read has, begun elsewhere, is left out (1905 ad)
+    ("Boys and Girls (weekly) 22\nYoung People (weekly) . .\nGospels. III. CHRIST IN HIS PEOPLE, 30 lessons in the "
+     "Acts. Price, 15 cents each.\nPublication Society",
+     "Boys and Girls (weekly) 22\nYoung People (weekly)\nYoung Reaper (monthly)\nGood Work (monthly)\n"
+     "Biblical Studies, now complete. Gospels. III. CHRIST IN HIS PEOPLE, 30 lessons in the Acts. Price, 15 cents "
+     "each.\n"
+     "Publication Society",
+     "Boys and Girls (weekly) 22\nYoung People (weekly)\nYoung Reaper (monthly)\nGood Work (monthly)\n"
+     "Gospels. III. CHRIST IN HIS PEOPLE, 30 lessons in the Acts. Price, 15 cents each.\nPublication Society"),
+])
+def test_rows_go_in_where_lines_are_much_alike(first, second, want):
+    got, added, left = D.fill(first, second)
+    assert got == want and added >= 5 and left == 0
+
+
+def test_a_line_that_is_cut_too_is_found_without_its_end():
+    """3. (1912 report): "Total . ." is the second read's "Total $ 876 25"; its own
+    rows can't be placed, and it stays cut."""
+    first = "Receipts:\nLights . .\nTotal . .\nOnce expense . ."
+    second = "Receipts:\nLights $ 344 35\nWater 177 40\nTotal $ 876 25\nFuel $ 290 00\nOffice expense 3 35\n$ 874 06"
+    got, added, left = D.fill(first, second)
+    assert got.startswith("Receipts:\nLights $ 344 35\nWater 177 40\nTotal . .\n") and added >= 5 and left == 1
+
+
+def test_a_line_above_that_is_printed_twice_marks_no_place():
+    """6. (1888 timetable): which of the two "daily" lines stands above the cut can't be told."""
+    first = "Philadelphia accommodation, daily\nexcept Sunday. .\nChester express, daily, 11.14 a m"
+    second = ("Philadelphia accommodation, daily\nexcept Sunday 6.15 a.m\nPhiladelphia accommodation, daily\n"
+              "except Monday 7.30 a.m\nChester express, daily, 11.14 a m")
+    assert D.fill(first, second) == (first, 0, 1)
+
+
 @pytest.mark.parametrize("first, second", [
     ("the cat sat on the mat . .", "1928 Seahawk for sale cheap now at the garage on Main street"),      # another text
     ("", TABLE),
@@ -109,6 +178,21 @@ def test_decimal_points_are_no_leader():
         d.rectangle((x, 20, x + 7, 35), fill=0)
         d.rectangle((x + 9, 33, x + 11, 35), fill=0)
     assert D.paint_out(im)[1] == 0
+
+
+def test_a_leader_is_found_close_above_print_and_where_its_dots_run_together():
+    """7. (1890s tax lists)"""
+    im = page()
+    d = ImageDraw.Draw(im)
+    for i in range(4):
+        y = 33 + 45 * i
+        d.rectangle((198, y, 206, y + 2), fill=0)          # dots run together
+        for x in range(150, 330, 24):                      # the next line's print, right under the dots
+            d.rectangle((x + 5, y + 7, x + 9, y + 9 + 12), fill=0)
+    out, gone = D.paint_out(im)
+    a = np.asarray(out)
+    assert gone == 4 * 14 and all(a[34 + 45 * i, 151] > 200 and a[34 + 45 * i, 319] > 200 for i in range(4))
+    assert all(a[45 + 45 * i, 156] < 100 for i in range(4))                # the print stays
 
 
 class Stuck(CropReader):
