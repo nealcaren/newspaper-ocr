@@ -13,7 +13,7 @@ from newspaper_ocr import workqueue as W
 
 #: ``run`` options the queue gives itself.
 OWN = {"pages", "outdir", "input_root", "files_from", "shard", "skip_existing", "log_path", "layout_only", "crops_out",
-       "from_crops", "from_parquet", "print_vllm_command", "vllm_memory"}
+       "from_crops", "from_parquet", "print_vllm_command", "vllm_memory", "vllm_servers"}
 #: ``run`` options that say how a machine works, not what it writes: each worker's own, never the queue's.
 MACHINE = {"server", "concurrency", "workers", "measure_workers", "pages_in_flight", "gpu_threads", "finish_workers",
            "doctr_workers", "detect_workers", "finish_queue", "doctr_gpu_fraction", "no_crop_images"}
