@@ -19,7 +19,7 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure")
+ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s")
 
 
 @dataclass(frozen=True)
@@ -78,6 +78,7 @@ class Profile:
     # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
+    long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -217,10 +218,11 @@ PROFILES = {
     # (NewsBench 0.979 -> 0.984); a read that is only a rule ("---") is no text.
     # 2026-12-31e: text read off a blank margin or a cut-off strip of the next page is blanked ("margin"); a headline
     # joins the leftmost of the columns level under it, and the page's heading is no column's headline.
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31e", read_mastheads=True, page_order=True),
+    # 2027-01-01: the old long s read as f ("fuch") is s again, on pages that show it (before about 1810).
+    "newsprint-2026": Profile("newsprint-2026", "2027-01-01", read_mastheads=True, page_order=True, long_s=True),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31e", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2027-01-01", furniture=True, long_s=True),
 }
 
 

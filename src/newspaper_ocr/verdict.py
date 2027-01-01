@@ -7,16 +7,17 @@ A scheme page goes through them in two phases, around word placement:
 1. ``plain``: GLM's markdown and LaTeX to plain text (:func:`~newspaper_ocr.markup.to_plain`)
 2. ``foreign_script`` / ``foreign_strip``: a foreign script on a Latin page (:func:`foreign_fixes`)
 3. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
-4. ``implausible``: more text than the crop can hold (:func:`implausible`)
+4. ``long_s``: the old long s read as f ("fuch") back to s (:mod:`~newspaper_ocr.long_s`)
+5. ``implausible``: more text than the crop can hold (:func:`implausible`)
 
 **After words**, for the rules that need to know what docTR saw:
 
-5. ``margin``: text read off a blank margin or a cut-off strip of the next page (:func:`blank_margins`)
-6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
-8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
+6. ``margin``: text read off a blank margin or a cut-off strip of the next page (:func:`blank_margins`)
+7. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
+8. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+9. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
    ``repeats``, in :mod:`newspaper_ocr.fixes`, comes after it)
-9. the ``overfull`` flag (:func:`overfull`), from the text that is left
+10. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -245,10 +246,10 @@ def _change(read, text: str, fix: str, raw: str | None = None) -> None:
 
 
 def before_words(articles: list[list], reads: dict, *, markup: str = "keep", foreign_scripts="none",
-                 trim_spill: bool = False) -> None:
-    """The rules that run on a page's reads before its words are placed (1 to 3 of the module docstring), applied to
+                 trim_spill: bool = False, long_s: bool = False) -> None:
+    """The rules that run on a page's reads before its words are placed (1 to 4 of the module docstring), applied to
     *reads* ({(article, box): :class:`~newspaper_ocr.recognizers.server.Read`}) in place.  *markup*,
-    *foreign_scripts* and *trim_spill* are the profile's settings."""
+    *foreign_scripts*, *trim_spill* and *long_s* are the profile's settings."""
     if markup == "plain":                          # GLM's markdown and LaTeX to plain text, as the page command
         from newspaper_ocr.markup import to_plain
         for r in reads.values():
@@ -258,13 +259,25 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
+    keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
+    old = False                                    # a page with the long s read as f
+    if long_s:
+        from newspaper_ocr.long_s import fix_regions, on_page
+        boxes = {k: (g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1)
+                 for k, g in zip(keys, (g for art in articles for g in art))}
+        old = on_page([r.text for k, r in reads.items()                   # not by what is going to be blanked
+                       if r is not None and r.text and not (k in boxes and implausible(r.text, boxes[k]))])
     if trim_spill:                                 # a heading's spill of the line below it
-        keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
                      text=(getattr(reads.get(k), "text", "") or "").strip())
                 for k, g in zip(keys, (g for art in articles for g in art))]
-        for i, k in find_spills(regs).items():
+        # the line read twice may be read with an f once and an s once
+        same = [dict(r, text=re.sub(r"f(?=\w)", "s", r["text"].lower())) for r in regs] if old else regs
+        for i, k in find_spills(same).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
+    if old:
+        for k, new in fix_regions({k: r.text for k, r in reads.items() if r is not None}).items():
+            _change(reads[k], new, "long_s")
 
 
 @dataclass

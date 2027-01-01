@@ -21,7 +21,7 @@ def _word_geometry(name, det_model, reco_model):
 
 def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_dir, mode,
                     no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
-                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry):
+                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, no_long_s=False):
     """The Pipeline the CLI's options describe (shared by the page command and ``ndnp``)."""
     from newspaper_ocr import Pipeline
 
@@ -59,12 +59,13 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
         markup=markup,
         foreign_scripts=foreign_scripts,
         word_geometry=word_geometry,
+        long_s=not no_long_s,
     )
 
 
 #: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
 _WITH_PROFILE = {"images", "profile_name", "server", "model", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
-                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
+                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts", "no_long_s",
                  "batch_dir", "no_merge", "copy_rest"}
 
 
@@ -113,6 +114,8 @@ def _profile_pipeline(name, server, output="text", dpi=300):
     over = {k: click.get_current_context().params[k] for k in ("foreign_scripts", "model") if k in typed}
     if "model" in over and not server:                     # a Hub name or a folder here, the served name on a server
         over["model_id"] = over.pop("model")
+    if "no_long_s" in typed:
+        over["long_s"] = False
     pipe = Pipeline.from_profile(name, server=server, output=output, **over)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
@@ -180,6 +183,9 @@ def _profile_pipeline(name, server, output="text", dpi=300):
                    "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
                    "Arabic or Indic script; none: no script filtering (Greek is "
                    "never treated as foreign)")
+@click.option("--no-long-s", is_flag=True,
+              help="Leave the old long s as a region recognizer read it (\"fuch\"). By default it is put back "
+                   "(\"such\") on pages that show it, before about 1810 (needs the [words] extra)")
 @click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr", "doctr-regions"]),
               help="Word boxes for region recognizers: doctr detects every word on the "
                    "page and lays the recognizer's words on them, and recovers text the "
@@ -214,7 +220,7 @@ def _profile_pipeline(name, server, output="text", dpi=300):
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, no_long_s, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -261,7 +267,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=no_layout_processing,
         no_text_cleaning=no_text_cleaning, spell_check=spell_check, fallback=fallback,
         fallback_threshold=fallback_threshold, no_residual=no_residual, no_short_read_check=no_short_read_check,
-        markup=markup, foreign_scripts=foreign_scripts,
+        markup=markup, foreign_scripts=foreign_scripts, no_long_s=no_long_s,
         word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     if outdir:
@@ -375,6 +381,7 @@ def _parse_pages(spec: str) -> list[int]:
 @click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]))
 @click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
               help="Scripts treated as invented text (cjk or none for papers printing other scripts)")
+@click.option("--no-long-s", is_flag=True, help="Leave the old long s as it was read (\"fuch\")")
 @click.option("--word-geometry", default="doctr-regions", type=click.Choice(["doctr", "doctr-regions"]),
               help="How word boxes are found (needs the [words] extra)")
 @click.option("--word-det-model", default=None, help="docTR detection model (name, directory or hf:repo)")
@@ -392,7 +399,7 @@ def _parse_pages(spec: str) -> list[int]:
               help="Only the page images listed in this file (one path per line)")
 @click.option("--dpi", type=float, default=None,
               help="The scans' resolution, used only for an old ALTO that gives no page size")
-def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts, no_long_s,
          word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
          files_from, dpi):
     """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
@@ -419,7 +426,7 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
         spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
-        markup=markup, foreign_scripts=foreign_scripts,
+        markup=markup, foreign_scripts=foreign_scripts, no_long_s=no_long_s,
         word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     def progress(rec):
@@ -512,6 +519,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
               help="Read mastheads and running headers too, but not page numbers (newsprint-2026: on; overrides the profile)")
+@click.option("--long-s/--no-long-s", default=None,
+              help="Put back the old long s that was read as f (\"fuch\"), on pages that show it "
+                   "(on in the named profiles)")
 @click.option("--layout-model", type=click.Path(exists=True, dir_okay=False), default=None,
               help="An ONNX layout model with American Stories' labels to use instead of the published one")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
@@ -560,7 +570,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, layout_model, weak_boxes, page_order, input_root,
+def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -580,7 +590,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
     over = {k: v for k, v in dict(reader=reader, scale=scale, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
-                                  join_boxes=join_boxes, read_mastheads=read_mastheads,
+                                  join_boxes=join_boxes, read_mastheads=read_mastheads, long_s=long_s,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
                                   page_order=page_order, unsure=unsure).items() if v is not None}
     try:

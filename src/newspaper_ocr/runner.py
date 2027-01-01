@@ -1171,7 +1171,7 @@ def finish(p, mine, profile: Profile, words, *, name: str, page_path: str, image
             return [d for d in _w if any(r[0] - 3 <= (d.x0 + d.x1) / 2 <= r[2] + 3
                                          and r[1] - 3 <= (d.y0 + d.y1) / 2 <= r[3] + 3 for r in regions or [])]
     before_words(p.articles, by_key, markup=profile.markup, foreign_scripts=profile.foreign_scripts,
-                 trim_spill=profile.trim_spill)
+                 trim_spill=profile.trim_spill, long_s=profile.long_s)
     scale = {"crop_scale": p.scale} if profile.scale == "auto" else {}
     out = page_outputs(img, p.articles, by_key, page_words, article_ids=[f"{name}/a{i}" for i in range(len(p.articles))],
                        page_path=page_path, image_source=image_source, pipeline=dict(profile.pipeline(), **scale),
