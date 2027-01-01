@@ -161,7 +161,7 @@ def test_layout_overlaps_follow_the_detector():
 def test_later_settings_are_last_so_positional_calls_keep_working():
     import inspect
     params = list(inspect.signature(Pipeline.__init__).parameters)
-    assert params[-3:] == ["layout_overlaps", "page_order", "stray_mark_filter"]          # added later, in this order
+    assert params[-4:] == ["layout_overlaps", "page_order", "stray_mark_filter", "long_s"]          # added later, in this order
     assert params[params.index("layout_processing") + 1] == "text_cleaning"
 
 

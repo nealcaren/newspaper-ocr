@@ -214,6 +214,15 @@ A fragment in another foreign script (Tamil, Tibetan, Arabic, U+FFFD) inside an
 English sentence is the same word-for-word swap, so it is re-read and spliced
 in the same way.
 
+**The old long s.** Until about 1800–1810 English print used ſ for s everywhere but at a word's end, and GLM-OCR
+sometimes reads it as f ("fuch", "affortment", "to be fold"). On a page that shows this, such an f becomes s again:
+always where the word as read is no word, and for a word either way ("fold", "fame") only between neighbours that
+settle it. A page shows it with two different words of five letters or more that are common ones only with s; no other
+page changes. It is on by default for region recognizers and in the named profiles (setting `long_s`), needs wordfreq
+(`newspaper-ocr[words]`; without it the text stays as read), and is for English: text in German, French or Spanish is left
+alone. Off with `--no-long-s` or `Pipeline(long_s=False)`. Profiles keep the read in `raw_text`, with `long_s` in `fixes`.
+It was tested on GLM-OCR only.
+
 **Papers that print non-Latin scripts.** The default, `foreign_scripts="all"`,
 assumes the page prints Latin script only (plus Greek), so text in Hebrew,
 Cyrillic, Arabic or an Indic script on a mostly-English page is taken to be
@@ -1058,6 +1067,7 @@ trim. The separate setting `blank_descriptions`, for other descriptions of pictu
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
+- `long_s` (while reading only, on since 2027-01-01): the old long s read as f is s again, on pages that show it.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
   page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
   keeps words that are whole lines of the box around it, which loses them, and otherwise gives them up. A failed read is

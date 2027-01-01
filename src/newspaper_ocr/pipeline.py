@@ -60,6 +60,7 @@ class Pipeline:
         layout_overlaps: str = "auto",
         page_order: bool = False,
         stray_mark_filter: bool = True,
+        long_s: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -240,6 +241,10 @@ class Pipeline:
         # Drop the smudges, specks and column rules Tesseract reads as letters
         # (see stray_marks).  Only regions with Tesseract's word boxes are touched.
         self.stray_mark_filter = stray_mark_filter
+
+        # The old long s that a region recognizer read as f ("fuch") back to s, on pages that show it (long_s).
+        # Needs wordfreq; without it the text stays as read.
+        self.long_s = long_s
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
         # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
@@ -1108,9 +1113,22 @@ class Pipeline:
             from newspaper_ocr.region_repair import drop_duplicate_regions
             layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
 
+        place = self.word_detector is not None and not getattr(self._local, "nested", False)
+        if not place or self.spell_checker.enabled:      # else after the census, which compares with the detector's reads
+            layout = self._fix_long_s(layout)
         layout = self.spell_checker.check(layout)
-        if self.word_detector is not None and not getattr(self._local, "nested", False):
+        if place:
             layout = self._word_geometry(layout)
+        return layout
+
+    def _fix_long_s(self, layout: PageLayout) -> PageLayout:
+        """The old long s read as f back to s (long_s), in a region recognizer's reads of a whole page."""
+        from newspaper_ocr.word_geometry import has_wordfreq
+        if (self.long_s and isinstance(self.recognizer, RegionRecognizer) and not getattr(self._local, "nested", False)
+                and has_wordfreq()):
+            from newspaper_ocr.long_s import fix_page
+            for i, text in fix_page({i: r.text for i, r in enumerate(layout.regions)}).items():
+                layout.regions[i].text = text
         return layout
 
     def _word_geometry(self, layout: PageLayout) -> PageLayout:
@@ -1152,6 +1170,7 @@ class Pipeline:
                 n += 1
             region.id = f"r{n}"
             taken.add(region.id)
+        layout = self._fix_long_s(layout)
         import time
         t0 = time.perf_counter()
         layout = wg.add_word_geometry(layout, detected)
@@ -1280,6 +1299,7 @@ class Pipeline:
         state.setdefault("word_detector", None)
         state.setdefault("text_census", "auto")
         state.setdefault("stray_mark_filter", True)
+        state.setdefault("long_s", True)
         self.__dict__.update(state)
         self._local = threading.local()
 

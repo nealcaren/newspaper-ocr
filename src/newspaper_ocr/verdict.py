@@ -6,16 +6,17 @@ A scheme page goes through them in two phases, around word placement:
 
 1. ``plain``: GLM's markdown and LaTeX to plain text (:func:`~newspaper_ocr.markup.to_plain`)
 2. ``foreign_script`` / ``foreign_strip``: a foreign script on a Latin page (:func:`foreign_fixes`)
-3. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
-4. ``implausible``: more text than the crop can hold (:func:`implausible`)
+3. ``long_s``: the old long s read as f ("fuch") back to s (:mod:`~newspaper_ocr.long_s`)
+4. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
+5. ``implausible``: more text than the crop can hold (:func:`implausible`)
 
 **After words**, for the rules that need to know what docTR saw:
 
-5. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-6. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
-7. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
+6. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
+7. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+8. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
    ``repeats``, in :mod:`newspaper_ocr.fixes`, comes after it)
-8. the ``overfull`` flag (:func:`overfull`), from the text that is left
+9. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -242,10 +243,10 @@ def _change(read, text: str, fix: str, raw: str | None = None) -> None:
 
 
 def before_words(articles: list[list], reads: dict, *, markup: str = "keep", foreign_scripts="none",
-                 trim_spill: bool = False) -> None:
-    """The rules that run on a page's reads before its words are placed (1 to 3 of the module docstring), applied to
+                 trim_spill: bool = False, long_s: bool = False) -> None:
+    """The rules that run on a page's reads before its words are placed (1 to 4 of the module docstring), applied to
     *reads* ({(article, box): :class:`~newspaper_ocr.recognizers.server.Read`}) in place.  *markup*,
-    *foreign_scripts* and *trim_spill* are the profile's settings."""
+    *foreign_scripts*, *trim_spill* and *long_s* are the profile's settings."""
     if markup == "plain":                          # GLM's markdown and LaTeX to plain text, as the page command
         from newspaper_ocr.markup import to_plain
         for r in reads.values():
@@ -255,6 +256,10 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
+    if long_s:
+        from newspaper_ocr.long_s import fix_page
+        for k, new in fix_page({k: r.text for k, r in reads.items()}).items():
+            _change(reads[k], new, "long_s")
     if trim_spill:                                 # a heading's spill of the line below it
         keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),

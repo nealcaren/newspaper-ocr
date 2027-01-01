@@ -892,7 +892,7 @@ def test_new_layout_settings_are_last_and_checked(tmp_path, name):
     assert P.Profile("p", "1", 1, True, True, 150, 12, True, "my-model").model == "my-model"
     upto = [f.name for f in dataclasses.fields(P.Profile)].index("det_arch")
     first = list(dataclasses.astuple(P.get("newsprint-2026")))[:upto]
-    assert P.Profile(*first, read_mastheads=True, page_order=True) == P.get("newsprint-2026")
+    assert P.Profile(*first, read_mastheads=True, page_order=True, long_s=True) == P.get("newsprint-2026")
     with pytest.raises(TypeError):
         P.Profile(*first, "loc")                                      # where the duplicates setting was
     with pytest.raises(TypeError):

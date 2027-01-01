@@ -65,4 +65,4 @@ newspaper-ocr = "newspaper_ocr.cli:entry"
 where = ["src"]
 
 [tool.setuptools.package-data]
-newspaper_ocr = ["tessdata/*.traineddata"]
+newspaper_ocr = ["tessdata/*.traineddata", "long_s_phrases.json"]

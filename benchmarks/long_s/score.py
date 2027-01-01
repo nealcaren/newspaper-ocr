@@ -32,11 +32,8 @@ def main():
     a.add_argument("pages")
     a.add_argument("--fixed")
     a.add_argument("--skip", nargs="*", default=[])
-    a.add_argument("--phrases", help="a phrases.json to use")
     a.add_argument("--top", type=int, default=150)
     a = a.parse_args()
-    if a.phrases:
-        L.PHRASES = {k: (s, frozenset(b), frozenset(c)) for k, (s, b, c) in json.load(open(a.phrases)).items()}
     pages = [json.loads(x) for x in gzip.open(a.pages, "rt", encoding="utf-8")]
     changed, unsure, odd, tally = Counter(), Counter(), Counter(), Counter()
     near_words = Counter()
@@ -45,13 +42,14 @@ def main():
     out = gzip.open(a.fixed, "wt", encoding="utf-8") if a.fixed else None
     for p in pages:
         regs = dict(enumerate(p["regions"]))
-        share = L.has_long_s(regs.values())
         new = {**regs, **L.fix_page(regs)}
+        share = new != regs
         if out:
             out.write(json.dumps(dict(p, regions=[new[i] for i in regs]), ensure_ascii=False) + "\n")
         n = sum(len(words(t)) for t in regs.values())
+        shown = L.shown_by(t for t in regs.values() if t and L._in_english(t))
         kinds = Counter(w.lower() for t in regs.values() for w in words(t)
-                        if L._no_word(w, L.COMMON))
+                        if w.lower() in shown)
         ch = 0
         other = defaultdict(Counter)
         if p.get("chandra") and p["id"] not in a.skip:
@@ -66,7 +64,7 @@ def main():
                 if w != v:
                     changed[w.lower(), v.lower()] += 1
                     ch += 1
-                s, zs, zw = L._with_s(w)
+                s, zs, zw = L.with_s(w)
                 if "f" in w[:-1] and zw < L.NO_WORD and w == v:
                     odd[w.lower()] += 1
                 if not other or "f" not in w[:-1]:
