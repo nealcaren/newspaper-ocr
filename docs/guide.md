@@ -398,6 +398,7 @@ added and its stray-mark cutoff set to 101, as it is now, and scored against New
 `benchmarks/regression`:
 
 ```bash
+NB=/path/to/newsbench      # checked out at 3818351
 python bench.py run doclayout-tess --label alto --newsbench $NB --no-cache \
     --pipeline-kw '{"recognizer_model": "news_alto_fast"}'
 python bench.py score runs/doclayout-tess/alto --newsbench $NB
