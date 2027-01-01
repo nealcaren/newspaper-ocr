@@ -1286,8 +1286,8 @@ worker gives up after `--wait` minutes (30) without crops.
   (187 Chronicling America pages, both with an earlier form of `--stop-loops`). Not tested on a Blackwell, where
   requests rarely wait.
 - *`--stop-loops 32`*, off by default. The server ends a reply once its tokens repeat 32 times in a row, instead of at
-  the reply cap. A band it stops is read again in strips, and what can't be split is read once more without the stop.
-  On a Blackwell, 374 pages went from 3,880 to 4,156 pages an hour. It can lose print that looks like a loop: on those
+  the reply cap. A band it stops is read again in strips, and what can't be split is read once more without the stop
+  (if that is no better, the stopped read is kept, cut where its loop starts). On a Blackwell, 374 pages went from 3,880 to 4,156 pages an hour. It can lose print that looks like a loop: on those
   pages a bond table lost 11 rows that six ordinary runs kept. Needs vLLM 0.31 or newer. Give it at `queue init`, as a `run` setting.
 
 **Shard size.** Every shard starts `run` and its models anew. On an L40S with 8 CPUs, 73–101 seconds passed between one

@@ -498,3 +498,10 @@ def test_with_the_real_run(tmp_path):
     s.shutdown()
     assert p.returncode == 0 and "2 done" in p.stderr, p.stderr
     assert verify(tmp_path / "out", rels)["ok"] == 4 and q.status("read")["pages"]["done"] == 4
+
+
+@pytest.mark.parametrize("bad", [["--stop-loops", "1"], ["--stop-loops", "-2"], ["--reader", "local", "--stop-loops", "32"]])
+def test_init_refuses_loop_settings_run_would(tmp_path, bad):
+    (tmp_path / "pages.txt").write_text("a/0001.jpg\n")
+    r = _cli("init", tmp_path / "q", "--files-from", tmp_path / "pages.txt", "--", *bad)
+    assert r.exit_code and "stop_loops" in r.output and not (tmp_path / "q").exists()

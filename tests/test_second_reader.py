@@ -354,3 +354,18 @@ def test_with_a_long_s_put_back_no_word_both_readings_have_goes(tmp_path):
     for fixes in ([], ["long_s"]):
         left = one("The fee. See notice.", "The fee. Notice.", fixes)
         assert "fee." in left and "notice." in left
+
+
+def test_a_loop_its_server_reports_is_cut_not_read_again():
+    import io
+
+    from PIL import Image
+    from newspaper_ocr.second_reader import SecondReader
+    buf = io.BytesIO()
+    Image.new("L", (300, 200), 255).save(buf, "JPEG")
+
+    class Fake(SecondReader):
+        def _post(self, body):
+            return {"choices": [{"message": {"content": "Row . . . . . ."}, "finish_reason": "repetition"}]}
+
+    assert Fake().read_all([buf.getvalue()])[0].text == "Row . ."

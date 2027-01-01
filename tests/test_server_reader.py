@@ -115,6 +115,62 @@ def test_print_that_looks_like_a_loop_is_read_without_the_stop():
     assert out[0].flags == ["error:0", "repetition:0"] and out[0].text == "No. 1 . ."
 
 
+def test_a_stopped_strip_is_never_dropped():
+    # strips of a 300x600 band: one stopped, whose read without the stop is empty or fails; the others fine
+    for free in (("", "stop"), (None, None), ("```\n```", "stop")):
+        n = []
+
+        class Mixed(Fake):
+            def _post(self, body):
+                h = int(body["max_tokens"])
+                n.append(h)
+                if "repetition_detection" not in body:
+                    self.answer = lambda *a: free
+                elif len(n) == 1:                                    # the band
+                    self.answer = lambda *a: ("No. 1 . . . . . .", "repetition")
+                elif len(n) == 2:                                    # its first strip
+                    self.answer = lambda *a: ("Row Alpha . . . . . .", "repetition")
+                else:
+                    self.answer = lambda *a: ("Row Beta", "stop")
+                return super()._post(body)
+
+        out = Mixed(None, stop_loops=32, concurrency=1).read_all([_crop(300, 600)], max_error_share=1)
+        assert "Row Alpha" in out[0].text and "Row Beta" in out[0].text and out[0].flags == ["repetition:0"]
+
+
+def test_a_loop_that_goes_on_without_the_stop_is_cut():
+    words = "one two three four five six seven eight nine ten eleven twelve".split()
+    unit = " ".join(f"{w}{i}" for i in range(4) for w in words)[:228] + " "
+    prices = " ".join(f"No. {i}, {i * 7} bales sold at auction." for i in range(45))
+    assert R.rep.tail_loop(prices + " " + unit * 20) is None         # longer than is_runaway looks for
+    for finish in ("stop", "length"):
+        r = Stopping(lambda w, h, m: (prices + " " + unit * 20, finish), always=True)
+        out = r.read_all([_crop(300, 200)])
+        assert out[0].flags == ["repetition:0"] and "No. 44," in out[0].text and out[0].text.count(unit.strip()) == 2
+    # real print that repeats, cut short by the limit with no loop at its end: the stopped read stays
+    r = Stopping(lambda w, h, m: (prices + " and so the", "length"), always=True)
+    assert r.read_all([_crop(300, 200)])[0].text == "No. 1 . ."
+
+
+def test_only_the_kept_reads_doubt_counts():
+    def reply(text, finish, lp):
+        return {"choices": [{"message": {"content": text}, "finish_reason": finish, "logprobs": {
+            "content": [{"token": text or "x", "logprob": lp}]}}]}
+
+    class Doubting(R.ServerReader):
+        def _post(self, body):
+            if "repetition_detection" in body:
+                return reply("Row . . . . . .", "repetition", -2.0)
+            return reply("Row", "stop", -0.25) if self.better else reply("", "stop", -3.0)
+
+    r = Doubting(stop_loops=32, unsure=1.0)
+    r.better = True
+    for h in (200, 600):
+        assert r.read_all([_crop(300, h)])[0].doubt == 0.25
+    r.better = False                                                 # the stopped strips are kept, and their doubt
+    assert r.read_all([_crop(300, 600)])[0].doubt < 3.0
+
+
 def test_stop_loops_is_asked_for_only_when_set():
     seen = []
 
