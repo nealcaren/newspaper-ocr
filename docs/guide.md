@@ -37,7 +37,8 @@ scanned by Google carry a small "Digitized by Google" strip ahead of the page
 image, so taking `images[0]` yields a few-hundred-pixel sliver instead of the
 broadsheet. Pages with no embedded image at all (born-digital, vector text) are
 rendered at `dpi` instead, 300 by default. So are pages made of
-layered, partly clear images (text over paper), at the images' own resolution.
+layered, partly clear images (text over paper), at the sharpest layer's resolution
+(300 to 600 dpi).
 
 `rotate` accepts 0, 90, 180 or 270 **clockwise**, applied before layout
 detection — a sideways page produces nothing usable, and titles in the same

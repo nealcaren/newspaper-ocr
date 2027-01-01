@@ -112,9 +112,9 @@ def _layered_dpi(doc, page) -> int | None:
             sizes.append((abs(rects[0]) / abs(page.rect), 72 * max(width, height) / side))
     if not layered:
         return None
-    # the sharpest layer's, but not a small ornament's
-    dpi = max([d for share, d in sizes if share >= 0.01] or [DEFAULT_DPI])
-    return min(max(round(dpi), 1), MAX_LAYERED_DPI)
+    # the sharpest layer's, but not a small ornament's; a thin line of text is as small, so never under the default
+    dpi = max([DEFAULT_DPI] + [d for share, d in sizes if share >= 0.01])
+    return min(round(dpi), MAX_LAYERED_DPI)
 
 
 def page_image(

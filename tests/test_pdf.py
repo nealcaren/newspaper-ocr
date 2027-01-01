@@ -8,6 +8,7 @@ from PIL import Image
 
 pymupdf = pytest.importorskip("pymupdf", reason="PDF support is an optional extra")
 
+from newspaper_ocr import pdf  # noqa: E402
 from newspaper_ocr.pdf import page_images, rotate_image  # noqa: E402
 
 
@@ -193,7 +194,8 @@ def _layered(path, paper, layer, clear=True):
 
 
 @pytest.mark.parametrize("paper, layer", [((600, 800), (900, 1200)), ((900, 1200), (600, 800))])
-def test_a_page_in_layers_keeps_them_all(tmp_path, paper, layer):
+def test_a_page_in_layers_keeps_them_all(tmp_path, monkeypatch, paper, layer):
+    monkeypatch.setattr(pdf, "DEFAULT_DPI", 100)
     im = next(page_images(_layered(tmp_path / "layers.pdf", paper, layer))).convert("L")
     assert im.size == (900, 1200)                            # the sharper layer's
     assert [round(im.getpixel((450, y)) / 10) for y in (180, 600, 1150)] == [2, 23, 0]
@@ -226,3 +228,9 @@ def test_a_text_layer_without_a_mask_image_is_kept(tmp_path, kind):
     out = np.asarray(next(page_images(tmp_path / "strip.pdf")).convert("L"))
     assert out.shape == (3300, 2550)                         # the strip's 300 dpi, not the paper's 100
     assert out[375, 300 + 605] == 0 and abs(int(out[375, 400]) - 230) <= 1
+
+
+def test_a_layered_page_is_never_rendered_coarser_than_the_default(tmp_path):
+    """The dateline of a page may be a layer of its own, too thin to count as one."""
+    im = next(page_images(_layered(tmp_path / "coarse.pdf", (150, 200), (150, 200))))
+    assert im.size == (1250, 1667)                           # 300 x 400 pt at 300 dpi

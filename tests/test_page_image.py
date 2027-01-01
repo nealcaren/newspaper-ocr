@@ -130,3 +130,11 @@ def test_a_16_bit_colour_pngs_clear_value():
     im.info["transparency"] = (32768, 32768, 32768)
     assert np.asarray(to_rgb(im))[0, :, 0].tolist() == [0, 255, 255]
     assert im.info["transparency"] == (32768, 32768, 32768)
+
+
+def test_a_bad_pixel_on_a_12_bit_tiff_whose_zero_is_white():
+    a = np.full((200, 200), 240, np.uint16)
+    a[50:60] = 3800
+    a[0, 0] = 65535
+    out = np.asarray(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))[..., 0]
+    assert (out[9, 9], out[55, 0]) == (240, 18)
