@@ -121,7 +121,7 @@ class Strips(R.ServerReader):
     def __init__(self, free, **kw):
         super().__init__(stop_loops=32, concurrency=1, unsure=1.0, **kw)
         self.free, self.asked = free, []
-        self.stopping = iter([("No. 1 . . . . . .", "repetition", -4.0), ("Row Alpha . . . . . .", "repetition", -2.0),
+        self.stopping = iter([("No. 1 . . . . . .", "repetition", -9.0), ("Row Alpha . . . . . .", "repetition", -4.0),
                               ("Row Beta", "stop", -0.25), ("Row Gamma", "stop", -0.5)])
 
     def _post(self, body):
@@ -137,7 +137,7 @@ def test_a_stopped_strip_is_read_without_the_stop():
     r = Strips(("Row Alpha to the end", "stop", -0.3))
     out = r.read_all([_crop(300, 600)])[0]
     assert out.text.split("\n") == ["Row Alpha to the end", "Row Beta", "Row Gamma"]
-    assert out.flags == ["reread:0"] and out.doubt == 0.25           # of "Row Gamma", not the stopped 1.0 or 2/7
+    assert out.flags == ["reread:0"] and out.doubt == 0.25           # of "Row Gamma", not of the stopped reads
     assert r.asked == [True, True, False, True, True]
 
 
@@ -147,7 +147,7 @@ def test_a_stopped_strip_is_never_dropped():
         r = Strips((free, "stop", -9.0))
         out = r.read_all([_crop(300, 600)], max_error_share=1)[0]
         assert out.text.split("\n") == ["Row Alpha . .", "Row Beta", "Row Gamma"] and out.flags[0] == "repetition:0"
-        assert out.doubt == 2 / 7                                    # "Row Alpha . . . . ."'s, not its failed re-read's 9
+        assert out.doubt == 0.5                                      # the stopped strip's, not its next read's
         assert r.asked == [True, True] + [False] * (2 if free is None else 1) + [True, True]
 
 
