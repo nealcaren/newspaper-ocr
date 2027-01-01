@@ -19,7 +19,8 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
   at 2x (type F1 against silver 0.803 -> 0.829 on 47 pages).
 
   With *stop_loops*, the server itself ends a reply once its tokens repeat that many times in a row (vLLM's
-  ``repetition_detection``), rather than at the cap; the band is then read again in strips like any other loop.
+  ``repetition_detection``), rather than at the cap; the band is then read again in strips like any other loop.  Rows of dot leaders can look like
+  one, so a strip it stops, or a band too short to split, is read once more without the stop.
 
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
 ``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
@@ -190,13 +191,15 @@ class CropReader:
         k = self.scale if scale is None else scale
         return max(MIN_TOKENS, min(MAX_TOKENS, w * h // (PX_PER_TOKEN * k * k)))
 
-    def read(self, jpeg: bytes, scale: int | None = None) -> tuple[str, str | None]:
+    def read(self, jpeg: bytes, scale: int | None = None, stop: bool = True) -> tuple[str, str | None]:
         """One crop -> (raw text, finish_reason), with the reply cap; a read that hits it without running away is
-        read again at 4096 (a failed retry keeps the capped read)."""
+        read again at 4096 (a failed retry keeps the capped read).  Without *stop*, the server isn't asked to end a
+        loop (*stop_loops*)."""
         cap = self.max_tokens_for(jpeg, scale)
-        text, finish = self._request(jpeg, cap)
+        how = {} if stop else {"stop": False}              # only a reader that can stop loops is told not to
+        text, finish = self._request(jpeg, cap, **how)
         if finish == "length" and cap < MAX_TOKENS and not rep.is_runaway(self.clean(text), hit_limit=True):
-            t2, f2 = self._request(jpeg, MAX_TOKENS)
+            t2, f2 = self._request(jpeg, MAX_TOKENS, **how)
             if not (f2 and f2.startswith("error")):
                 text, finish = t2, f2
         return text, finish
@@ -236,8 +239,20 @@ class CropReader:
     def _read_band(self, crop: bytes, span, scale):
         return self.read(self.band_jpeg(crop, span, scale), scale)
 
-    def _reread_band(self, crop: bytes, span, scale):
-        return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
+    def _reread_band(self, crop: bytes, span, scale, stopped: bool = False):
+        """A looping band read again: in strips, or, where it is too short for them and the server *stopped* it,
+        whole without the stop.  As :meth:`strip_reread`."""
+        jpeg = self.band_jpeg(crop, span, scale)
+        res = self.strip_reread(jpeg, scale)
+        if res is not None or not stopped:
+            return res
+        text, finish = self.read(jpeg, scale, stop=False)
+        if finish and finish.startswith("error"):
+            return "", "error"
+        text, status = self.clean(text), "length" if finish == "length" else "ok"
+        if _looped(text, finish):
+            text, status = _cut_loop(text, finish), "loop"
+        return (text, status) if text.strip() else ("", "empty")
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
@@ -249,6 +264,8 @@ class CropReader:
         parts, at, status = [], [], "ok"
         for y0, y1 in chunk_spans(img.height, self.small, self.small_overlap):
             t, f = self.read(jpeg_bytes(img.crop((0, y0, img.width, y1)), 92), scale)
+            if f == "repetition":
+                t, f = self.read(jpeg_bytes(img.crop((0, y0, img.width, y1)), 92), scale, stop=False)
             if f and f.startswith("error"):
                 return "", "error"
             t = self.clean(t)
@@ -299,7 +316,7 @@ class CropReader:
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
                 elif _looped(text, finish):
-                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k))
+                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k), *([True] if finish == "repetition" else []))
                     text = _cut_loop(text, finish)              # kept if the band can't be re-read
                 elif finish == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
@@ -357,14 +374,14 @@ class ServerReader(CropReader):
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read())
 
-    def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
-        """One crop -> (text, finish_reason); ("", "error: ...") after two failures."""
+    def _request(self, jpeg: bytes, max_tokens: int, stop: bool = True) -> tuple[str, str | None]:
+        """One crop -> (text, finish_reason); ("", "error: ...") after two failures.  *stop*: see :meth:`read`."""
         body = {"model": self.model, "temperature": 0.0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
             *([{"type": "text", "text": self.prompt}] if self.prompt else [])]}]}
         if self.unsure:
             body.update(logprobs=True, top_logprobs=0)     # ~4% more reading time; alternatives cost far more
-        if self.stop_loops:
+        if self.stop_loops and stop:
             body["repetition_detection"] = {"max_pattern_size": LOOP_TOKENS, "min_pattern_size": 1,
                                             "min_count": self.stop_loops}
         err = None

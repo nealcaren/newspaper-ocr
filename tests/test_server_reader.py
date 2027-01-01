@@ -81,16 +81,38 @@ def test_looping_band_is_reread_in_strips():
     assert out[0].flags == ["repetition:0"] and 0 < len(out[0].text) < len(LOOP)
 
 
+class Stopping(Fake):
+    """A server that ends a reply of more than 250 px, or any with *always*, as a loop when asked to."""
+
+    def __init__(self, free, always=False, **kw):
+        super().__init__(None, stop_loops=32, **kw)
+        self.free, self.always = free, always
+
+    def _post(self, body):
+        self.answer = lambda w, h, m: (("No. 1 . . . . . .", "repetition") if "repetition_detection" in body
+                                       and (h > 250 or self.always) else self.free(w, h, m))
+        return super()._post(body)
+
+
 def test_a_loop_the_server_stopped_is_reread():
     # stopped early, its text is too short for is_runaway: the finish reason tells
-    short = "No. 1 . . . . . ."
-    assert not R.rep.is_runaway(short)
-    r = Fake(lambda w, h, m: (short, "repetition") if h > 250 else (f"strip of {h}", "stop"), stop_loops=32)
-    out = r.read_all([_crop(300, 600)])
+    assert not R.rep.is_runaway("No. 1 . . . . . .")
+    out = Stopping(lambda w, h, m: (f"strip of {h}", "stop")).read_all([_crop(300, 600)])
     assert out[0].flags == ["reread:0"] and "strip of" in out[0].text and ". ." not in out[0].text
-    r = Fake(lambda w, h, m: (short, "repetition"), stop_loops=32)
-    out = r.read_all([_crop(300, 200)])                              # too short to split: cut, not sent at 4096
-    assert out[0].flags == ["repetition:0"] and out[0].text == "No. 1 . ." and len(r.calls) == 1
+
+
+def test_print_that_looks_like_a_loop_is_read_without_the_stop():
+    lineup = "Smith . . . . . left end, Jones . . . . . right end"
+    for height, calls in ((200, 2), (600, None)):                    # too short to split; strips that are stopped too
+        r = Stopping(lambda w, h, m: (lineup, "stop"), always=True)
+        out = r.read_all([_crop(300, height)])
+        assert out[0].flags == ["reread:0"] and "Jones" in out[0].text
+        assert calls is None or len(r.calls) == calls
+    # a real loop is still cut, and a failed read keeps what there was
+    out = Stopping(lambda w, h, m: (LOOP, "stop"), always=True).read_all([_crop(300, 200)])
+    assert out[0].flags == ["repetition:0"] and 0 < len(out[0].text) < len(LOOP)
+    out = Stopping(lambda w, h, m: (None, None), always=True).read_all([_crop(300, 200)], max_error_share=1)
+    assert out[0].flags == ["error:0", "repetition:0"] and out[0].text == "No. 1 . ."
 
 
 def test_stop_loops_is_asked_for_only_when_set():
