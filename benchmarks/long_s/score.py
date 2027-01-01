@@ -32,23 +32,26 @@ def main():
     a.add_argument("pages")
     a.add_argument("--fixed")
     a.add_argument("--skip", nargs="*", default=[])
+    a.add_argument("--phrases", help="a phrases.json to use")
     a.add_argument("--top", type=int, default=150)
     a = a.parse_args()
+    if a.phrases:
+        L.PHRASES = {k: (s, frozenset(b), frozenset(c)) for k, (s, b, c) in json.load(open(a.phrases)).items()}
     pages = [json.loads(x) for x in gzip.open(a.pages, "rt", encoding="utf-8")]
     changed, unsure, odd, tally = Counter(), Counter(), Counter(), Counter()
-    sweep = defaultdict(Counter)
+    near_words = Counter()
     wrong_by, left_by = Counter(), Counter()
     on, near = [], []
     out = gzip.open(a.fixed, "wt", encoding="utf-8") if a.fixed else None
     for p in pages:
         regs = dict(enumerate(p["regions"]))
-        share = L.share_misread(regs.values())
+        share = L.has_long_s(regs.values())
         new = {**regs, **L.fix_page(regs)}
         if out:
             out.write(json.dumps(dict(p, regions=[new[i] for i in regs]), ensure_ascii=False) + "\n")
         n = sum(len(words(t)) for t in regs.values())
         kinds = Counter(w.lower() for t in regs.values() for w in words(t)
-                        if L._with_s(w)[1] >= L.COMMON and L._with_s(w)[2] < L.NO_WORD)
+                        if L._no_word(w, L.COMMON))
         ch = 0
         other = defaultdict(Counter)
         if p.get("chandra") and p["id"] not in a.skip:
@@ -82,26 +85,24 @@ def main():
                 elif v != w:
                     tally["real f, changed"] += 1
                     wrong_by[w.lower(), v.lower()] += 1
-                if share and s:
-                    odds = share * 10 ** (zs - max(zw, L.UNLISTED))
-                    for o in (1, 2, 5, 10, 20, 50, 100):
-                        if odds >= o:
-                            sweep[o]["right" if misread and s.lower() == truth else "wrong"] += 1
-        (on if share else near).append((p["id"], p.get("date"), n, round(share, 4), sum(kinds.values()), len(kinds), ch,
+                if misread and zw >= L.NO_WORD:
+                    near_words[w.lower(), truth, v != w, x, z] += 1
+        (on if share else near).append((p["id"], p.get("date"), n, sum(kinds.values()), len(kinds), ch,
                                         kinds.most_common(5)))
     print("pages", len(pages), "with the long s", len(on), "changes", sum(changed.values()))
     print(dict(tally))
-    print("odds sweep", {k: dict(v) for k, v in sorted(sweep.items())})
     fmt = lambda c: ", ".join(f"{'>'.join(k) if isinstance(k, tuple) else k} {n}" for k, n in c.most_common(a.top))
     print("\nREAL f CHANGED:", fmt(wrong_by))
     print("\nMISREAD, LEFT:", fmt(left_by))
     print("\nCHANGED:", fmt(changed))
     print("\nNO WORD, LEFT:", fmt(odd))
-    print("\nPAGES ON (id, date, words, share, misread, kinds, changes)")
+    print("\nWORDS EITHER WAY, misread (read, printed, changed, before, after):")
+    print("; ".join(" ".join(map(str, k)) + f" {n}" for k, n in sorted(near_words.items())))
+    print("\nPAGES ON (id, date, words, misread, kinds, changes)")
     for x in on[:60]:
         print(*x)
     print("\nPAGES OFF with the most misread words")
-    for x in sorted(near, key=lambda x: -x[5])[:25]:
+    for x in sorted(near, key=lambda x: -x[4])[:25]:
         print(*x)
 
 

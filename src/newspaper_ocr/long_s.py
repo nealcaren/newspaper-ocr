@@ -4,12 +4,12 @@ English print used ſ everywhere but at a word's end until about 1800-1810, and 
 crossbar.  GLM-OCR mostly reads it as s, but not always.  :func:`fix_page` changes such an f to s on a page that shows
 the long s, and nothing on any other:
 
-1. **The page**: it is one with the long s if it has enough different words that are no words as read and are common
-   ones with s for f (:data:`MIN_WORDS`, :data:`MIN_SHARE`).  An f for an s is a rare slip on later print.
-2. **The word**: with *p* the share of the page's s's that were read as f, a word is a misread s-word rather than the
-   f-word it looks like by ``p * freq(s-word) / freq(f-word)`` to 1, on wordfreq's frequencies.  It is changed at
-   :data:`ODDS` to 1 or more: "fuch" always is, "fame" (same) only on a page where most s's were read as f, and "found"
-   (sound) never.
+1. **The page**: it is one with the long s if it has :data:`MIN_WORDS` different words that are no words as read and
+   are common ones with s for f.  Of 500 pages from 1900-1933, none had more than one.
+2. **No word as read** ("fuch", "affortment"): changed if it is a word with s for f.
+3. **A word either way** ("fold", "fame"): changed only between neighbours that go with the s-word and hardly ever with
+   the f-word ("to be fold", "the fame time"; :data:`PHRASES`, counted in the period's newspapers by
+   ``benchmarks/long_s/phrases.py``).
 
 The s is only ever put where an f was, never at a word's end, where a long s wasn't used, and never for a capital F.
 """
@@ -20,18 +20,16 @@ import re
 from functools import lru_cache
 
 #: Different misread words a page must have to be one with the long s.
-MIN_WORDS = 3
-#: And the share of its words with an s before their end that they must be.
-MIN_SHARE = 0.01
-#: How much likelier the s-word must be.
-ODDS = 20
-#: Zipf frequency under which a word as read is no word, and over which one with s is a common one.
-NO_WORD, COMMON = 2.0, 3.5
-#: The frequency a word that isn't in the list is given.
-UNLISTED = 1.0
+MIN_WORDS = 2
+#: Zipf frequency under which a word as read is no word, and from which one with s is a word, or a common one.
+NO_WORD, A_WORD, COMMON = 2.0, 1.5, 3.0
+#: How much more frequent the word with s must be, in Zipf units.
+MORE = 1.0
+
+#: {f-word: (s-word, words before it, words after it)}, all in lower case, the neighbours with s for every f.
+PHRASES: dict = {}
 
 _WORD = re.compile(r"[^\W\d_]+")
-_INNER_S = re.compile(r"s(?=[^\W\d_])")
 
 
 @lru_cache(maxsize=200_000)
@@ -56,31 +54,45 @@ def _with_s(word: str) -> tuple[str, float, float]:
     return *best, _zipf(word.lower())
 
 
-def share_misread(texts) -> float:
-    """The share of the page's long s's that were read as f, or 0 if it isn't a page with the long s."""
-    wrong, right, kinds = 0, 0, set()
+def _no_word(w: str, common: float) -> str:
+    """*w* with s for f, if it is no word as read and one of at least *common* frequency so; else ""."""
+    new, z, was = _with_s(w)
+    return new if was < NO_WORD and z >= max(common, was + MORE) else ""
+
+
+def has_long_s(texts) -> bool:
+    """Whether a page's texts show the long s read as f."""
+    kinds = set()
     for t in texts:
         for w in _WORD.findall(t or ""):
-            new, z, was = _with_s(w)
-            if z >= COMMON and was < NO_WORD:
-                wrong += 1
+            if _no_word(w, COMMON):
                 kinds.add(w.lower())
-            elif _INNER_S.search(w):
-                right += 1
-    share = wrong / max(1, wrong + right)
-    return share if len(kinds) >= MIN_WORDS and share >= MIN_SHARE else 0.0
+                if len(kinds) >= MIN_WORDS:
+                    return True
+    return False
 
 
-def fix_text(text: str, share: float) -> str:
-    """*text* with the f's that are misread long s's as s, on a page where *share* of them were."""
-    def fix(m):
-        new, z, was = _with_s(m[0])
-        return new if new and share * 10 ** (z - max(was, UNLISTED)) >= ODDS else m[0]
-    return _WORD.sub(fix, text) if share else text
+def fix_text(text: str) -> str:
+    """*text*, of a page with the long s, with the f's that are misread long s's as s."""
+    found = list(_WORD.finditer(text))
+    near = [""] + [m[0].lower().replace("f", "s") for m in found] + [""]
+    out, at = [], 0
+    for i, m in enumerate(found):
+        w = m[0]
+        new = _no_word(w, A_WORD)
+        if not new and w.lower() in PHRASES and w[1:].islower():
+            s, before, after = PHRASES[w.lower()]
+            if not w[0].isupper() and (near[i] in before or near[i + 2] in after):
+                new = s
+        if new:
+            out += [text[at:m.start()], new]
+            at = m.end()
+    return "".join(out) + text[at:]
 
 
 def fix_page(texts: dict) -> dict:
     """{key: new text} for the regions of a page (*texts*: {key: text}) with a misread long s."""
-    share = share_misread(texts.values())
-    out = {k: fix_text(t, share) for k, t in texts.items() if t} if share else {}
+    if not has_long_s(texts.values()):
+        return {}
+    out = {k: fix_text(t) for k, t in texts.items() if t}
     return {k: t for k, t in out.items() if t != texts[k]}
