@@ -13,18 +13,13 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
 - **Loops.**  A band whose read runs away (:func:`~newspaper_ocr.repetition.is_runaway`) is read again in *small*-px
   strips (250, overlapping 30): lists (tax sales, prices, directories) often look like loops, and the old
   ``has_repetition`` cut 60-66% of list reads that weren't loops.  Only a strip that still loops is cut.  A band too
-  short to split (unless the server stopped it: below), or whose re-read fails or comes back empty, keeps its first read, cut.
+  short to split, or whose re-read fails or comes back empty, keeps its first read, cut.
 - **Enlargement.**  With *scale* > 1, each crop is enlarged that many times (Lanczos) before it is read, and bands are
   measured in enlarged px.  Dangerous Press print is ~6 px tall: GLM-OCR invents fluent text on it at 1x and rarely
   at 2x (type F1 against silver 0.803 -> 0.829 on 47 pages).
 
-  With *stop_loops*, the server itself ends a reply once its tokens repeat that many times in a row (vLLM's
-  ``repetition_detection``), rather than at the cap; the band is then read again in strips like any other loop.  Rows of dot leaders can look like
-  one, so a strip it stops, or a band too short to split, is read once more without the stop, and that read is
-  treated as it would be without *stop_loops*.  Only if it fails or has no words is the stopped read kept, cut.
-
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
-``reread:<band>`` (it looped and read cleanly in strips, or whole without the stop), ``repetition:<band>`` (still looping: cut),
+``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
 ``truncated:<band>`` (a strip or read hit the token limit).  :func:`implausible` is the test for invented text.
 
 - **Doubt.**  With *unsure* set, the server is asked how likely each token was, and a region's :attr:`Read.doubt` is that
@@ -59,8 +54,6 @@ SEAM_WINDOW = 160
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
 PX_PER_TOKEN = 40
-#: The longest run of tokens the server looks for when it stops a loop (*stop_loops*).
-LOOP_TOKENS = 64
 #: Words in a row that :func:`least_sure` averages over.
 UNSURE_WORDS = 10
 
@@ -119,20 +112,6 @@ class RecentReads:
         return len(self._failed)
 
 
-def _looped(text: str, finish: str | None) -> bool:
-    """Whether a read ran away: the server stopped it for that, or its text shows it."""
-    return finish == "repetition" or rep.is_runaway(text, hit_limit=finish == "length")
-
-
-def _cut_loop(text: str, finish: str | None) -> str:
-    return rep.truncate_server_loop(text) if finish == "repetition" else rep.truncate_runaway(text)
-
-
-def _has_words(text: str) -> bool:
-    """Whether a reply has anything in it but markup, rules and dots."""
-    return re.search(r"\w", to_plain(text)) is not None
-
-
 def _cut_out(im: Image.Image, band, k: int) -> Image.Image:
     """*band* of *im* (a crop enlarged *k* times); what lies beyond a tilted end is painted as paper."""
     y0, y1, fall0, fall1 = (v * k for v in band[:4])
@@ -177,8 +156,7 @@ class CropReader:
                     overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap)
 
     def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
-        """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, "repetition" where the server
-        stopped a loop, or "error: ...")."""
+        """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, or "error: ...")."""
         raise NotImplementedError
 
     def clean(self, text: str) -> str:
@@ -197,15 +175,13 @@ class CropReader:
         k = self.scale if scale is None else scale
         return max(MIN_TOKENS, min(MAX_TOKENS, w * h // (PX_PER_TOKEN * k * k)))
 
-    def read(self, jpeg: bytes, scale: int | None = None, stop: bool = True) -> tuple[str, str | None]:
+    def read(self, jpeg: bytes, scale: int | None = None) -> tuple[str, str | None]:
         """One crop -> (raw text, finish_reason), with the reply cap; a read that hits it without running away is
-        read again at 4096 (a failed retry keeps the capped read).  Without *stop*, the server isn't asked to end a
-        loop (*stop_loops*)."""
+        read again at 4096 (a failed retry keeps the capped read)."""
         cap = self.max_tokens_for(jpeg, scale)
-        how = {} if stop else {"stop": False}              # only a reader that can stop loops is told not to
-        text, finish = self._request(jpeg, cap, **how)
+        text, finish = self._request(jpeg, cap)
         if finish == "length" and cap < MAX_TOKENS and not rep.is_runaway(self.clean(text), hit_limit=True):
-            t2, f2 = self._request(jpeg, MAX_TOKENS, **how)
+            t2, f2 = self._request(jpeg, MAX_TOKENS)
             if not (f2 and f2.startswith("error")):
                 text, finish = t2, f2
         return text, finish
@@ -245,26 +221,8 @@ class CropReader:
     def _read_band(self, crop: bytes, span, scale):
         return self.read(self.band_jpeg(crop, span, scale), scale)
 
-    def _reread_band(self, crop: bytes, span, scale, stopped: bool = False):
-        """A looping band read again: in strips, or, where the server *stopped* it and it is too short for them or
-        they have no words, whole without the stop.  As :meth:`strip_reread`; "empty" where nothing came back but markup."""
-        jpeg = self.band_jpeg(crop, span, scale)
-        res = self.strip_reread(jpeg, scale)
-        if not stopped or res is not None and (res[1] == "error" or _has_words(res[0])):
-            return res
-        getattr(self._doubts, "seen", []).clear()          # the strips' reads aren't kept, nor their doubt
-        return self._unstopped(jpeg, scale)
-
-    def _unstopped(self, jpeg: bytes, scale: int | None) -> tuple[str, str]:
-        """An image whose read the server stopped, read without the stop and treated as any read is without
-        *stop_loops*: (text, status) as :meth:`strip_reread`.  "error" or "empty": keep the stopped read."""
-        text, finish = self.read(jpeg, scale, stop=False)
-        if finish and finish.startswith("error"):
-            return "", "error"
-        text, status = self.clean(text), "length" if finish == "length" else "ok"
-        if rep.is_runaway(text, hit_limit=finish == "length"):
-            text, status = rep.truncate_runaway(text), "loop"
-        return text, status if _has_words(text) else "empty"
+    def _reread_band(self, crop: bytes, span, scale):
+        return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
@@ -274,30 +232,15 @@ class CropReader:
         if img.height <= self.small:
             return None
         parts, at, status = [], [], "ok"
-        seen = getattr(self._doubts, "seen", [])
         for y0, y1 in chunk_spans(img.height, self.small, self.small_overlap):
-            strip, start = jpeg_bytes(img.crop((0, y0, img.width, y1)), 92), len(seen)
-            t, f = self.read(strip, scale)
+            t, f = self.read(jpeg_bytes(img.crop((0, y0, img.width, y1)), 92), scale)
             if f and f.startswith("error"):
                 return "", "error"
-            t, how = self.clean(t), "length" if f == "length" else "ok"
-            if f == "repetition":
-                mid = len(seen)
-                again, how = self._unstopped(strip, scale)
-                cut = _cut_loop(t, f)
-                if how in ("error", "empty") and _has_words(cut):                # only the doubt of the one kept counts
-                    t, how = cut, "loop"
-                    del seen[mid:]
-                elif how in ("error", "empty"):            # no words in either: nothing to keep, and cut markup could
-                    t, how = "", "loop" if how == "error" else "ok"                # swallow the next strip
-                    del seen[start:]
-                else:
-                    t = again
-                    del seen[start:mid]
-            elif _looped(t, f):
-                t, how = _cut_loop(t, f), "loop"
-            if how == "loop" or status == "ok":
-                status = how
+            t = self.clean(t)
+            if rep.is_runaway(t, hit_limit=f == "length"):
+                t, status = rep.truncate_runaway(t), "loop"
+            elif f == "length" and status == "ok":
+                status = "length"
             if t:
                 parts.append(t)
                 at.append((y0, y1))
@@ -340,9 +283,9 @@ class CropReader:
                 text = self.clean(text)
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
-                elif _looped(text, finish):
-                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k), *([True] if finish == "repetition" else []))
-                    text = _cut_loop(text, finish)              # kept if the band can't be re-read
+                elif rep.is_runaway(text, hit_limit=finish == "length"):
+                    retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k))
+                    text = rep.truncate_runaway(text)           # kept if the band can't be re-read
                 elif finish == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
                 texts[k] = text
@@ -381,10 +324,10 @@ class ServerReader(CropReader):
     def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
                  prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
-                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0, stop_loops: int = 0):
+                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0):
         super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share, unsure)
         self.url = url.rstrip("/") + "/chat/completions"
-        self.model, self.timeout, self.stop_loops = model, timeout, stop_loops
+        self.model, self.timeout = model, timeout
         self._count = threading.Lock()
         self.in_flight = 0                                 # requests sent and not yet answered
 
@@ -392,23 +335,20 @@ class ServerReader(CropReader):
     def of(cls, profile, url: str = "http://localhost:8000/v1") -> "ServerReader":
         """The reader with *profile*'s settings."""
         return cls(url, model=profile.model, concurrency=profile.concurrency, unsure=profile.unsure,
-                   stop_loops=profile.stop_loops, **cls.settings_of(profile))
+                   **cls.settings_of(profile))
 
     def _post(self, body: dict) -> dict:
         req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read())
 
-    def _request(self, jpeg: bytes, max_tokens: int, stop: bool = True) -> tuple[str, str | None]:
-        """One crop -> (text, finish_reason); ("", "error: ...") after two failures.  *stop*: see :meth:`read`."""
+    def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
+        """One crop -> (text, finish_reason); ("", "error: ...") after two failures."""
         body = {"model": self.model, "temperature": 0.0, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
             *([{"type": "text", "text": self.prompt}] if self.prompt else [])]}]}
         if self.unsure:
             body.update(logprobs=True, top_logprobs=0)     # ~4% more reading time; alternatives cost far more
-        if self.stop_loops and stop:
-            body["repetition_detection"] = {"max_pattern_size": LOOP_TOKENS, "min_pattern_size": 1,
-                                            "min_count": self.stop_loops}
         err = None
         with self._count:
             self.in_flight += 1
@@ -420,10 +360,7 @@ class ServerReader(CropReader):
                         d = least_sure((c.get("logprobs") or {}).get("content"))
                         if d is not None and hasattr(self._doubts, "seen"):
                             self._doubts.seen.append(d)
-                    finish = c.get("finish_reason")
-                    if finish == "repetition" and "repetition_detection" not in body:
-                        finish = "stop"                    # not asked for: a read like any other
-                    return c["message"]["content"] or "", finish
+                    return c["message"]["content"] or "", c.get("finish_reason")
                 except Exception as e:  # noqa: BLE001
                     err = repr(e)[:200]
             return "", "error: " + str(err)

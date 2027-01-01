@@ -1279,18 +1279,10 @@ balance. On the Dangerous Press run (2x crops, layout done first) an L40S with 8
 stage, and says when no laid-out shard is waiting to be read, which means the GPUs may be short of layout. A GPU
 worker gives up after `--wait` minutes (30) without crops.
 
-**Speed settings.** Measured at 1x with word positions and `--unsure 1.0`, each run once:
-
-- *Two server processes on an L40S.* One process takes in the requests and prepares the images, and an L40S waited for
-  it. `--print-vllm-command --vllm-servers 2` (`VLLM_SERVERS=2` for the script) read 2,207 pages an hour against 1,963
-  (187 Chronicling America pages, both with an earlier form of `--stop-loops`). Not tested on a Blackwell, where
-  requests rarely wait.
-- *`--stop-loops 32`*, off by default. The server ends a reply once its tokens repeat 32 times in a row, instead of at
-  the reply cap. A band it stops is read again in strips, and what can't be split is read once more without the stop
-  (if that fails or has no words, the words of the stopped read are kept, cut back to two copies of what repeats where
-  that can be told; a strip with no words in either read adds nothing). On a Blackwell, 374 pages went from 3,880 to 4,156 pages an hour (an earlier form of it). It can lose print that looks like a loop: on those
-  pages a bond table lost 11 rows that six ordinary runs kept, and with a later form an ad lost its store name in
-  both of two passes, which no ordinary run lost. Needs vLLM 0.31 or newer. Give it at `queue init`, as a `run` setting.
+**Two server processes on an L40S.** One process takes in the requests and prepares the images, and an L40S waited for
+it. `--print-vllm-command --vllm-servers 2` (`VLLM_SERVERS=2` for the script) read 2,207 pages an hour against 1,963:
+187 Chronicling America pages at 1x with word positions and `--unsure 1.0`, each run once, both with an experimental
+early stop for looping replies that isn't in the package. Not tested on a Blackwell, where requests rarely wait.
 
 **Shard size.** Every shard starts `run` and its models anew. On an L40S with 8 CPUs, 73–101 seconds passed between one
 shard's last page and the next one's first. At 0.45 pages a second that is at most 2% of a 2,000-page shard (74 minutes),

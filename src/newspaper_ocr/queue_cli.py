@@ -79,7 +79,6 @@ def queue():
                    "--site longleaf=2 --site azure=1)")
 def init(path, settings, files_from, from_parquet, pages_per_shard, max_tries, sites):
     """Make the queue PATH from a list of pages. SETTINGS (after --) are `run` options for every worker."""
-    from newspaper_ocr import profiles as P
     from newspaper_ocr.runner import _clashes, parquet_rels, rel_stem
     opts = _run_options(settings, refused=MACHINE, hint=" at init (the queue gives it itself, or each worker does)")
     if (files_from is None) == (not from_parquet):
@@ -108,8 +107,6 @@ def init(path, settings, files_from, from_parquet, pages_per_shard, max_tries, s
                          opts.get("alto_suffix", ".alto.xml"))
         if clash:
             raise ValueError(f"{len(clash)} pages' output files would overwrite another's (e.g. {clash[0]})")
-        P.get(opts.get("profile_name", "newsprint-2026"),   # settings `run` would refuse, before there is a queue
-              **{k: opts[k] for k in ("reader", "unsure", "stop_loops") if opts.get(k) is not None})
         made = W.create(path, shards, settings=list(settings), profile=_profile_id(opts), max_tries=max_tries,
                         source="parquet" if from_parquet else "pages", sites=share or None)
     except ValueError as e:
