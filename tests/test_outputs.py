@@ -593,3 +593,30 @@ def test_margins_keep_what_doctr_cannot_judge():
     regs = out["json"]["regions"]
     assert regs[0]["status"] == "ok" and regs[0]["text"] and regs[1]["status"] == "ok"
     assert regs[2]["status"] != "margin" and regs[3]["status"] == "ok"
+
+
+def test_a_line_trimmed_from_a_heading_is_not_blanked_below_it_too():
+    """The heading gave its copy of "ing ter ed of the" up to the strip under it: blanked there, no copy would be left."""
+    from newspaper_ocr import verdict
+    page = Image.new("RGB", (1400, 1000), "white")
+    det = Det(_words(TEXT, 60, 120, 20, 5))
+    for head, trimmed in (("LOCAL NEWS ing ter ed of the", True), ("LOCAL NEWS", False)):
+        arts = [[_r("headline", 0, 70, 40, 98)], [_r("article", 0, 100, 40, 900)], [_r("article", 50, 100, 450, 480)]]
+        reads = {(0, 0): Read(head), (1, 0): Read("ing ter ed of the same and more"), (2, 0): Read(TEXT)}
+        verdict.before_words(arts, reads, trim_spill=True)
+        regs = page_outputs(page, arts, reads, det, page_path="p.jpg", margins=True)["json"]["regions"]
+        assert regs[0]["text"] == "LOCAL NEWS"
+        assert (regs[1]["status"], bool(regs[1]["text"])) == (("ok", True) if trimmed else ("margin", False))
+
+
+def test_a_narrow_column_with_the_long_s_put_back_is_no_margin():
+    """docTR reads the long s as f too, so it bears out none of the words put right."""
+    arts = [[_r("article", 0, 100, 40, 900)], [_r("article", 50, 100, 450, 480)]]
+    det = Det(_words("fuch fhould fome", 2, 110, 10, 2) + _words(TEXT, 60, 120, 20, 5))
+    for fixes, status in ((["long_s"], "ok"), ([], "margin")):
+        strip = Read("such should some")
+        if fixes:
+            strip.raw_text, strip.fixes = "fuch fhould fome", fixes
+        regs = page_outputs(Image.new("RGB", (1400, 1000), "white"), arts, {(0, 0): strip, (1, 0): Read(TEXT)}, det,
+                            page_path="p.jpg", margins=True)["json"]["regions"]
+        assert regs[0]["status"] == status

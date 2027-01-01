@@ -114,6 +114,12 @@ def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
     return 0
 
 
+def _right_below(head, box, slack: float = 0) -> bool:
+    """Whether *box* starts where the line under the heading box *head* does, give or take *slack* px more."""
+    over = min(head[2], box[2]) - max(head[0], box[0])
+    return over > 0.3 * max(1, head[2] - head[0]) - slack and -15 - slack <= box[1] - head[3] <= 40 + slack
+
+
 def find_spills(regions: list) -> dict:
     """{index: k}: headings and bylines (regions as dicts with ``label``, ``bbox`` and ``text``) whose last k tokens
     are the first k of a region below them."""
@@ -127,8 +133,7 @@ def find_spills(regions: list) -> dict:
             if j == i or not (s.get("text") or "").strip() or "repeat" in (s.get("fixes") or []):
                 continue                             # one that lost a repeat doesn't start at the top of its box
             a0, b0, a1, b1 = s["bbox"]
-            over = min(x1, a1) - max(x0, a0)
-            if over <= 0.3 * max(1, x1 - x0) or not (-15 <= b0 - y1 <= 40):
+            if not _right_below((x0, y0, x1, y1), (a0, b0, a1, b1)):
                 continue
             best = max(best, spill_length(r["text"], s["text"]))
         if best:
@@ -345,24 +350,27 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
     """What GLM-OCR made of margins, blanked: running text in a narrow strip at the page's side (line ends of the next
     page) that docTR doesn't bear out, and in a box half the page tall in which docTR sees no word.  A box where docTR
     sees nothing stays when it holds a column's worth of different words, and so does any other box: docTR misses real
-    print too.  Arguments as in
+    print too.  So do a box right under a heading that gave up its copy of the line below it, or neither would have the
+    line, and a strip where the long s was put back: docTR reads that as f, and bears none of it out.  Arguments as in
     :func:`blank_descriptions`, *detected* docTR's words.  Returns the placed regions that keep their text."""
     body = [r for r in regions if r["label"] in MARGIN_LABELS]
     if not body or not detected:                           # docTR saw nothing on the whole page: no witness
         return placed
     from newspaper_ocr.word_geometry import norm
     column = statistics.median(r["bbox"][2] - r["bbox"][0] for r in body)
+    trimmed = [r["bbox"] for r in regions if any(f.startswith("spill_trim") for f in r.get("fixes", []))]
     keep = []
     for r in placed:
         reg, b = regions[int(r.id)], r.bbox
-        if reg["label"] in MARGIN_LABELS and reg["status"] == "ok":
+        if (reg["label"] in MARGIN_LABELS and reg["status"] == "ok"
+                and not any(_right_below(h, reg["bbox"], slack=1) for h in trimmed)):           # boxes are rounded here
             ws = [w for ln in (r.lines or []) for w in ln.words]
             borne = sum(w.source == "anchor" for w in ws)
             could = sum(len(norm(w.text)) >= 3 for w in ws)
             # 3 px: as word placement takes a region's words
             empty = not borne and not any(b.x0 - 3 <= (d.x0 + d.x1) / 2 <= b.x1 + 3
                                           and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
-            unlike = could >= MARGIN_WORDS and borne < 0.3 * could
+            unlike = could >= MARGIN_WORDS and borne < 0.3 * could and "long_s" not in reg.get("fixes", [])
             side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
             if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
                 blank = (b.y1 - b.y0 >= MARGIN_TALL * height

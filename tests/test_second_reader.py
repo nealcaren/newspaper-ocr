@@ -325,3 +325,19 @@ def test_a_limit_that_is_no_number_is_refused(limit):
     from newspaper_ocr import profiles
     with pytest.raises(ValueError, match="unsure"):
         profiles.get("newsprint-2026", unsure=limit)
+
+
+def test_a_long_s_put_back_is_confirmed_by_an_f(tmp_path):
+    site = page(tmp_path)
+    doc = json.loads((site / "p.json").read_text())
+    words, alto = json.loads((site / "p.words.json").read_text()), (site / "p.alto.xml").read_text()
+    first = doc["regions"][0]["text"].split()[0]
+    text = doc["regions"][0]["text"].replace(first, "so", 1)
+    doc["regions"][0]["text"] = text
+    next(w for ln in words["regions"][0]["lines"] for w in ln)[4] = "so"
+    alto = alto.replace(f'CONTENT="{first}"', 'CONTENT="so"', 1)
+    for fixes, left in ((["long_s"], True), ([], False)):
+        doc["regions"][0]["fixes"] = list(fixes)
+        new, *_ = S.reread_page(json.loads(json.dumps(doc)), json.loads(json.dumps(words)), alto,
+                                {0: text.replace("so", "fo", 1)}, "second")
+        assert (new["regions"][0]["text"].split()[0] == "so") is left

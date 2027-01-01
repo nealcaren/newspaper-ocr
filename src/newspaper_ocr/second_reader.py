@@ -41,6 +41,7 @@ ALIKE = 0.6
 PENDING = ".reread-pending"
 
 _PARTS = re.compile(r"[^\W_]+")
+_LONG_S = re.compile(r"f(?=\w)")
 _INSIDE = re.compile(r"['\u2019]")
 #: What LightOnOCR writes for a picture, or for print it takes for one: a Markdown image, or a figure block, prose about
 #: the picture that quotes the print it can read.
@@ -255,7 +256,10 @@ def reread_page(doc: dict, words: dict, alto: str, reads: dict, model: str) -> t
             if (printed := _detected(r, placed.get(i))) is None:
                 unlike.append(dict(region=i, kind="unconfirmed", skipped="words.json has other words"))
             else:
-                drop[i] = unread(r["text"].split(), usable(text)) - printed
+                mine, other = r["text"].split(), usable(text)
+                if "long_s" in r.get("fixes", []):         # put back in one reading, maybe still an f in the other
+                    mine, other = ([_LONG_S.sub("s", w.lower()) for w in ws] for ws in (mine, other))
+                drop[i] = unread(mine, other) - printed
     n = {i: len(doc["regions"][i]["text"].split()) for i in drop}
     doc, words, alto, changes = fix_page(doc, words, alto, trim=False, unconfirmed=drop)
     changes = changes + unlike

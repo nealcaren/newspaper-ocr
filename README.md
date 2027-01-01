@@ -129,7 +129,7 @@ is real API spend ($0 = local). Higher is better.
 | none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
 | AS-YOLO | Tesseract | 0.8.1 | 0.620 | 0.602 | 0.706 | $0.00 |
 
-The Tesseract rows are from before 0.16: reading has improved since and the scoring now covers 19 pages, so don't
+The Tesseract rows are from before 0.17: reading has improved since and the scoring now covers 19 pages, so don't
 compare them with the [guide's table of Tesseract models](docs/guide.md#bundled-fine-tuned-models).
 
 **The harness earns its keep.** Compare the same recognizer with no detector (raw
