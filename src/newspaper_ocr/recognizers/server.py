@@ -285,11 +285,11 @@ class CropReader:
                 mid = len(seen)
                 again, how = self._unstopped(strip, scale)
                 cut = _cut_loop(t, f)
-                if how == "error" or how == "empty" and _has_words(cut):         # only the doubt of the one kept counts
+                if how in ("error", "empty") and _has_words(cut):                # only the doubt of the one kept counts
                     t, how = cut, "loop"
                     del seen[mid:]
-                elif how == "empty":                       # no words in either: nothing to keep, and cut markup could
-                    t, how = "", "ok"                      # swallow the next strip
+                elif how in ("error", "empty"):            # no words in either: nothing to keep, and cut markup could
+                    t, how = "", "loop" if how == "error" else "ok"                # swallow the next strip
                     del seen[start:]
                 else:
                     t = again
