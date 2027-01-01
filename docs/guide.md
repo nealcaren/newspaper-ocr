@@ -1125,7 +1125,7 @@ already written, keeping each page's JSON, `words.json` and pixel ALTO consisten
   narrow strip at the page's side (line ends of the next page) when docTR bears out under 30% of its words, and in a box
   half the page tall in which docTR sees no word. Where docTR sees nothing, 120 or more different words count as a real
   column on a scan too noisy for docTR, and stay. So do a box right under a heading that gave its copy of the line below up
-  (`trim_spill`), and a strip where the long s was put back. Nothing is blanked without word positions.
+  (`trim_spill`), and a box where the long s was put back. Nothing is blanked without word positions.
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `long_s` (while reading only, on since 2027-01-01): the old long s read as f is s again, on pages that show it.

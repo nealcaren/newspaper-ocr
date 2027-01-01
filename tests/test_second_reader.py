@@ -341,3 +341,16 @@ def test_a_long_s_put_back_is_confirmed_by_an_f(tmp_path):
         new, *_ = S.reread_page(json.loads(json.dumps(doc)), json.loads(json.dumps(words)), alto,
                                 {0: text.replace("so", "fo", 1)}, "second")
         assert (new["regions"][0]["text"].split()[0] == "so") is left
+
+
+def test_with_a_long_s_put_back_no_word_both_readings_have_goes(tmp_path):
+    """As one letter f and s can line a word up with another: what the plain comparison finds stays too."""
+    def one(text, second, fixes):
+        det = [DetWord(0, 105, 45, 125, 0.9, "x")]
+        out = page_outputs(Image.new("RGB", (900, 200), "white"), [[Region(bbox=BBox(0, 0, 880, 60), image=None, label="article")]],
+                           {(0, 0): Read(text, ["unsure"], 1.2)}, lambda im, regions=None, outside=False: det, page_path="p.png")
+        out["json"]["regions"][0]["fixes"] = fixes
+        return S.reread_page(out["json"], out["words"], out["alto"], {0: second}, "second")[0]["regions"][0]["text"].split()
+    for fixes in ([], ["long_s"]):
+        left = one("The fee. See notice.", "The fee. Notice.", fixes)
+        assert "fee." in left and "notice." in left

@@ -257,9 +257,9 @@ def reread_page(doc: dict, words: dict, alto: str, reads: dict, model: str) -> t
                 unlike.append(dict(region=i, kind="unconfirmed", skipped="words.json has other words"))
             else:
                 mine, other = r["text"].split(), usable(text)
-                if "long_s" in r.get("fixes", []):         # put back in one reading, maybe still an f in the other
-                    mine, other = ([_LONG_S.sub("s", w.lower()) for w in ws] for ws in (mine, other))
                 drop[i] = unread(mine, other) - printed
+                if "long_s" in r.get("fixes", []):         # put back in one reading, maybe still an f in the other
+                    drop[i] &= unread(*([_LONG_S.sub("s", w.lower()) for w in ws] for ws in (mine, other)))
     n = {i: len(doc["regions"][i]["text"].split()) for i in drop}
     doc, words, alto, changes = fix_page(doc, words, alto, trim=False, unconfirmed=drop)
     changes = changes + unlike

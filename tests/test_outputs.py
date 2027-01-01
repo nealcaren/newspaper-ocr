@@ -612,8 +612,9 @@ def test_a_line_trimmed_from_a_heading_is_not_blanked_below_it_too():
 def test_a_narrow_column_with_the_long_s_put_back_is_no_margin():
     """docTR reads the long s as f too, so it bears out none of the words put right."""
     arts = [[_r("article", 0, 100, 40, 900)], [_r("article", 50, 100, 450, 480)]]
-    det = Det(_words("fuch fhould fome", 2, 110, 10, 2) + _words(TEXT, 60, 120, 20, 5))
-    for fixes, status in ((["long_s"], "ok"), ([], "margin")):
+    body, seen = _words(TEXT, 60, 120, 20, 5), _words("fuch fhould fome", 2, 110, 10, 2)
+    for det, fixes, status in ((Det(seen + body), ["long_s"], "ok"), (Det(seen + body), [], "margin"),
+                               (Det(body), ["long_s"], "ok"), (Det(body), [], "margin")):       # or docTR sees nothing
         strip = Read("such should some")
         if fixes:
             strip.raw_text, strip.fixes = "fuch fhould fome", fixes

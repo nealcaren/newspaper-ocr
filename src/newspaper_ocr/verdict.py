@@ -351,7 +351,7 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
     page) that docTR doesn't bear out, and in a box half the page tall in which docTR sees no word.  A box where docTR
     sees nothing stays when it holds a column's worth of different words, and so does any other box: docTR misses real
     print too.  So do a box right under a heading that gave up its copy of the line below it, or neither would have the
-    line, and a strip where the long s was put back: docTR reads that as f, and bears none of it out.  Arguments as in
+    line, and a box where the long s was put back: docTR reads that as f, and bears none of it out.  Arguments as in
     :func:`blank_descriptions`, *detected* docTR's words.  Returns the placed regions that keep their text."""
     body = [r for r in regions if r["label"] in MARGIN_LABELS]
     if not body or not detected:                           # docTR saw nothing on the whole page: no witness
@@ -362,15 +362,15 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
     keep = []
     for r in placed:
         reg, b = regions[int(r.id)], r.bbox
-        if (reg["label"] in MARGIN_LABELS and reg["status"] == "ok"
-                and not any(_right_below(h, reg["bbox"], slack=1) for h in trimmed)):           # boxes are rounded here
+        if (reg["label"] in MARGIN_LABELS and reg["status"] == "ok" and "long_s" not in reg.get("fixes", [])
+                and not any(_right_below(h, reg["bbox"], slack=2) for h in trimmed)):           # boxes are rounded here
             ws = [w for ln in (r.lines or []) for w in ln.words]
             borne = sum(w.source == "anchor" for w in ws)
             could = sum(len(norm(w.text)) >= 3 for w in ws)
             # 3 px: as word placement takes a region's words
             empty = not borne and not any(b.x0 - 3 <= (d.x0 + d.x1) / 2 <= b.x1 + 3
                                           and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
-            unlike = could >= MARGIN_WORDS and borne < 0.3 * could and "long_s" not in reg.get("fixes", [])
+            unlike = could >= MARGIN_WORDS and borne < 0.3 * could
             side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
             if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
                 blank = (b.y1 - b.y0 >= MARGIN_TALL * height
