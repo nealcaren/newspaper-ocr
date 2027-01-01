@@ -19,7 +19,7 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s")
+ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s", "stop_loops")
 
 
 @dataclass(frozen=True)
@@ -80,11 +80,16 @@ class Profile:
     unsure: float = 0.0
     long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
 
+    stop_loops: int = 0                         # the server ends a reply whose tokens repeat this many times (0: never)
+
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
         if not 0 <= self.unsure < float("inf") or (self.unsure and self.reader == "local"):
             raise ValueError(f'unsure must be a number, 0 or more, and needs reader="server"; got {self.unsure!r}')
+        if isinstance(self.stop_loops, bool) or not isinstance(self.stop_loops, int) or not (
+                self.stop_loops == 0 or self.stop_loops >= 2) or (self.stop_loops and self.reader == "local"):
+            raise ValueError(f'stop_loops must be 0 or a whole number >= 2, and needs reader="server"; got {self.stop_loops!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')

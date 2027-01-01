@@ -512,6 +512,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--unsure", type=click.FloatRange(min=0), default=None,
               help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
                    "(0: off; for `newspaper-ocr reread`)")
+@click.option("--stop-loops", type=int, default=None,
+              help="Have the server end a reply whose tokens repeat this many times in a row (0: off; 32 is safe for "
+                   "dot leaders; vLLM 0.31+)")
 @click.option("--page-order/--no-page-order", default=None,
               help="Read the page's heading (name, date, and page number if read) before its columns, not between two of them "
                    "(newsprint-2026: on; overrides the profile)")
@@ -575,7 +578,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
-           print_vllm_command, unsure):
+           print_vllm_command, unsure, stop_loops):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
 
       vllm serve ...   # newspaper-ocr run --outdir x --print-vllm-command
@@ -592,7 +595,8 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
                                   span_headlines=span_headlines,
                                   join_boxes=join_boxes, read_mastheads=read_mastheads, long_s=long_s,
                                   layout_model=layout_model, weak_boxes=weak_boxes,
-                                  page_order=page_order, unsure=unsure).items() if v is not None}
+                                  page_order=page_order, unsure=unsure,
+                                  stop_loops=stop_loops).items() if v is not None}
     try:
         prof = P.get(profile_name, **over)
     except ValueError as e:                                # settings that don't go together

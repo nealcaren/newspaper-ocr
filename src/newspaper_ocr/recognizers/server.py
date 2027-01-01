@@ -18,6 +18,9 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
   measured in enlarged px.  Dangerous Press print is ~6 px tall: GLM-OCR invents fluent text on it at 1x and rarely
   at 2x (type F1 against silver 0.803 -> 0.829 on 47 pages).
 
+  With *stop_loops*, the server itself ends a reply once its tokens repeat that many times in a row (vLLM's
+  ``repetition_detection``), rather than at the cap; the band is then read again in strips like any other loop.
+
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
 ``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
 ``truncated:<band>`` (a strip or read hit the token limit).  :func:`implausible` is the test for invented text.
@@ -54,6 +57,8 @@ SEAM_WINDOW = 160
 MIN_TOKENS = 96
 #: px of crop (as served) per token of reply.
 PX_PER_TOKEN = 40
+#: The longest run of tokens the server looks for when it stops a loop (*stop_loops*).
+LOOP_TOKENS = 64
 #: Words in a row that :func:`least_sure` averages over.
 UNSURE_WORDS = 10
 
@@ -112,6 +117,15 @@ class RecentReads:
         return len(self._failed)
 
 
+def _looped(text: str, finish: str | None) -> bool:
+    """Whether a read ran away: the server stopped it for that, or its text shows it."""
+    return finish == "repetition" or rep.is_runaway(text, hit_limit=finish == "length")
+
+
+def _cut_loop(text: str, finish: str | None) -> str:
+    return rep.truncate_server_loop(text) if finish == "repetition" else rep.truncate_runaway(text)
+
+
 def _cut_out(im: Image.Image, band, k: int) -> Image.Image:
     """*band* of *im* (a crop enlarged *k* times); what lies beyond a tilted end is painted as paper."""
     y0, y1, fall0, fall1 = (v * k for v in band[:4])
@@ -156,7 +170,8 @@ class CropReader:
                     overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap)
 
     def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
-        """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, or "error: ...")."""
+        """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, "repetition" where the server
+        stopped a loop, or "error: ...")."""
         raise NotImplementedError
 
     def clean(self, text: str) -> str:
@@ -237,8 +252,8 @@ class CropReader:
             if f and f.startswith("error"):
                 return "", "error"
             t = self.clean(t)
-            if rep.is_runaway(t, hit_limit=f == "length"):
-                t, status = rep.truncate_runaway(t), "loop"
+            if _looped(t, f):
+                t, status = _cut_loop(t, f), "loop"
             elif f == "length" and status == "ok":
                 status = "length"
             if t:
@@ -283,9 +298,9 @@ class CropReader:
                 text = self.clean(text)
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
-                elif rep.is_runaway(text, hit_limit=finish == "length"):
+                elif _looped(text, finish):
                     retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k))
-                    text = rep.truncate_runaway(text)           # kept if the band can't be re-read
+                    text = _cut_loop(text, finish)              # kept if the band can't be re-read
                 elif finish == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
                 texts[k] = text
@@ -324,10 +339,10 @@ class ServerReader(CropReader):
     def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
                  prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
-                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0):
+                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0, stop_loops: int = 0):
         super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share, unsure)
         self.url = url.rstrip("/") + "/chat/completions"
-        self.model, self.timeout = model, timeout
+        self.model, self.timeout, self.stop_loops = model, timeout, stop_loops
         self._count = threading.Lock()
         self.in_flight = 0                                 # requests sent and not yet answered
 
@@ -335,7 +350,7 @@ class ServerReader(CropReader):
     def of(cls, profile, url: str = "http://localhost:8000/v1") -> "ServerReader":
         """The reader with *profile*'s settings."""
         return cls(url, model=profile.model, concurrency=profile.concurrency, unsure=profile.unsure,
-                   **cls.settings_of(profile))
+                   stop_loops=profile.stop_loops, **cls.settings_of(profile))
 
     def _post(self, body: dict) -> dict:
         req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -349,6 +364,9 @@ class ServerReader(CropReader):
             *([{"type": "text", "text": self.prompt}] if self.prompt else [])]}]}
         if self.unsure:
             body.update(logprobs=True, top_logprobs=0)     # ~4% more reading time; alternatives cost far more
+        if self.stop_loops:
+            body["repetition_detection"] = {"max_pattern_size": LOOP_TOKENS, "min_pattern_size": 1,
+                                            "min_count": self.stop_loops}
         err = None
         with self._count:
             self.in_flight += 1

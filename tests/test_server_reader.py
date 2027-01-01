@@ -81,6 +81,31 @@ def test_looping_band_is_reread_in_strips():
     assert out[0].flags == ["repetition:0"] and 0 < len(out[0].text) < len(LOOP)
 
 
+def test_a_loop_the_server_stopped_is_reread():
+    # stopped early, its text is too short for is_runaway: the finish reason tells
+    short = "No. 1 . . . . . ."
+    assert not R.rep.is_runaway(short)
+    r = Fake(lambda w, h, m: (short, "repetition") if h > 250 else (f"strip of {h}", "stop"), stop_loops=32)
+    out = r.read_all([_crop(300, 600)])
+    assert out[0].flags == ["reread:0"] and "strip of" in out[0].text and ". ." not in out[0].text
+    r = Fake(lambda w, h, m: (short, "repetition"), stop_loops=32)
+    out = r.read_all([_crop(300, 200)])                              # too short to split: cut, not sent at 4096
+    assert out[0].flags == ["repetition:0"] and out[0].text == "No. 1 . ." and len(r.calls) == 1
+
+
+def test_stop_loops_is_asked_for_only_when_set():
+    seen = []
+
+    class Bodies(Fake):
+        def _post(self, body):
+            seen.append(body.get("repetition_detection"))
+            return super()._post(body)
+
+    for n in (0, 32):
+        Bodies(lambda w, h, m: ("fine", "stop"), stop_loops=n).read_all([_crop(100, 100)])
+    assert seen == [None, {"max_pattern_size": 64, "min_pattern_size": 1, "min_count": 32}]
+
+
 def test_errors_and_truncation():
     import pytest
     r = Fake(lambda w, h, m: (None, None))
