@@ -246,15 +246,13 @@ class CropReader:
         return self.read(self.band_jpeg(crop, span, scale), scale)
 
     def _reread_band(self, crop: bytes, span, scale, stopped: bool = False):
-        """A looping band read again: in strips, or, where it is too short for them and the server *stopped* it, whole
-        without the stop.  As :meth:`strip_reread`; "empty" where nothing came back but markup."""
+        """A looping band read again: in strips, or, where the server *stopped* it and it is too short for them or
+        they have no words, whole without the stop.  As :meth:`strip_reread`; "empty" where nothing came back but markup."""
         jpeg = self.band_jpeg(crop, span, scale)
         res = self.strip_reread(jpeg, scale)
-        if not stopped:
+        if not stopped or res is not None and (res[1] == "error" or _has_words(res[0])):
             return res
-        if res is None:
-            return self._unstopped(jpeg, scale)
-        return res if res[1] == "error" or _has_words(res[0]) else ("", "empty")
+        return self._unstopped(jpeg, scale)
 
     def _unstopped(self, jpeg: bytes, scale: int | None) -> tuple[str, str]:
         """An image whose read the server stopped, read without the stop and treated as any read is without
@@ -265,7 +263,7 @@ class CropReader:
         text, status = self.clean(text), "length" if finish == "length" else "ok"
         if rep.is_runaway(text, hit_limit=finish == "length"):
             text, status = rep.truncate_runaway(text), "loop"
-        return (text, status) if _has_words(text) else ("", "empty")
+        return text, status if _has_words(text) else "empty"
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
         """A band whose read ran away, read again in strips: (text, status), status "ok", "loop" (a strip still ran
@@ -285,11 +283,12 @@ class CropReader:
             if f == "repetition":
                 mid = len(seen)
                 again, how = self._unstopped(strip, scale)
-                if how in ("error", "empty"):              # the stopped read, cut; only the doubt of the one kept counts
-                    t, how = _cut_loop(t, f), "loop"
+                cut = _cut_loop(t, f)
+                if how == "error" or how == "empty" and _has_words(cut):         # only the doubt of the one kept counts
+                    t, how = cut, "loop"
                     del seen[mid:]
                 else:
-                    t = again
+                    t, how = again, "ok" if how == "empty" else how
                     del seen[start:mid]
             elif _looped(t, f):
                 t, how = _cut_loop(t, f), "loop"

@@ -163,6 +163,27 @@ def test_a_read_without_the_stop_is_treated_as_if_there_were_no_stop():
         assert on.text == off.text
 
 
+def test_a_stopped_table_of_empty_cells_does_not_take_the_next_strip():
+    empty = "<table><tr>" + "<td></td>" * 40 + "</tr></table>"
+    r = Strips((empty, "stop", -0.3), plain=True)
+    r.stopping = iter([("No. 1 . . . . . .", "repetition", -9.0), ("<table><tr>" + "<td></td>" * 31 + "<td></td", "repetition", -4.0),
+                       ("Buffalo $8.00", "stop", -0.25), ("Troy $9.00", "stop", -0.5)])
+    out = r.read_all([_crop(300, 600)])[0]
+    assert "Buffalo $8.00" in out.text and "Troy $9.00" in out.text and "<td" not in out.text
+
+
+def test_a_stopped_band_whose_strips_have_no_words_is_read_whole():
+    class Blank(Fake):
+        def _post(self, body):
+            n = len(self.calls)
+            self.answer = lambda *a: (("Albany . . . . . .", "repetition") if n == 0 else
+                                      ("", "stop") if "repetition_detection" in body else ("Albany $5.00 Buffalo $8.00", "stop"))
+            return super()._post(body)
+
+    out = Blank(None, stop_loops=32, concurrency=1).read_all([_crop(300, 400)])[0]
+    assert out.text == "Albany $5.00 Buffalo $8.00" and out.flags == ["reread:0"]
+
+
 def test_a_stopped_band_whose_strips_have_no_words_stays():
     class Ruled(Fake):
         def _post(self, body):
