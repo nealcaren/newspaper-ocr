@@ -311,6 +311,19 @@ MARGIN_REACH = 0.012
 MARGIN_STRIP = 0.6
 #: A box this tall, as a share of the page, with no word in it that docTR sees is blank, wherever it is.
 MARGIN_TALL = 0.5
+#: A strip is judged on this many words or more that docTR could bear out (3+ Latin letters or digits), else it stays: a
+#: column of prices, or of print in another script, has none.
+MARGIN_WORDS = 3
+
+
+def _blank(reg: dict, why: str) -> None:
+    """The site JSON's region *reg* without its text, which its ``raw_text`` keeps; *why* is its status and its fix."""
+    reg.setdefault("raw_text", reg["text"])
+    reg["fixes"] = reg.get("fixes", []) + [why]
+    reg.update(text="", status=why)
+    flags = [f for f in reg.pop("flags", []) if f != "counted"]      # it holds nothing now
+    if flags:
+        reg["flags"] = flags
 
 
 def blank_margins(placed: list, regions: list[dict], detected: list, width: int, height: int) -> list:
@@ -321,22 +334,23 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
     body = [r for r in regions if r["label"] in MARGIN_LABELS]
     if not body or not detected:                           # docTR saw nothing on the whole page: no witness
         return placed
+    from newspaper_ocr.word_geometry import norm
     column = statistics.median(r["bbox"][2] - r["bbox"][0] for r in body)
     keep = []
     for r in placed:
         reg, b = regions[int(r.id)], r.bbox
-        if reg["label"] in MARGIN_LABELS:
-            empty = not any(b.x0 <= (d.x0 + d.x1) / 2 <= b.x1 and b.y0 <= (d.y0 + d.y1) / 2 <= b.y1 for d in detected)
+        if reg["label"] in MARGIN_LABELS and reg["status"] == "ok":
             ws = [w for ln in (r.lines or []) for w in ln.words]
-            unlike = sum(w.source == "anchor" for w in ws) < 0.3 * len(ws) or empty
+            borne = sum(w.source == "anchor" for w in ws)
+            could = sum(len(norm(w.text)) >= 3 for w in ws)
+            # 3 px: as word placement takes a region's words
+            empty = not borne and not any(b.x0 - 3 <= (d.x0 + d.x1) / 2 <= b.x1 + 3
+                                          and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
+            unlike = could >= MARGIN_WORDS and borne < 0.3 * could
             side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
-            if (side and unlike and (empty or b.x1 - b.x0 < MARGIN_STRIP * column)
+            if (side and (empty or unlike and b.x1 - b.x0 < MARGIN_STRIP * column)
                     or empty and b.y1 - b.y0 >= MARGIN_TALL * height):
-                reg.setdefault("raw_text", reg["text"])
-                reg["fixes"] = reg.get("fixes", []) + ["margin"]
-                reg.update(text="", status="margin")
-                if "counted" in reg.get("flags", []):      # it holds nothing now
-                    reg["flags"] = [f for f in reg["flags"] if f != "counted"]
+                _blank(reg, "margin")
                 continue
         keep.append(r)
     return keep
@@ -353,11 +367,7 @@ def blank_descriptions(placed: list, regions: list[dict], have_words: bool = Tru
                  if ws and have_words else None)
         reg = regions[int(r.id)]
         if is_description(r.text, r.label, share):
-            reg.setdefault("raw_text", reg["text"])
-            reg["fixes"] = reg.get("fixes", []) + ["described"]
-            reg.update(text="", status="described")
-            if "counted" in reg.get("flags", []):          # it holds nothing now
-                reg["flags"] = [f for f in reg["flags"] if f != "counted"]
+            _blank(reg, "described")
         else:
             keep.append(r)
     return keep

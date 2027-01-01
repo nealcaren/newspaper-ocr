@@ -570,3 +570,21 @@ def test_margins_read_as_text_are_blanked():
     assert regs["strip"]["raw_text"] == said["strip"] and regs["strip"]["fixes"] == ["margin"]
     assert "ter" not in out["alto"] and {r["i"] for r in out["words"]["regions"]} == {1, 2, 3, 6}
     assert run(det)[1] == run(None, margins=True)[1] == run(Det([]), margins=True)[1] == set()
+
+
+def test_margins_keep_what_doctr_cannot_judge():
+    """Prices in a strip have no word docTR could bear out; words a few px outside the box are its words; and a region
+    that could not be read keeps its status."""
+    arts = [[_r("article", 0, 100, 40, 480)], [_r("article", 50, 100, 450, 480)], [_r("article", 1360, 100, 1400, 900)],
+            [_r("article", 0, 500, 300, 600)]]
+    (w,) = _words("x", 0, 0, 20)
+    w.x0, w.x1, w.y0, w.y1 = 295, 309, 540, 550                    # centred 2 px outside the last box
+    det = Det(_words(TEXT, 60, 120, 20, 5) + _words("12 50", 5, 200, 10) + [w])
+    page = Image.new("RGB", (1400, 1000), "white")
+    last = Read("It will be used to regulate the use", ["error: 500"])
+    out = page_outputs(page, arts, {(0, 0): Read("12 50 13 75 9 40"), (1, 0): Read(TEXT), (2, 0): last,
+                                    (3, 0): Read("It will be used to regulate")}, det,
+                       page_path="p.jpg", margins=True)
+    regs = out["json"]["regions"]
+    assert regs[0]["status"] == "ok" and regs[0]["text"] and regs[1]["status"] == "ok"
+    assert regs[2]["status"] != "margin" and regs[3]["status"] == "ok"

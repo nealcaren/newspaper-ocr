@@ -56,10 +56,15 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
         w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
         return w / max(1, min(a.bbox.x1 - a.bbox.x0, b.bbox.x1 - b.bbox.x0))
 
-    def holds(a, b):               # a box inside a column: the column is what stands under the headline
+    def area(r):
+        return (r.bbox.x1 - r.bbox.x0) * (r.bbox.y1 - r.bbox.y0)
+
+    def holds(a, b):               # whether the article box *a* has the smaller box *b* in it
+        if a.label != "article" or area(a) <= area(b):
+            return False
         w = min(a.bbox.x1, b.bbox.x1) - max(a.bbox.x0, b.bbox.x0)
         high = min(a.bbox.y1, b.bbox.y1) - max(a.bbox.y0, b.bbox.y0)
-        return min(w, high) > 0 and w * high >= 0.8 * (b.bbox.x1 - b.bbox.x0) * (b.bbox.y1 - b.bbox.y0)
+        return min(w, high) > 0 and w * high >= 0.8 * area(b)
 
     read = FURNITURE if furniture else MASTHEADS if mastheads else ()
     bodies = [g for g in regions if g.label == "article"]
@@ -85,10 +90,13 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             gap = max(0, c.bbox.y0 - h.bbox.y1)
             if gap <= reach:
                 near.append((gap, c))
+        if page_order:             # a box inside a column: the column is what stands under the headline
+            near = [(g, c) for g, c in near if not any(holds(o, c) for _, o in near)]
         gap, best = min(near, key=lambda n: n[0], default=(0, None))
-        if page_order and best is not None:
-            best = min((c for g, c in near if c is best or g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)
-                        and (xov(c, best) < 0.1 or c.label == "article" and holds(c, best))), key=lambda c: c.bbox.x0)
+        if page_order and best is not None:                # the leftmost of the columns level with it: its top box
+            level = [(g, c) for g, c in near if g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)]
+            left = min((c for _, c in level), key=lambda c: c.bbox.x0)
+            best = min((n for n in level if xov(n[1], left) >= 0.1), key=lambda n: n[0])[1]
         # with a headline below, join what that joins
         owner[id(h)] = best if best is None or best.label == "article" else owner[id(best)] or best
     arts = []
