@@ -7,7 +7,7 @@ from PIL import Image
 
 from newspaper_ocr.models import Line, Region
 from newspaper_ocr.recognizers.base import LineRecognizer
-from newspaper_ocr.recognizers.tesseract import region_input, set_words
+from newspaper_ocr.recognizers.tesseract import _BUNDLED_TESSDATA, region_input, set_words
 
 try:
     import tesserocr
@@ -82,6 +82,8 @@ class TesserocrRecognizer(LineRecognizer):
         self.upscale = upscale
         self.model = model
 
+        if tessdata_dir is None and (_BUNDLED_TESSDATA / f"{model}.traineddata").exists():
+            tessdata_dir = _BUNDLED_TESSDATA
         tessdata = str(tessdata_dir) if tessdata_dir else _find_tessdata()
         self.api = tesserocr.PyTessBaseAPI(path=tessdata, lang=model)
         if mode == "region":

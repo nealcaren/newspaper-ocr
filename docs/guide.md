@@ -351,7 +351,8 @@ Recognition backends with different speed/accuracy tradeoffs.
 | Backend | Mode | Speed | CER* | How it works |
 |---------|------|-------|------|-------------|
 | `tesseract` (eng) | line | ~106s | 9.0% | Stock Tesseract, LSTM sequence model |
-| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | **Bundled fine-tuned model** (tight single-line crops) |
+| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | Bundled fine-tuned model for single lines (tight crops) |
+| `tesseract` (news_alto_fast) | region | — | — | **Bundled fine-tuned model for pages** (see below) |
 | `tesseract` | region | ~38s | — | Subprocess per region, Tesseract's own line segmentation |
 | `tesserocr` | line | ~26s | — | C API bindings, no subprocess overhead |
 | `tesserocr` | region | ~25s | — | C API, region-level |
@@ -382,11 +383,12 @@ The package ships two Tesseract models for historical newspapers. Neither is the
 pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
 
-On the 19 NewsBench pages (DocLayout-YOLO, region mode) and on 94 patches typed from Dangerous Press scans:
+On the 19 NewsBench pages (DocLayout-YOLO, region mode, on main after PR 193; not comparable with the README's older
+table of 15 pages) and on 94 patches typed from Dangerous Press scans:
 
 | Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
 |-------|---------|-------|--------|-------|----------------------|
-| `news_alto_fast` (5 MB) | **.971** | **.956** | **0.38%** | 0.68% | **31.8%** |
+| `news_alto_fast` (5.2 MB) | **.971** | **.956** | **0.38%** | 0.68% | **31.8%** |
 | `eng` (stock) | .970 | .941 | 0.67% | 0.93% | 37.1% |
 | `news_combo_fast` (1.5 MB) | .961 | .937 | 0.97% | **0.63%** | 35.3% |
 

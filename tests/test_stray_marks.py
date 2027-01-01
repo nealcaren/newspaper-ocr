@@ -97,6 +97,19 @@ def test_marks_are_dropped_and_print_is_kept(words, left):
     assert r.text_primary == ("" if left == before else before)
 
 
+def test_the_new_model_is_checked_even_when_sure():
+    layout = _read(("town", 20, 80, 99), ("l", 99, 104, 99))
+    assert drop_stray_marks(layout, "news_alto_fast").regions[0].text == "town"
+
+
+def test_tesserocr_finds_the_bundled_models():
+    pytest.importorskip("tesserocr")
+    from newspaper_ocr.recognizers.tesserocr_backend import TesserocrRecognizer
+    r = _region(_print(1))
+    TesserocrRecognizer("news_alto_fast").recognize_region(r)
+    assert "council" in r.text
+
+
 def test_text_that_is_no_longer_tesseracts_words_is_left_alone():
     layout = _read(("|", 99, 104, 60))
     layout.regions[0].text = "read again by another model"
