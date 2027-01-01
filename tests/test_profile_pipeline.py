@@ -164,6 +164,7 @@ def test_page_command(run_out, tmp_path, monkeypatch):
     (["--profile", "newsprint-2026", "--no-residual", "--markup", "raw"], "--no-residual"),
     (["--server", "http://h:1/v1"], "--server needs --profile"),
     (["--profile", "newsprint-2026", "--server", ""], "it is empty"),
+    (["--profile", ""], "unknown profile ''"),
     (["--profile", "nope"], "known: ndnp-2026, newsprint-2026"),
 ])
 def test_options_that_do_not_go_together(args, says):

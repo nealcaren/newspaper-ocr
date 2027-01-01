@@ -351,12 +351,11 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
                                           and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
             unlike = could >= MARGIN_WORDS and borne < 0.3 * could
             side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
-            strip = side and b.x1 - b.x0 < MARGIN_STRIP * column
             if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
-                blank = ((strip or b.y1 - b.y0 >= MARGIN_TALL * height)
+                blank = (b.y1 - b.y0 >= MARGIN_TALL * height
                          and len(set(re.findall(r"[^\W\d_]{3,}", reg["text"].lower()))) < MARGIN_PROSE)
             else:
-                blank = strip and unlike
+                blank = side and unlike and b.x1 - b.x0 < MARGIN_STRIP * column
             if blank:
                 _blank(reg, "margin")
                 continue

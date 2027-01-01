@@ -95,7 +95,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
         if page_order and best is not None:
             # how near the columns are: a box inside one of them doesn't decide it
             gap = min(g for g, c in near if not any(holds(o, c) for _, o in near))
-            level = [c for g, c in near if g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)]
+            level = [c for g, c in near if g <= gap + LEVEL * max(0, h.bbox.y1 - h.bbox.y0)]
             left = min(level, key=lambda c: c.bbox.x0)     # the leftmost of the columns level with it: the box read first
             best = min((c for c in level if xov(c, left) >= 0.1), key=lambda c: place[id(c)])
         # with a headline below, join what that joins

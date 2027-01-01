@@ -424,7 +424,7 @@ pipe = Pipeline(recognizer="glm-ocr")
 
 On the command line, `--backend glm-ocr` is another name for `--profile newsprint-2026` (and for `--profile ndnp-2026`
 in `newspaper-ocr ndnp`), so GLM-OCR reads a page the same way whichever command you use: see "In the ordinary command"
-below for what it does. The model runs in this process, or on `--server URL`; `--model` names it. Options the profile
+below for what it does. The model runs in this process (without an NVIDIA GPU, on a Mac too, a page takes minutes), or on `--server URL`; `--model` names it. Options the profile
 settles, such as `--detector` or `--word-geometry`, are refused. Until 0.16 this backend put DocLayout boxes, GLM-OCR and
 the steps of `Pipeline` together, on a server at `localhost:8080`. For one more release, `--backend glm-ocr-old` still
 does, with all its options.

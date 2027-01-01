@@ -95,7 +95,7 @@ def _route(profile_name, backend, server, glm_profile) -> tuple:
             click.echo(f"--backend glm-ocr now reads as --profile {glm_profile} does, with the model in this process; "
                        "it no longer looks for a server at localhost:8080 (give one with --server). "
                        f"The old way: --backend {OLD_GLM}.", err=True)
-        return profile_name or glm_profile, backend
+        return glm_profile if glm else profile_name, backend
     if server is not None:
         raise click.UsageError("--server needs --profile or --backend glm-ocr.")
     return None, "glm-ocr" if backend == OLD_GLM else backend

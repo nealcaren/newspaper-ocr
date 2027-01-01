@@ -548,11 +548,11 @@ def test_numbers_the_model_counted_on_from_stay(text, seen, left):
 
 
 def test_margins_read_as_text_are_blanked():
-    """A cut-off strip of the next page and blank margins lose their text; real print that docTR missed elsewhere, and a
+    """A cut-off strip of the next page and a tall blank lose their text; real print that docTR missed elsewhere, and a
     column at the page's side that docTR bears out, keep it."""
     invented = "It will be used to regulate the use of the land by all"
     boxes = {"strip": (0, 100, 40, 900), "column": (50, 100, 450, 480), "side": (990, 100, 1400, 480),
-             "missed": (500, 100, 900, 480), "blank": (1360, 500, 1400, 700), "tall": (910, 100, 980, 900),
+             "missed": (500, 100, 900, 480), "short": (1360, 500, 1400, 700), "tall": (910, 100, 980, 900),
              "ad": (0, 920, 60, 990)}
     arts = [[_r("cartoon_or_advertisement" if k == "ad" else "article", *b)] for k, b in boxes.items()]
     said = {k: TEXT if k in ("column", "side") else "ing ter ed of the" if k == "strip" else invented for k in boxes}
@@ -565,16 +565,16 @@ def test_margins_read_as_text_are_blanked():
         regs = dict(zip(boxes, out["json"]["regions"]))
         return out, {k for k, r in regs.items() if r["status"] == "margin"}, regs
     out, gone, regs = run(det, margins=True)
-    assert gone == {"strip", "blank", "tall"}
+    assert gone == {"strip", "tall"}
     assert all(r["text"] == ("" if k in gone else said[k]) for k, r in regs.items())
     assert regs["strip"]["raw_text"] == said["strip"] and regs["strip"]["fixes"] == ["margin"]
-    assert "ter" not in out["alto"] and {r["i"] for r in out["words"]["regions"]} == {1, 2, 3, 6}
+    assert 'CONTENT="ter"' not in out["alto"] and {r["i"] for r in out["words"]["regions"]} == {1, 2, 3, 4, 6}
     assert run(det)[1] == run(None, margins=True)[1] == run(Det([]), margins=True)[1] == set()
     import re
     from itertools import product
     column = " ".join("".join(t) for t in product("bcdf", "aeio", "lmnr"))      # 64 different words: real print docTR missed
     reads[5, 0] = Read(column)
-    assert run(det, margins=True)[1] == {"strip", "blank"} and len(re.findall(r"\w+", column)) == 64
+    assert run(det, margins=True)[1] == {"strip"} and len(re.findall(r"\w+", column)) == 64
 
 
 def test_margins_keep_what_doctr_cannot_judge():

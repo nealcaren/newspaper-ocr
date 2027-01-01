@@ -263,6 +263,7 @@ def test_a_headline_joins_the_first_of_the_columns_level_under_it():
     thin, side = _r("article", 5, 172, 388, 200), _r("article", 420, 162, 700, 300)   # a low box on top of the first
     assert A.group_as([thin, _r("article", 0, 202, 390, 900), h, c2], page_order=True)[0] == [h, thin]
     assert A.group_as([c1, h, c2, side], page_order=True)[0] == [h, c1]       # one inside the second doesn't count
+    assert len(A.group_as([c1, _r("headline", 100, 170, 700, 160), c2], page_order=True)) == 2        # an inverted box
     low = _r("article", 0, 190, 390, 900)                                    # starts half the headline's height lower
     assert A.group_as([low, h, c2], page_order=True) == [[low], [h, c2]]
 
