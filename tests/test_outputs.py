@@ -572,9 +572,9 @@ def test_margins_read_as_text_are_blanked():
     assert run(det)[1] == run(None, margins=True)[1] == run(Det([]), margins=True)[1] == set()
     import re
     from itertools import product
-    column = " ".join("".join(t) for t in product("bcdf", "aeio", "lmnr"))      # 64 different words: real print docTR missed
+    column = " ".join("".join(t) for t in product("bcdfghpt", "aeio", "lmnr"))  # 128 different words: real print docTR missed
     reads[5, 0] = Read(column)
-    assert run(det, margins=True)[1] == {"strip"} and len(re.findall(r"\w+", column)) == 64
+    assert run(det, margins=True)[1] == {"strip"} and len(re.findall(r"\w+", column)) == 128
 
 
 def test_margins_keep_what_doctr_cannot_judge():

@@ -314,8 +314,8 @@ MARGIN_TALL = 0.5
 #: A strip is judged on this many words or more that docTR could bear out (3+ Latin letters or digits), else it stays: a
 #: column of prices, or of print in another script, has none.
 MARGIN_WORDS = 3
-#: This many different words of 3+ letters are a column's print, though docTR sees none of it.
-MARGIN_PROSE = 60
+#: This many different words of 3+ letters are a column's print, though docTR sees none of it (invented: up to 64 seen).
+MARGIN_PROSE = 120
 
 
 def _blank(reg: dict, why: str) -> None:

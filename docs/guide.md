@@ -1070,7 +1070,7 @@ trim. The separate setting `blank_descriptions`, for other descriptions of pictu
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
 - `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text is blanked, with status `margin`, in a
   narrow strip at the page's side (line ends of the next page) when docTR bears out under 30% of its words, and in a box
-  half the page tall in which docTR sees no word. Where docTR sees nothing, 60 or more different words count as a real
+  half the page tall in which docTR sees no word. Where docTR sees nothing, 120 or more different words count as a real
   column on a scan too noisy for docTR, and stay. Nothing is blanked without word positions.
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
