@@ -388,16 +388,23 @@ On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
 
 | Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
 |-------|---------|-------|--------|-------|----------------------|
-| `news_alto_fast` (5.2 MB) | **.971** | **.956** | **0.38%** | 0.68% | **31.8%** |
-| `eng` (stock) | .970 | .941 | 0.67% | 0.93% | 37.1% |
-| `news_combo_fast` (1.5 MB) | .961 | .937 | 0.97% | **0.63%** | 35.3% |
+| `news_alto_fast` (5.2 MB) | **.972** | **.956** | **0.40%** | 0.68% | **31.8%** |
+| `eng` (stock) | .971 | .942 | 0.69% | 0.92% | 37.1% |
+| `news_combo_fast` (1.5 MB) | .962 | .938 | 0.96% | **0.62%** | 35.3% |
 
-Overall, `news_alto_fast` and `eng` are level; the new model gets more words right and misses less. NewsBench was read at
-commit 866a26f plus this model with `benchmarks/regression/bench.py` (`doclayout-tess`, region mode, CPU, `--no-cache`, the
-model set on the recognizer) and scored with `bench.py score`; it isn't comparable with the README's older table of 15
-pages. The patch figure is words wrong per 100 typed words, with the image enlarged by a fixed amount (3× for
-`news_combo_fast`, 1.5× for the others). The patches were typed by an AI and no person has checked them. About a quarter go
-badly for every model; the worst of those we looked at hold tiny or tilted print or part of the next column.
+Overall, `news_alto_fast` and `eng` are nearly tied; `news_alto_fast` has a higher bag-of-words F1 (bowF1) and misses less.
+It isn't comparable with the README's older table of 15 pages. The pages were read at commit 866a26f with this model
+added and its stray-mark cutoff set to 101, as it is now, and scored against NewsBench 3818351. To repeat it, from
+`benchmarks/regression`:
+
+```bash
+python bench.py run doclayout-tess --label alto --newsbench $NB --no-cache \
+    --pipeline-kw '{"recognizer_model": "news_alto_fast"}'
+python bench.py score runs/doclayout-tess/alto --newsbench $NB
+```
+
+The patches are an unpublished comparison: words wrong per 100 typed words, with the image enlarged by a fixed amount (3×
+for `news_combo_fast`, 1.5× for the others). They were typed by an AI and no person has checked them.
 
 - **`news_alto_fast`** was fine-tuned from Tesseract's `tessdata_best` English model (Apache 2.0) on 38,527 lines from
   99 Black newspapers, 1900-1934. The text is GLM-OCR's, kept where a second reader agreed on every word; no person
