@@ -19,7 +19,8 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s")
+ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s",
+         "keep_dropped")
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class Profile:
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
     long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
+    keep_dropped: bool = False                  # a layout box that lost to one it overlaps kept where nothing else is
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):

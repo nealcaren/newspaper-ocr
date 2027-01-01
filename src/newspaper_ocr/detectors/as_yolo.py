@@ -227,6 +227,54 @@ class WeakBoxes:
         return kept
 
 
+class DroppedBoxes:
+    """Boxes the model drew that lost to a surer box they share some of their area with (:func:`_scored_boxes`), kept
+    where no box is left over their print: a column of classified ads that overlaps a small ad by a tenth would
+    otherwise go unread whole.  Only the part no other box covers is kept, so nothing is read twice."""
+
+    #: Boxes from this confidence on are looked at...
+    lowest = 0.10
+    #: ...those that share more than this of their union being one box.
+    same = 0.7
+    #: A row (then a column) of a box is free when this much of it is in no other box.
+    free = 0.7
+    #: The free part must be at least this much of the box...
+    share = 0.3
+    #: ...and as high and as wide as this share of the page's width.
+    least = 0.02
+
+    @classmethod
+    def pick(cls, found: list, dropped: list, page: tuple[int, int]) -> list:
+        """What to add to *found* (label, box) of *dropped* (label, box, confidence), the surest first, on a page of
+        *page* (height, width) px: (label, box)."""
+        K = 4                                              # px to a cell of the map
+        taken = np.zeros((page[0] // K + 1, page[1] // K + 1), bool)
+
+        def cells(b):
+            return slice(b[1] // K, -(-b[3] // K)), slice(b[0] // K, -(-b[2] // K))
+
+        for _, b in found:
+            taken[cells(b)] = True
+        least, out = max(1, round(cls.least * page[1] / K)), []
+        for label, box, _ in sorted(dropped, key=lambda d: -d[2]):
+            spot = ~taken[cells(box)]
+            for top, end in cls._runs(spot.mean(axis=1) >= cls.free):
+                for left, right in cls._runs(spot[top:end].mean(axis=0) >= cls.free):
+                    if min(end - top, right - left) < least or (end - top) * (right - left) < cls.share * spot.size:
+                        continue
+                    x0, y0 = box[0] // K * K, box[1] // K * K
+                    b = (max(box[0], x0 + left * K), max(box[1], y0 + top * K),
+                         min(box[2], x0 + right * K), min(box[3], y0 + end * K))
+                    out.append((label, b))
+                    taken[cells(b)] = True
+        return out
+
+    @staticmethod
+    def _runs(free) -> list[tuple[int, int]]:
+        at = np.flatnonzero(np.diff(np.concatenate([[0], free.astype(np.int8), [0]])))
+        return [(int(a), int(b)) for a, b in zip(at[::2], at[1::2])]
+
+
 def _area(b) -> int:
     return (b[2] - b[0]) * (b[3] - b[1])
 
@@ -255,11 +303,13 @@ def _scored_boxes(
     inner: int | None = None,
     overlap: float = 0.1,
     shape: tuple[int, int] | None = None,
+    dropped: list | None = None,
 ) -> list[tuple[str, tuple[int, int, int, int], float]]:
     """The model's regions, as (class label, box in *ca_img*'s px, confidence), the most confident first; of two that
     share more than *overlap* of their union the less confident goes.  With *inner* the page is drawn that big in the
     middle of the model's square of *size*, instead of filling it.  *shape* (height, width) is the model's input where
-    it is that square with some of its grey border left off (:func:`_shape_for`)."""
+    it is that square with some of its grey border left off (:func:`_shape_for`).  *dropped*, a list, is given the boxes
+    that lost to another, in the same form (for :class:`DroppedBoxes`)."""
     inner = inner or size
     im = _letterbox(ca_img, shape or (inner, inner))[0]
     edge = (size - inner) // 2
@@ -269,10 +319,8 @@ def _scored_boxes(
     im = np.expand_dims(np.ascontiguousarray(im), axis=0).astype(np.float32) / 255.0
 
     predictions = session.run(None, {input_name: im})
-    predictions = torch.from_numpy(predictions[0])
-    predictions = _nms_yolov8(
-        predictions, conf_thres=0.01, iou_thres=overlap, max_det=2000, agnostic=True
-    )[0]
+    raw = torch.from_numpy(predictions[0])
+    predictions = _nms_yolov8(raw, conf_thres=0.01, iou_thres=overlap, max_det=2000, agnostic=True)[0]
 
     im_height, im_width = ca_img.shape[:2]
     # Compute rescaling from the letterboxed square back to the original
@@ -281,21 +329,29 @@ def _scored_boxes(
     if shape:
         w_trans, h_trans = w_trans - (size - shape[1]) / 2, h_trans - (size - shape[0]) / 2
 
-    found = []
-    for bbox, conf, pred_class in zip(predictions[:, :4], predictions[:, 4], predictions[:, -1]):
-        x0, y0, x1, y1 = torch.round(bbox)
-        x0 = int(floor((x0.item() - w_trans) * im_width / w_ratio))
-        y0 = int(floor((y0.item() - h_trans) * im_height / h_ratio))
-        x1 = int(ceil((x1.item() - w_trans) * im_width / w_ratio))
-        y1 = int(ceil((y1.item() - h_trans) * im_height / h_ratio))
+    def on_page(predictions):
+        found = []
+        for bbox, conf, pred_class in zip(predictions[:, :4], predictions[:, 4], predictions[:, -1]):
+            x0, y0, x1, y1 = torch.round(bbox)
+            x0 = int(floor((x0.item() - w_trans) * im_width / w_ratio))
+            y0 = int(floor((y0.item() - h_trans) * im_height / h_ratio))
+            x1 = int(ceil((x1.item() - w_trans) * im_width / w_ratio))
+            y1 = int(ceil((y1.item() - h_trans) * im_height / h_ratio))
 
-        x0, y0 = max(0, x0), max(0, y0)
-        x1, y1 = min(im_width, x1), min(im_height, y1)
+            x0, y0 = max(0, x0), max(0, y0)
+            x1, y1 = min(im_width, x1), min(im_height, y1)
 
-        if x1 <= x0 or y1 <= y0:
-            continue
-        found.append((LAYOUT_CLASSES.get(int(pred_class.item()), "unknown"), (x0, y0, x1, y1), conf.item()))
-    return found
+            if x1 <= x0 or y1 <= y0:
+                continue
+            found.append((LAYOUT_CLASSES.get(int(pred_class.item()), "unknown"), (x0, y0, x1, y1), conf.item()))
+        return found
+
+    kept = on_page(predictions)
+    if dropped is not None:
+        more = _nms_yolov8(raw, conf_thres=DroppedBoxes.lowest, iou_thres=DroppedBoxes.same, max_det=2000, agnostic=True)[0]
+        have = {(label, box) for label, box, _ in kept}
+        dropped += [d for d in on_page(more) if d[:2] not in have]
+    return kept
 
 
 #: Most pages are far from square, and the grey beside them in the model's square is a quarter of its work.  For a
@@ -413,12 +469,14 @@ def _run_layout_detection(
     ca_img: np.ndarray,
     size: int = LAYOUT_INPUT_SIZE,
     shaped=None,
+    dropped: list | None = None,
 ) -> list[tuple[str, tuple[int, int, int, int]]]:
     """Detect layout regions on a full page image (BGR numpy): a list of (class_label, (x0, y0, x1, y1)).
 
     *shaped*, if given, returns a session of the same model for another input (its height and width), or None.  The
     second look, for tall columns, is then taken without the grey around the page (:data:`SHORT_SIDE`); otherwise it
-    takes the full square too, which gives nearly the same boxes, more slowly.
+    takes the full square too, which gives nearly the same boxes, more slowly.  *dropped*: as in :func:`_scored_boxes`,
+    from the first look.
     """
     height, width = ca_img.shape[:2]
 
@@ -429,7 +487,8 @@ def _run_layout_detection(
             return _layout_boxes(own, input_name, ca_img, side, shape=shape)
         return _layout_boxes(session, input_name, ca_img, size, side)
 
-    return _look_again(look(size), (height, width), size, look)
+    first = [(label, box) for label, box, _ in _scored_boxes(session, input_name, ca_img, size, size, dropped=dropped)]
+    return _look_again(first, (height, width), size, look)
 
 
 # ---------------------------------------------------------------------------
@@ -690,6 +749,9 @@ class AsYoloDetector(Detector):
         (:class:`WeakBoxes`; True for its values).  Default off: every box from confidence 0.01, as the
         American Stories model needs.  The second look at a tall column is picked the same way.  Unsure
         regions carry ``source="weak"``.
+    keep_dropped : bool, optional
+        Keep a box that lost to a surer one it overlaps where no other box covers its print
+        (:class:`DroppedBoxes`).  Default off.  Such regions carry ``source="dropped"``.
     """
 
     # AS's boxes are already the units (articles, headlines, bylines, ads).
@@ -709,7 +771,11 @@ class AsYoloDetector(Detector):
         providers: list[str] | None = None,
         weak_boxes: WeakBoxes | bool | None = None,
         region_images: bool = True,
+        keep_dropped: bool = False,
     ):
+        if keep_dropped and weak_boxes:
+            raise ValueError("keep_dropped is for a model used without weak_boxes")
+        self._keep_dropped = keep_dropped
         self._region_images = region_images or not skip_lines
         self._weak_boxes = WeakBoxes() if weak_boxes is True else weak_boxes or None
         self._skip_lines = skip_lines
@@ -815,14 +881,19 @@ class AsYoloDetector(Detector):
 
         # Layout detection
         weak: set[int] = set()
+        spared = 0                                         # boxes of keep_dropped, the last ones
         if self._weak_boxes is None:
+            dropped = [] if self._keep_dropped else None
             boxes = _run_layout_detection(
                 self._layout_session,
                 self._layout_input_name,
                 img_array,
                 self._layout_input_size,
                 self._shaped_layout_session,
+                dropped,
             )
+            more = DroppedBoxes.pick(boxes, dropped, img_array.shape[:2]) if dropped else []
+            boxes, spared = boxes + more, len(more)
         else:
             size, name = self._layout_input_size, self._layout_input_name
 
@@ -876,7 +947,7 @@ class AsYoloDetector(Detector):
                     label=class_label,
                     lines=lines,
                     confidence=1.0,  # Already passed NMS threshold
-                    source="weak" if layout_idx in weak else "",
+                    source="weak" if layout_idx in weak else "dropped" if layout_idx >= len(layout_crops) - spared else "",
                 )
             )
 

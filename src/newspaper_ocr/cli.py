@@ -527,6 +527,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
               help="Keep a layout model's unsure boxes only where little is covered: for the tuned YOLOv8m given as "
                    "--layout-model (off in the named profiles)")
+@click.option("--keep-dropped/--no-keep-dropped", default=None,
+              help="Keep a layout box that lost to a surer one it overlaps where no other box covers its print "
+                   "(off in the named profiles)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -570,7 +573,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, page_order, input_root,
+def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, keep_dropped, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
@@ -591,7 +594,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
                                   join_boxes=join_boxes, read_mastheads=read_mastheads, long_s=long_s,
-                                  layout_model=layout_model, weak_boxes=weak_boxes,
+                                  layout_model=layout_model, weak_boxes=weak_boxes, keep_dropped=keep_dropped,
                                   page_order=page_order, unsure=unsure).items() if v is not None}
     try:
         prof = P.get(profile_name, **over)
