@@ -326,8 +326,8 @@ class CropReader:
                 kept.pop(k, None)
             for k, f in retry.items():
                 res, again = f.result()
-                if k in on_dots and res is not None and res[1] == "ok":
-                    del on_dots[k]                         # the strips read it
+                if k in on_dots and res is not None and res[1] in ("ok", "error"):
+                    del on_dots[k]                         # the strips read it, or the server is failing
                 if res is None or res[1] in ("error", "empty"):
                     if res is not None and res[1] == "error":
                         flags[k[0]].append(f"error:{k[1]}")
@@ -337,7 +337,6 @@ class CropReader:
                 flags[k[0]].append(f"repetition:{k[1]}" if status == "loop" else f"reread:{k[1]}")
                 if status == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
-            n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))      # before a second read hides one
             on_dots = {k: ex.submit(self._with_doubt, self._read_enlarged, *v) for k, v in on_dots.items()}
             for (i, j), f in on_dots.items():
                 second, again = f.result()
@@ -345,6 +344,7 @@ class CropReader:
                     texts[i, j], doubt[i, j] = second, again
                     flags[i] = [x for x in flags[i] if not x.endswith(f":{j}")] + [f"enlarged:{j}"]   # of the read that went
             share = self.max_error_share if max_error_share is None else max_error_share
+            n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
             if n_err > share * max(1, len(keys)):
                 raise ServerFailing(f"{n_err} of {len(keys)} requests failed (> {share:.0%})")
             worst = [max((d for j in range(len(at)) if (d := doubt[i, j]) is not None), default=None)

@@ -34,7 +34,9 @@ MORE = "\nGreen 4\nWhite 5\nBlack 6\nGrey 7"
 
 @pytest.mark.parametrize("was, now", [
     ("Smith 1", "Smith 2"), ("Smith 20", "Smith 26"), ("Smith -10", "Smith 10"), ("Smith .50", "Smith 50"),
-    ("Smith 1/2", "Smith 1/4"), ("Smith $10", "Smith $16"), ("Smith 309,492.36", "Smith .86"), ("Smith 7", "Smith")])
+    ("Smith 1/2", "Smith 1/4"), ("Smith $10", "Smith $16"), ("Smith 309,492.36", "Smith .86"), ("Smith 7", "Smith"),
+    ("Steel - 2", "Steel + 2"), ("Steel 92 ½", "Steel 92 ¼"), ("Boston *8:10", "Boston 8:10"),
+    ("Smith 417", "Smith 481\nDavis 417")])                                          # a row put in between
 def test_no_figure_may_change_or_go(was, now):
     cut = was + "\nJones and Son\nBrown . ."
     assert S.better(cut, cut.replace(". .", ". . . 3") + MORE)
@@ -43,6 +45,27 @@ def test_no_figure_may_change_or_go(was, now):
 
 def test_amounts_may_not_swap_names():
     assert not S.better("Smith $1\nJones $2\nBrown . .", "Smith $2\nJones $1\nBrown $3" + MORE)
+
+
+@pytest.mark.parametrize("was, now, want", [
+    ("Smith - 2 92½", "Smith -2 92 ½", True), ("Smith 7", "Smlth 7", True), ("Smith - - - 7", "Smith . . . . 7", True),
+    ("Smith", "Smyth and Co", True)])
+def test_the_same_figures_written_another_way_will_do(was, now, want):
+    cut = was + "\nJones and Son\nalso of the same town\nBrown . ."
+    assert S.better(cut, cut.replace(". .", ". . . 3").replace(was, now) + MORE + MORE.replace(" ", " 1")) is want
+
+
+def test_the_words_at_every_cut_must_be_there():
+    cut = "Votes by ward\nEast Orange . .\nTotal for the whole of the county"         # a strip read on after the cut
+    table = cut.replace(". .", ". . 31")
+    assert S.better(cut, table + MORE)
+    assert not S.better(cut, table.replace("Orange", "Newark") + MORE)
+    assert not S.better(cut, table.replace("East", "South") + MORE)
+
+
+def test_a_table_written_twice_is_no_gain():
+    table = "Smith 1\nJones 2\nGreen 3\nBrown 4"
+    assert not S.better(table, table + "\n" + table)
 
 
 def jpeg(w, h):
@@ -158,12 +181,11 @@ def test_a_bad_half_leaves_the_first_read(parts):
     assert halves(*parts).text.startswith(CUT) and "Norfolk" not in halves(*parts).text
 
 
-def test_an_error_it_hides_still_counts():
-    from newspaper_ocr.recognizers.server import ServerFailing
-
+def test_a_band_whose_strips_failed_is_left_as_failed():
+    """So that ``run`` counts it: it stops where too many reads fail."""
     class Down(Stuck):
         def _request(self, data, max_tokens):
             text, finish = super()._request(data, max_tokens)
             return ("", "error: down") if len(self.sizes) in (2, 3) else (text, finish)       # the strips
-    with pytest.raises(ServerFailing):
-        Down(concurrency=1, enlarge_stuck=True).read_all([jpeg(420, 400)])
+    r = Down(concurrency=1, enlarge_stuck=True)
+    assert r.read_all([jpeg(420, 400)], max_error_share=1.0)[0].failed and all(w < 800 for w, _ in r.sizes)
