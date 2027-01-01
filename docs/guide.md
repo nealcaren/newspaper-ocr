@@ -1279,6 +1279,11 @@ balance. On the Dangerous Press run (2x crops, layout done first) an L40S with 8
 stage, and says when no laid-out shard is waiting to be read, which means the GPUs may be short of layout. A GPU
 worker gives up after `--wait` minutes (30) without crops.
 
+**Two server processes on an L40S.** One process takes in the requests and prepares the images, and an L40S waited for
+it. `--print-vllm-command --vllm-servers 2` (`VLLM_SERVERS=2` for the script) read 2,207 pages an hour against 1,963:
+187 Chronicling America pages at 1x with word positions and `--unsure 1.0`, each run once, both with an experimental
+early stop for looping replies that isn't in the package. Not tested on a Blackwell, where requests rarely wait.
+
 **Shard size.** Every shard starts `run` and its models anew. On an L40S with 8 CPUs, 73–101 seconds passed between one
 shard's last page and the next one's first. At 0.45 pages a second that is at most 2% of a 2,000-page shard (74 minutes),
 4% of a 1,000-page one, and nearly half of a 50-page one. A shard that is let go or reclaimed keeps its finished pages, so
