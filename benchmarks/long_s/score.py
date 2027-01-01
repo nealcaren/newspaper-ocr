@@ -58,9 +58,10 @@ def main():
                 for k in (("both", x, y, z), ("before", x, y), ("after", y, z)):
                     other[k][w.lower()] += 1
         for i, t in regs.items():
-            b, c = words(t), words(new[i])
-            if len(b) != len(c):
-                raise ValueError(f"{p['id']}: the fix changed the number of words")
+            if len(t or "") != len(new[i] or ""):
+                raise ValueError(f"{p['id']}: the fix changed the length of a text")
+            at = L._found(t or "")
+            b, c = ([L._CUT.sub("", x[m.start():m.end()]) for m in at] for x in (t, new[i]))
             for w, v, (x, y, z) in zip(b, c, contexts(b)):
                 if w != v:
                     changed[w.lower(), v.lower()] += 1

@@ -40,9 +40,9 @@ _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty f
     sifter sifters wifely""".split())
 
 #: A word, or one cut at a line's end ("bufi-" / "nefs"); and one cut so that a model wrote on one line ("bufi- nefs"),
-#: which may be two words as well ("for fale- a large"): :func:`_found`.
+#: which may be two words as well ("for fale- a large"), or the first a piece of its own ("re- in-" / "fection"): :func:`_found`.
 _WORD = re.compile(r"[^\W\d_]+(?:[-‐¬\u00ad][^\S\n]*\n[^\S\n]*[^\W\d_]+)?")
-_ONE_LINE = re.compile(r"[^\W\d_]+[-‐¬\u00ad][^\S\n]+[^\W\d_]+")
+_ONE_LINE = re.compile(r"[^\W\d_]+[-‐¬\u00ad][^\S\n]+[^\W\d_]+(?![^\W\d_]|[-‐¬\u00ad][^\S\n]*\n)")
 _CUT = re.compile(r"[-‐¬\u00ad]\s+")
 #: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
 _APART = re.compile(r"[^\s,'’\"“”*_-]")
@@ -97,7 +97,7 @@ def _found(text: str) -> list[re.Match]:
     while m := _WORD.search(text, at):
         if one := _ONE_LINE.match(text, m.start()):
             w = _CUT.sub("", one[0])
-            if max(_zipf(w.lower()), with_s(w)[1]) >= LONG_WORD:
+            if w[1:].islower() and max(_zipf(w.lower()), with_s(w)[1]) >= LONG_WORD:
                 m = one
         out.append(m)
         at = m.end()

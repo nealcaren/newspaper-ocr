@@ -97,7 +97,8 @@ def test_a_hyphen_and_a_space_between_two_words():
     assert fixed("For fale- A large affortment") == "For sale- A large assortment"
     assert fixed("A well- furnifhed Houfe") == "A well- furnished House"
     assert fixed("bufi- nefs") == "busi- ness"
-    for text in ("The plea was self- de-\nfense.", "The after- ef-\nfects of it"):
+    assert fixed("The affortment at the Court- Houfe") == "The assortment at the Court- House"
+    for text in ("The danger of re- in-\nfection.", "The plea was self- de-\nfense.", "The after- ef-\nfects of it"):
         assert fixed(text) == text
 
 
