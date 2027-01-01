@@ -557,6 +557,9 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
               help="Cap docTR's share of the GPU's memory (sharing it with vLLM: about 0.2, vLLM at 0.7)")
 @click.option("--vllm-memory", type=float, default=None,
               help="With --print-vllm-command: the server's GPU memory share (0.7 beside docTR)")
+@click.option("--vllm-servers", type=click.IntRange(min=1), default=1,
+              help="With --print-vllm-command: server processes that take in the requests (2 read 12% more pages an hour "
+                   "on an L40S)")
 @click.option("--no-words", is_flag=True, help="No docTR word positions (no GPU needed besides the server)")
 @click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
 @click.option("--layout-only", is_flag=True,
@@ -576,7 +579,7 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
-           detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
+           detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, vllm_servers, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
            print_vllm_command, unsure, stop_loops):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
@@ -602,7 +605,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
     except ValueError as e:                                # settings that don't go together
         raise click.UsageError(str(e)) from e
     if prof.reader == "local":                             # options that would be left unused without a word
-        no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
+        no = {"server", "concurrency", "print_vllm_command", "vllm_memory", "vllm_servers"}
         if not doctr_workers:                              # it would hold GLM-OCR, in this process, to the cap too
             no.add("doctr_gpu_fraction")
         clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name in no]
@@ -611,7 +614,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
                                    + (" (and --doctr-gpu-fraction needs --doctr-workers)."
                                       if "--doctr-gpu-fraction" in clash else "."))
     if print_vllm_command:
-        click.echo(prof.vllm_command(gpu_memory=vllm_memory))
+        click.echo(prof.vllm_command(gpu_memory=vllm_memory, servers=vllm_servers))
         return
     import os
     if workers is None:

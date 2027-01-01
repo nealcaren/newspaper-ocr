@@ -76,6 +76,9 @@ def test_profile():
     q = P.get("newsprint-2026", scale=2)
     assert q.settings()["changed"] == {"scale": 2} and "changed: scale=2" in q.alto_settings()
     assert "num_speculative_tokens\": 2" in p.vllm_command() and "--max-num-seqs 512" in p.vllm_command()
+    assert "--api-server-count" not in p.vllm_command() and p.vllm_command(servers=2).endswith(" --api-server-count 2")
+    assert "stop_loops" not in p.settings()                          # recorded only where it is set
+    assert p.with_(stop_loops=32).settings()["changed"] == {"stop_loops": 32}
     assert p.pipeline()["profile"] == "newsprint-2026" and "doctr-crnn-chronam" in p.pipeline()["word_model"]
     with pytest.raises(ValueError):
         P.get("nope")
