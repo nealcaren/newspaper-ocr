@@ -22,7 +22,7 @@ LOGS=${LOGS:-$Q/server-logs}; mkdir -p "$LOGS" "$OUT"
 LOG=$LOGS/${SLURM_JOB_ID:-$(hostname)-$$}.log
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1
 
-CMD=$("$NOCR" run --print-vllm-command --vllm-memory "${VLLM_MEMORY:-0.65}" --vllm-servers "${VLLM_SERVERS:-1}") || exit 1
+CMD=$("$NOCR" run --print-vllm-command --vllm-memory "${VLLM_MEMORY:-0.65}" ${VLLM_SERVERS:+--vllm-servers "$VLLM_SERVERS"}) || exit 1
 CMD=${CMD/--port 8000/--port $PORT --host 127.0.0.1}
 PATH=${VLLM_BIN:+$VLLM_BIN:}$PATH setsid bash -c "exec $CMD" > "$LOG" 2>&1 &
 SERVER=$!; WORKER=
