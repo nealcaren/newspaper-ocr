@@ -81,6 +81,11 @@ def test_a_word_cut_at_a_line_end_is_one():
     assert fixed("fuch bufi-\nnefs and an affort-\n  ment") == "such busi-\nness and an assort-\n  ment"
     assert L.fix_page({0: "The gas-\nfed lamps and the short-\nlift crane"}) == {}
     assert L.fix_page({0: "The Houfe of Reprefentatives-", 1: "ADVERTISEMENTS"})[0] == "The House of Representatives-"
+    for cut in ("-\n", "- ", "‐\n"):                                 # words cut at a line's end show nothing
+        plain = f"The ef{cut}fects of the in{cut}fection, a con{cut}fession. The cafe is open all night."
+        assert L.fix_page({0: plain}) == {}
+        assert fixed(plain.split(" The cafe")[0]) == plain.split(" The cafe")[0]
+    assert fixed("fuper-\nfine, refpect-\nfully") == "super-\nfine, respect-\nfully"
     for real in ("a gas-\nfed lamp", "a con-\nfession", "de-\nfeated", "the de-\nfense of the coun-\ntry", "his profe-\nssion"):
         assert fixed(real) == real
 

@@ -39,9 +39,9 @@ _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty f
     resifted resifting unfought unfound unlifted wefts
     sifter sifters wifely""".split())
 
-#: A word, or one cut at a line's end ("bufi-" / "nefs").
-_WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n[^\S\n]*[^\W\d_]+)?")
-_CUT = re.compile(r"[-¬]\s*")
+#: A word, or one cut at a line's end ("bufi-" / "nefs", also "bufi- nefs").
+_WORD = re.compile(r"[^\W\d_]+(?:[-‐¬\u00ad](?:[^\S\n]*\n)?[^\S\n]*(?<=\s)[^\W\d_]+)?")
+_CUT = re.compile(r"[-‐¬\u00ad]\s+")
 #: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
 _APART = re.compile(r"[^\s,'’\"“”*_-]")
 _ENGLISH = frozenset("the and of to that for with which by be this are from have has his her at it its not "
@@ -109,7 +109,7 @@ def in_english(text: str) -> bool:
 def shown_by(text: str) -> set:
     """The different words in *text* that show the long s (none cut at a line's end: "gas-" / "fed" isn't "gassed")."""
     return {w.lower() for w in _WORD.findall(text)
-            if len(w) >= MIN_LETTERS and no_word(w, COMMON) and not with_s(w)[2]}
+            if len(w) >= MIN_LETTERS and w.isalpha() and no_word(w, COMMON) and not with_s(w)[2]}
 
 
 def shows(kinds) -> bool:
@@ -132,8 +132,11 @@ def fix_text(text: str) -> str:
     out, at = [], 0
     for i, (m, w) in enumerate(zip(found, whole)):
         new = no_word(w, LONG_WORD if len(w) >= MIN_LETTERS else SHORT_WORD)
-        if new and w != m[0] and any("f" in part and _zipf(part.lower()) >= COMMON for part in _CUT.split(m[0])):
-            new = ""                                 # a compound: "gas-" / "fed"
+        if new and w != m[0]:
+            for part, now in zip(halves := _CUT.split(m[0]), (new[:len(halves[0])], new[len(halves[0]):])):
+                if now != part and _zipf(part.lower()) >= COMMON:
+                    new = ""                         # a compound: "gas-" / "fed"
+                    break
         if not new and w in phrases():
             s, before, after, not_before, not_after = phrases()[w]
             b = fold[i - 1] if i and together[i - 1] else ""

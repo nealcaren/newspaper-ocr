@@ -47,7 +47,7 @@ def main():
         if out:
             out.write(json.dumps(dict(p, regions=[new[i] for i in regs]), ensure_ascii=False) + "\n")
         n = sum(len(words(t)) for t in regs.values())
-        shown = L.shown_by("\n".join(t for t in regs.values() if t and L.in_english(t)))
+        shown = L.shown_by("\n\n".join(t for t in regs.values() if t and L.in_english(t)))
         kinds = Counter(w.lower() for t in regs.values() for w in words(t)
                         if w.lower() in shown)
         ch = 0
@@ -55,11 +55,12 @@ def main():
         if p.get("chandra") and p["id"] not in a.skip:
             toks = words(p["chandra"])
             for w, (x, y, z) in zip(toks, contexts(toks)):
-                for k in {(x, y, z), (x, y), (y, z, "")}:
+                for k in (("both", x, y, z), ("before", x, y), ("after", y, z)):
                     other[k][w.lower()] += 1
         for i, t in regs.items():
             b, c = words(t), words(new[i])
-            assert len(b) == len(c)
+            if len(b) != len(c):
+                raise ValueError(f"{p['id']}: the fix changed the number of words")
             for w, v, (x, y, z) in zip(b, c, contexts(b)):
                 if w != v:
                     changed[w.lower(), v.lower()] += 1
@@ -69,7 +70,7 @@ def main():
                     odd[w.lower()] += 1
                 if not other or "f" not in w[:-1]:
                     continue
-                seen = other.get((x, y, z)) or other.get((x, y)) or other.get((y, z, ""))
+                seen = other.get(("both", x, y, z)) or other.get(("before", x, y)) or other.get(("after", y, z))
                 if not seen or len(seen) > 1:
                     tally["not found in the other reading"] += 1
                     continue
