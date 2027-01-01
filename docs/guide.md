@@ -1068,9 +1068,10 @@ trim. The separate setting `blank_descriptions`, for other descriptions of pictu
 
 **Fixes after reading** (profile settings: `trim_spill`, `messages`, `repeats` and `margins` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
-- `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text in a box at the page's side is blanked,
-  with status `margin`, when docTR bears under 30% of it out and the box is a narrow strip (line ends of the next page), or
-  docTR sees no word in it; so is text in a box half the page tall with no word docTR sees. Nothing is, without word positions
+- `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text is blanked, with status `margin`, in a
+  narrow strip at the page's side (line ends of the next page) when docTR bears out under 30% of its words, and in a box
+  half the page tall in which docTR sees no word. Where docTR sees nothing, 60 or more different words count as a real
+  column on a scan too noisy for docTR, and stay. Nothing is blanked without word positions.
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the

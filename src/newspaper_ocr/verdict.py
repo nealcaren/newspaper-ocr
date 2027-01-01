@@ -314,6 +314,8 @@ MARGIN_TALL = 0.5
 #: A strip is judged on this many words or more that docTR could bear out (3+ Latin letters or digits), else it stays: a
 #: column of prices, or of print in another script, has none.
 MARGIN_WORDS = 3
+#: This many different words of 3+ letters are a column's print, though docTR sees none of it.
+MARGIN_PROSE = 60
 
 
 def _blank(reg: dict, why: str) -> None:
@@ -327,9 +329,10 @@ def _blank(reg: dict, why: str) -> None:
 
 
 def blank_margins(placed: list, regions: list[dict], detected: list, width: int, height: int) -> list:
-    """What GLM-OCR made of margins, blanked: running text in a box at the page's side that is a narrow strip (line ends
-    of the next page) or has no word docTR sees, where docTR doesn't bear the text out; and in a box half the page tall
-    with no word docTR sees.  A box elsewhere stays, for docTR misses real print too.  Arguments as in
+    """What GLM-OCR made of margins, blanked: running text in a narrow strip at the page's side (line ends of the next
+    page) that docTR doesn't bear out, and in a box half the page tall in which docTR sees no word.  A box where docTR
+    sees nothing stays when it holds a column's worth of different words, and so does any other box: docTR misses real
+    print too.  Arguments as in
     :func:`blank_descriptions`, *detected* docTR's words.  Returns the placed regions that keep their text."""
     body = [r for r in regions if r["label"] in MARGIN_LABELS]
     if not body or not detected:                           # docTR saw nothing on the whole page: no witness
@@ -348,8 +351,13 @@ def blank_margins(placed: list, regions: list[dict], detected: list, width: int,
                                           and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
             unlike = could >= MARGIN_WORDS and borne < 0.3 * could
             side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
-            if (side and (empty or unlike and b.x1 - b.x0 < MARGIN_STRIP * column)
-                    or empty and b.y1 - b.y0 >= MARGIN_TALL * height):
+            strip = side and b.x1 - b.x0 < MARGIN_STRIP * column
+            if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
+                blank = ((strip or b.y1 - b.y0 >= MARGIN_TALL * height)
+                         and len(set(re.findall(r"[^\W\d_]{3,}", reg["text"].lower()))) < MARGIN_PROSE)
+            else:
+                blank = strip and unlike
+            if blank:
                 _blank(reg, "margin")
                 continue
         keep.append(r)
