@@ -5,14 +5,14 @@ crossbar.  GLM-OCR mostly reads it as s, but not always.  :func:`fix_page` chang
 the long s, and nothing on any other:
 
 1. **The page** is one with the long s if it has three different words that aren't in the word list as read and are
-   common ones with s for f, or two with a long one among them (:func:`shows`).  Later print has an f for an s now and then, and
-   dialect ("profe-shun") or a rare word ("fauces") can look like one, but hardly ever so many on a page.
+   common ones with s for f, or two with a long one among them (:func:`shows`).  Later print has an f for an s now and
+   then, and dialect ("profe-shun") or a rare word ("fauces") can look like one, but hardly ever so many on a page.
 2. **No word as read** ("fuch", "affortment"): changed if it is a word with s for f.
-3. **A word either way** ("fold", "fame"): changed only between neighbours that go with the s-word and hardly ever with
-   the f-word ("to be fold", "the fame time"), and none that goes with the f-word ("the fame of"): ``long_s_phrases.json``, counted in newspapers of 1770-1810 by
-   ``benchmarks/long_s/phrases.py``.
+3. **A word either way** ("fold", "fame"): changed only beside a neighbour that goes with the s-word and hardly ever
+   with the f-word ("to be fold", "the fame time"), and none that goes with the f-word ("the fame of"):
+   ``long_s_phrases.json``, counted in newspapers of 1770-1810 by ``benchmarks/long_s/phrases.py``.
 
-The neighbours leave a few words of the second kind wrong: "fell the trees" becomes "sell" as "fell the goods" does.
+A few real f-words are changed by their neighbours all the same ("made of fir").
 An s is only ever put where an f was, never at a word's end, where the long s wasn't used, and never for a capital F.
 Text in another language is left alone (Fraktur has the same trouble, but the word list is English).
 """
@@ -35,8 +35,8 @@ MORE = 1.0
 
 #: English words rare enough to be taken for none.
 _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty feeing ferial fettle fettled fettler fettlers
-    fettling finless fizzling flaxen floppily flayer flayers fledge fletching gaffed gaffing leafing refection refold resift resifted
-    resifting unfought unfound unlifted wefts
+    fettling finless fizzling flaxen floppily flayer flayers fledge fletching gaffed gaffing leafing refection refold resift
+    resifted resifting unfought unfound unlifted wefts
     sifter sifters wifely""".split())
 
 #: A word, or one cut at a line's end ("bufi-" / "nefs").
@@ -44,9 +44,11 @@ _WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n[^\S\n]*[^\W\d_]+)?")
 _CUT = re.compile(r"[-¬]\s*")
 #: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
 _APART = re.compile(r"[^\s,'’\"“”*_-]")
-_ENGLISH = frozenset("the and of to that for with which by be this are from have has his her at it its not been would will he we my any all".split())
+_ENGLISH = frozenset("the and of to that for with which by be this are from have has his her at it its not "
+                     "been would will he we my any all".split())
 # not "die", "den" or "on", words in English too
-_FOREIGN = frozenset("der sie ihn ich wir aus bei nach und das ist von mit nicht dem des sich ein eine zu auf für im dass werden wurde "
+_FOREIGN = frozenset("der sie ihn ich wir aus bei nach und das ist von mit nicht dem des sich ein eine zu auf für im dass "
+                     "werden wurde "
                      "le la les et du une qui que dans pour est au aux sur par el los las del y en se por con su "
                      "voor hij zijn niet dat og det som til af paa er ikke har het van een".split())
 
@@ -111,8 +113,8 @@ def shown_by(text: str) -> set:
 
 
 def shows(kinds) -> bool:
-    """Whether a page's different misread words (*kinds*) are enough to show the long s (a plural is no second word: "sifter",
-    "sifters")."""
+    """Whether a page's different misread words (*kinds*) are enough to show the long s (a plural is no second
+    word: "sifter", "sifters")."""
     kinds = {w for w in kinds if not (w.endswith("s") and w[:-1] in kinds)}
     return len(kinds) >= 3 or len(kinds) == 2 and any(len(w) >= LONG for w in kinds)
 
@@ -150,8 +152,8 @@ def on_page(texts) -> bool:
     headings that are in no language by themselves.  False without wordfreq."""
     from newspaper_ocr.word_geometry import has_wordfreq
     texts = [t for t in texts if t]
-    english, foreign = _languages("\n".join(texts))
-    return english > foreign and has_wordfreq() and shows(shown_by("\n".join(filter(in_english, texts))))
+    english, foreign = _languages("\n\n".join(texts))
+    return english > foreign and has_wordfreq() and shows(shown_by("\n\n".join(filter(in_english, texts))))
 
 
 def fix_page(texts: dict) -> dict:
