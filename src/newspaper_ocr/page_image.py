@@ -6,8 +6,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-_DEPTHS = (8, 10, 12, 14, 16)       # bits a scanner may use of a 16-bit sample
-_WHITE_IS_ZERO = 0                  # TIFF's PhotometricInterpretation (tag 262)
+_WHITE_IS_ZERO = 0      # TIFF's PhotometricInterpretation (tag 262)
 
 
 def to_rgb(im: Image.Image) -> Image.Image:
@@ -23,9 +22,10 @@ def to_rgb(im: Image.Image) -> Image.Image:
 
 
 def _eight_bit(im: Image.Image) -> Image.Image:
-    """A 16-bit grey image in 8 bits.  Its file needn't say how many of the 16 bits the scanner used, so white is the
-    top of the smallest depth that holds every value: paper is never so dark that a deeper scan would fit a smaller
-    one.  Where zero is white that says nothing (the highest value is the darkest ink, or a speck), and all 16 count."""
+    """A 16-bit grey image in 8 bits.  Its file needn't say how many of the 16 bits the scanner used, so it is the
+    smallest depth that holds the page's values, but for the top 0.1%, which may be specks: paper is never so dark that
+    a deeper scan would fit a smaller one.  Where zero is white the top values are ink, and a page may have hardly any:
+    the depth is then at least 12, so that the grain of blank paper isn't taken for ink."""
     a = np.clip(np.asarray(im), 0, 65535).astype(np.uint16)
     # Pillow turns the other depths' white-is-zero TIFFs the right way round, but not these
     inverted = im.mode.startswith("I;16") and getattr(im, "tag_v2", {}).get(262) == _WHITE_IS_ZERO
@@ -33,7 +33,9 @@ def _eight_bit(im: Image.Image) -> Image.Image:
     clear = a == key if isinstance(key, int) else np.zeros(a.shape, bool)
     if clear.all():                                        # a mistake, as in to_rgb
         clear[:] = False
-    top = 65535 if inverted else next(t for t in (2 ** b - 1 for b in _DEPTHS) if a.max(initial=0, where=~clear) <= t)
+    counts = np.bincount(a[~clear], minlength=65536).cumsum()
+    high = int(np.searchsorted(counts, counts[-1] * 0.999))
+    top = 2 ** max(12 if inverted else 8, high.bit_length()) - 1
     table = (np.minimum(np.arange(65536), top) * 255 / top).round().astype(np.uint8)
     if inverted:
         table = 255 - table

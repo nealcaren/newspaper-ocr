@@ -29,7 +29,7 @@ def _same(im, want=GRAY):
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "TIFF", "JPEG2000"])
-@pytest.mark.parametrize("bits", [8, 10, 12, 14, 16])
+@pytest.mark.parametrize("bits", range(8, 17))
 def test_a_16_bit_scan_keeps_its_greys(fmt, bits):
     a = (GRAY / 255 * (2 ** bits - 1)).round().astype(np.uint16)
     _same(to_rgb(_open(Image.fromarray(a), fmt)))
@@ -47,8 +47,9 @@ def test_the_other_16_bit_modes(dtype):
     _same(to_rgb(im))
 
 
-def test_a_16_bit_tiff_whose_zero_is_white():
-    a = (255 - GRAY).astype(np.uint16) * 257
+@pytest.mark.parametrize("bits", [12, 14, 16])
+def test_a_16_bit_tiff_whose_zero_is_white(bits):
+    a = ((255 - GRAY) / 255 * (2 ** bits - 1)).round().astype(np.uint16)
     _same(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))
 
 
@@ -96,10 +97,16 @@ def test_an_rgb_page_with_a_transparent_colour_goes_through_the_pipelines_loader
     assert Pipeline._load_image(im).getpixel((0, 0)) == (255, 255, 255)
 
 
-def test_specks_on_a_blank_16_bit_tiff_whose_zero_is_white_stay_faint():
-    a = np.array([[0, 250, 16000]], np.uint16)
-    out = np.asarray(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0})))[0, :, 0]
-    assert out.tolist() == [255, 254, 193]
+def test_the_grain_of_a_blank_16_bit_tiff_whose_zero_is_white_stays_faint():
+    a = np.arange(250, dtype=np.uint16).reshape(10, 25)
+    assert np.asarray(to_rgb(_open(Image.fromarray(a), "TIFF", tiffinfo={262: 0}))).min() >= 239
+
+
+def test_a_speck_at_full_white_does_not_darken_a_12_bit_page():
+    a = np.full((50, 50), 3900, np.uint16)
+    a[0, 0], a[1] = 65535, 400
+    out = np.asarray(to_rgb(Image.fromarray(a)))[..., 0]
+    assert (out[0, 0], out[1, 0], out[2, 0]) == (255, 25, 243)
 
 
 @pytest.mark.parametrize("clear", [0, 65535])

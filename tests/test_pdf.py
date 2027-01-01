@@ -171,3 +171,35 @@ def test_clear_paper_in_a_pdf_is_white(tmp_path, sharper):
     doc.save(str(tmp_path / "clear.pdf"))
     out = np.asarray(next(page_images(tmp_path / "clear.pdf")).convert("L"))
     assert np.array_equal(out, 255 - alpha)
+
+
+def _layered(path, paper, layer, clear=True):
+    """A page of two images: paper with ink at the top, and over it a black layer that shows only at the bottom."""
+    import numpy as np
+    w, h = paper
+    under = np.full((h, w), 230, np.uint8)
+    under[h // 10:h // 5] = 20
+    alpha = np.full(layer[::-1], 0 if clear else 255, np.uint8)
+    alpha[-layer[1] // 5:] = 255
+    files = [io.BytesIO() for _ in range(3)]
+    for f, im in zip(files, (Image.fromarray(under), Image.new("RGB", layer), Image.fromarray(alpha))):
+        im.save(f, "PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=400)
+    page.insert_image(page.rect, stream=files[0].getvalue())
+    page.insert_image(page.rect, stream=files[1].getvalue(), mask=files[2].getvalue())
+    doc.save(str(path))
+    return path
+
+
+@pytest.mark.parametrize("paper, layer", [((600, 800), (900, 1200)), ((900, 1200), (600, 800))])
+def test_a_page_in_layers_keeps_them_all(tmp_path, paper, layer):
+    im = next(page_images(_layered(tmp_path / "layers.pdf", paper, layer))).convert("L")
+    assert im.size == (900, 1200)                            # the sharper layer's
+    assert [round(im.getpixel((450, y)) / 10) for y in (180, 600, 1150)] == [2, 23, 0]
+
+
+def test_a_scan_with_a_mask_that_hides_nothing_is_taken_as_it_is(tmp_path, monkeypatch):
+    path = _layered(tmp_path / "opaque.pdf", (300, 400), (601, 799), clear=False)
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", lambda *a, **kw: pytest.fail("rendered"))
+    assert next(page_images(path)).size == (601, 799)
