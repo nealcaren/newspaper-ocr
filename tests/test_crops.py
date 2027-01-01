@@ -259,6 +259,7 @@ def test_a_headline_joins_the_first_of_the_columns_level_under_it():
     assert A.group_as([sub, under, h, c2], page_order=True) == [[h, sub, under], [c2]]
     column, box = _r("article", 0, 174, 390, 900), _r("article", 30, 170, 360, 300)   # a box drawn inside a column
     assert A.group_as([column, _r("headline", 0, 100, 390, 160), box], page_order=True)[0][-1] is column
+    assert A.group_as([box, column, _r("headline", 0, 100, 390, 160)], page_order=True)[0][-1] is box   # the one read first
     thin, side = _r("article", 5, 172, 388, 200), _r("article", 420, 162, 700, 300)   # a low box on top of the first
     assert A.group_as([thin, _r("article", 0, 202, 390, 900), h, c2], page_order=True)[0] == [h, thin]
     assert A.group_as([c1, h, c2, side], page_order=True)[0] == [h, c1]       # one inside the second doesn't count

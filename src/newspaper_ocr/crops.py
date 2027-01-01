@@ -78,6 +78,7 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
         from newspaper_ocr.layout_processor import headline_spans
         first = {id(regions[h]): regions[under[0]] for h, under in headline_spans(regions).items()
                  if regions[under[0]].label == "article"}
+    place = {id(g): i for i, g in enumerate(regions)}
     owner = {}                     # headline -> the article box it joins, or the lowest headline of a box-less stack
     for h in heads:
         if id(h) in first:
@@ -90,13 +91,13 @@ def group_as(regions: list, ads: bool = True, reach: float = 150, span_headlines
             gap = max(0, c.bbox.y0 - h.bbox.y1)
             if gap <= reach:
                 near.append((gap, c))
-        if page_order:             # a box inside a column: the column is what stands under the headline
-            near = [(g, c) for g, c in near if not any(holds(o, c) for _, o in near)]
         gap, best = min(near, key=lambda n: n[0], default=(0, None))
-        if page_order and best is not None:                # the leftmost of the columns level with it: its top box
-            level = [(g, c) for g, c in near if g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)]
-            left = min((c for _, c in level), key=lambda c: c.bbox.x0)
-            best = min((n for n in level if xov(n[1], left) >= 0.1), key=lambda n: n[0])[1]
+        if page_order and best is not None:
+            # how near the columns are: a box inside one of them doesn't decide it
+            gap = min(g for g, c in near if not any(holds(o, c) for _, o in near))
+            level = [c for g, c in near if g <= gap + LEVEL * (h.bbox.y1 - h.bbox.y0)]
+            left = min(level, key=lambda c: c.bbox.x0)     # the leftmost of the columns level with it: the box read first
+            best = min((c for c in level if xov(c, left) >= 0.1), key=lambda c: place[id(c)])
         # with a headline below, join what that joins
         owner[id(h)] = best if best is None or best.label == "article" else owner[id(best)] or best
     arts = []
