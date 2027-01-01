@@ -90,6 +90,17 @@ def test_a_word_cut_at_a_line_end_is_one():
         assert fixed(real) == real
 
 
+def test_a_hyphen_and_a_space_between_two_words():
+    page = {0: "The Houfe of Reprefentatives- The bill was read a fecond time.", 1: "For the ufe of the public."}
+    assert L.fix_page(page) == {0: "The House of Representatives- The bill was read a second time.",
+                                1: "For the use of the public."}
+    assert fixed("For fale- A large affortment") == "For sale- A large assortment"
+    assert fixed("A well- furnifhed Houfe") == "A well- furnished House"
+    assert fixed("bufi- nefs") == "busi- ness"
+    for text in ("The plea was self- de-\nfense.", "The after- ef-\nfects of it"):
+        assert fixed(text) == text
+
+
 def test_text_around_the_words_is_kept():
     assert fixed("  fuch\n\n| lofs |\tpaft—  ") == "  such\n\n| loss |\tpast—  "
 

@@ -48,8 +48,8 @@ def main():
             out.write(json.dumps(dict(p, regions=[new[i] for i in regs]), ensure_ascii=False) + "\n")
         n = sum(len(words(t)) for t in regs.values())
         shown = L.shown_by("\n\n".join(t for t in regs.values() if t and L.in_english(t)))
-        kinds = Counter(w.lower() for t in regs.values() for w in words(t)
-                        if w.lower() in shown)
+        kinds = Counter(m[0].lower() for t in regs.values() for m in L._found(t or "")
+                        if m[0].lower() in shown)
         ch = 0
         other = defaultdict(Counter)
         if p.get("chandra") and p["id"] not in a.skip:

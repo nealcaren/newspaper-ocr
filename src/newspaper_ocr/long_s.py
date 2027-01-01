@@ -39,8 +39,10 @@ _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty f
     resifted resifting unfought unfound unlifted wefts
     sifter sifters wifely""".split())
 
-#: A word, or one cut at a line's end ("bufi-" / "nefs", also "bufi- nefs").
-_WORD = re.compile(r"[^\W\d_]+(?:[-‐¬\u00ad](?:[^\S\n]*\n)?[^\S\n]*(?<=\s)[^\W\d_]+)?")
+#: A word, or one cut at a line's end ("bufi-" / "nefs"); and one cut so that a model wrote on one line ("bufi- nefs"),
+#: which may be two words as well ("for fale- a large"): :func:`_found`.
+_WORD = re.compile(r"[^\W\d_]+(?:[-‐¬\u00ad][^\S\n]*\n[^\S\n]*[^\W\d_]+)?")
+_ONE_LINE = re.compile(r"[^\W\d_]+[-‐¬\u00ad][^\S\n]+[^\W\d_]+")
 _CUT = re.compile(r"[-‐¬\u00ad]\s+")
 #: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
 _APART = re.compile(r"[^\s,'’\"“”*_-]")
@@ -89,9 +91,22 @@ def no_word(w: str, common: float) -> str:
     return "" if w.lower() in _REAL else new if was < NO_WORD and z >= max(common, was + MORE) else ""
 
 
+def _found(text: str) -> list[re.Match]:
+    """The words of *text*; two on one line with a hyphen and a space between are one if they make a word together."""
+    out, at = [], 0
+    while m := _WORD.search(text, at):
+        if one := _ONE_LINE.match(text, m.start()):
+            w = _CUT.sub("", one[0])
+            if max(_zipf(w.lower()), with_s(w)[1]) >= LONG_WORD:
+                m = one
+        out.append(m)
+        at = m.end()
+    return out
+
+
 def words(text: str) -> list[str]:
     """The words of *text*, those cut at a line's end whole."""
-    return [_CUT.sub("", w) for w in _WORD.findall(text)]
+    return [_CUT.sub("", m[0]) for m in _found(text)]
 
 
 def _languages(text: str) -> tuple[int, int]:
@@ -108,7 +123,7 @@ def in_english(text: str) -> bool:
 
 def shown_by(text: str) -> set:
     """The different words in *text* that show the long s (none cut at a line's end: "gas-" / "fed" isn't "gassed")."""
-    return {w.lower() for w in _WORD.findall(text)
+    return {w.lower() for w in (m[0] for m in _found(text))
             if len(w) >= MIN_LETTERS and w.isalpha() and no_word(w, COMMON) and not with_s(w)[2]}
 
 
@@ -125,7 +140,7 @@ def _near(gap: str) -> bool:
 
 def fix_text(text: str) -> str:
     """*text*, English and of a page with the long s, with the f's that are misread long s's as s."""
-    found = list(_WORD.finditer(text))
+    found = _found(text)
     whole = [_CUT.sub("", m[0]) for m in found]
     fold = [w.lower().replace("f", "s") for w in whole]
     together = [_near(text[a.end():b.start()]) for a, b in zip(found, found[1:])] + [False]
@@ -154,9 +169,11 @@ def on_page(texts) -> bool:
     """Whether a page's *texts* show the long s read as f.  The page must be in English too: a German one has names and
     headings that are in no language by themselves.  False without wordfreq."""
     from newspaper_ocr.word_geometry import has_wordfreq
+    if not has_wordfreq():
+        return False
     texts = [t for t in texts if t]
     english, foreign = _languages("\n\n".join(texts))
-    return english > foreign and has_wordfreq() and shows(shown_by("\n\n".join(filter(in_english, texts))))
+    return english > foreign and shows(shown_by("\n\n".join(filter(in_english, texts))))
 
 
 def fix_page(texts: dict) -> dict:
