@@ -40,11 +40,11 @@ _REAL = frozenset("""chafer chafers chafes confort cruft fagging fauces fealty f
     sifter sifters wifely""".split())
 
 #: A word, or one cut at a line's end ("bufi-" / "nefs").
-_WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n\s*[^\W\d_]+)?")
+_WORD = re.compile(r"[^\W\d_]+(?:[-¬][^\S\n]*\n[^\S\n]*[^\W\d_]+)?")
 _CUT = re.compile(r"[-¬]\s*")
 #: What can't stand between two neighbours: a full stop, a number (nor a new paragraph: :func:`_near`).
 _APART = re.compile(r"[^\s,'’\"“”*_-]")
-_ENGLISH = frozenset("the and of to that for with which by be this are from have has his".split())
+_ENGLISH = frozenset("the and of to that for with which by be this are from have has his her at it its not been would will he we my any all".split())
 # not "die", "den" or "on", words in English too
 _FOREIGN = frozenset("der sie ihn ich wir aus bei nach und das ist von mit nicht dem des sich ein eine zu auf für im dass werden wurde "
                      "le la les et du une qui que dans pour est au aux sur par el los las del y en se por con su "
@@ -105,8 +105,8 @@ def in_english(text: str) -> bool:
 
 
 def shown_by(text: str) -> set:
-    """The different words in *text* that show the long s."""
-    return {w.lower() for w in words(text)
+    """The different words in *text* that show the long s (none cut at a line's end: "gas-" / "fed" isn't "gassed")."""
+    return {w.lower() for w in _WORD.findall(text)
             if len(w) >= MIN_LETTERS and no_word(w, COMMON) and not with_s(w)[2]}
 
 
@@ -130,6 +130,8 @@ def fix_text(text: str) -> str:
     out, at = [], 0
     for i, (m, w) in enumerate(zip(found, whole)):
         new = no_word(w, LONG_WORD if len(w) >= MIN_LETTERS else SHORT_WORD)
+        if new and w != m[0] and any("f" in part and _zipf(part.lower()) >= COMMON for part in _CUT.split(m[0])):
+            new = ""                                 # a compound: "gas-" / "fed"
         if not new and w in phrases():
             s, before, after, not_before, not_after = phrases()[w]
             b = fold[i - 1] if i and together[i - 1] else ""

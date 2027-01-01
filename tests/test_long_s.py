@@ -79,7 +79,9 @@ def test_without_wordfreq_nothing_changes(monkeypatch):
 
 def test_a_word_cut_at_a_line_end_is_one():
     assert fixed("fuch bufi-\nnefs and an affort-\n  ment") == "such busi-\nness and an assort-\n  ment"
-    for real in ("a con-\nfession", "de-\nfeated", "the de-\nfense of the coun-\ntry", "his profe-\nssion"):
+    assert L.fix_page({0: "The gas-\nfed lamps and the short-\nlift crane"}) == {}
+    assert L.fix_page({0: "The Houfe of Reprefentatives-", 1: "ADVERTISEMENTS"})[0] == "The House of Representatives-"
+    for real in ("a gas-\nfed lamp", "a con-\nfession", "de-\nfeated", "the de-\nfense of the coun-\ntry", "his profe-\nssion"):
         assert fixed(real) == real
 
 
@@ -115,6 +117,12 @@ def test_after_the_spill_trim_and_without_what_will_be_blanked():
          (0, 1): SimpleNamespace(text="The House met on Monday.", flags=[]), (1, 0): SimpleNamespace(text=OLD, flags=[])}
     V.before_words(arts, r, trim_spill=True, long_s=True)
     assert r[0, 0].text == "NOTICE"
+    r = {(0, 0): SimpleNamespace(text="MARKETS The price of beef", flags=[]),
+         (0, 1): SimpleNamespace(text="The price of bees has risen.", flags=[]), (1, 0): SimpleNamespace(text=OLD, flags=[])}
+    V.before_words(arts, r, trim_spill=True, long_s=True)
+    assert r[0, 0].text == "MARKETS The price of beef"
+    r[0, 1] = None                                                                          # a read that is missing
+    V.before_words(arts, r, long_s=True)
     speck = [[_box("article", 0, 0, 2, 2), _box("article", 0, 100, 900, 900)]]
     r = {(0, 0): SimpleNamespace(text=OLD * 9, flags=[]), (0, 1): SimpleNamespace(text="The fun is over.", flags=[])}
     V.before_words(speck, r, long_s=True)
