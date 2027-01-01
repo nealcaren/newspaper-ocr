@@ -20,7 +20,7 @@ SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_me
 
 #: Settings recorded only where they are on, or changed.
 ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s",
-         "keep_dropped")
+         "dot_leaders")
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class Profile:
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
     long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
-    keep_dropped: bool = False                  # a layout box that lost to one it overlaps kept where nothing else is
+    dot_leaders: bool = False                   # rows lost where the model stuck on dot leaders read again without them
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):

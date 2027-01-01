@@ -291,14 +291,13 @@ def prepare(source, profile: Profile, detector=None) -> Prepared:
     src = source if isinstance(source, (PageRef, Image.Image)) else Path(source)
     try:
         if detector is None:
-            want = (profile.layout_model, profile.weak_boxes, profile.keep_dropped)
+            want = (profile.layout_model, profile.weak_boxes)
             if _DETECTOR is None or _DETECTOR[0] != want:
                 from newspaper_ocr.detectors.as_yolo import AsYoloDetector
                 # on the CPU: the GPU is the OCR server's and docTR's (as-reocr's layout jobs ran on CPUs)
                 _DETECTOR = want, AsYoloDetector(skip_lines=True, providers=["CPUExecutionProvider"],
                                                  layout_model=profile.layout_model or None,
-                                                 weak_boxes=profile.weak_boxes, region_images=False,
-                                                 keep_dropped=profile.keep_dropped)
+                                                 weak_boxes=profile.weak_boxes, region_images=False)
             detector = _DETECTOR[1]
         img = load_page(source, profile)
         rel = source.rel if isinstance(source, PageRef) else None
@@ -423,11 +422,10 @@ def _cut_crops(p, profile: Profile):
 #: Profile settings that shape the crops: a shard is read only with the same values.
 LAYOUT_SETTINGS = ("jp2_reduce", "ads", "mask", "reach", "pad", "mask_neighbours",
                    "span_headlines", "furniture", "join_boxes", "read_mastheads", "layout_model", "weak_boxes",
-                   "page_order", "keep_dropped")
+                   "page_order")
 #: What a layout setting added later meant for shards written before it existed.
 LAYOUT_BEFORE = {"mask_neighbours": False, "span_headlines": False, "furniture": False, "join_boxes": False,
-                 "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False,
-                 "keep_dropped": False}
+                 "read_mastheads": False, "layout_model": "", "weak_boxes": False, "page_order": False}
 #: Layout settings since removed, by the value that was the same as not having them: a shard made with another is refused.
 LAYOUT_GONE = {"pad_frac": None, "mask_nested": False, "gaps_first": False, "mask_owned": False}
 #: Profile settings behind a measured text height: heights measured otherwise are measured again.

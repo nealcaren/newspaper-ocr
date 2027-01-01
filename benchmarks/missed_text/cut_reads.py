@@ -4,6 +4,8 @@ few other ways, each scored on the words docTR sees in the box.
     cut_reads.py collect PAIRS.tsv OUT --workers 12 [--judged judged-regions.tsv]   CPU
     cut_reads.py read OUT --url http://h:8000/v1                                    GPU
     cut_reads.py report OUT
+    cut_reads.py offline OUT          --dot-leaders' rule on the reads already in cut.jsonl (no GPU) -> fixed.jsonl
+    cut_reads.py fix OUT --url ...    the cases read by the package with --dot-leaders -> fixed.jsonl
 
 Cut: flagged repetition or truncated, or a text that ends in two dots.  judged-regions.tsv: page key, x0, y0, x1, y1 of
 boxes known to lack print (any reason).
@@ -204,10 +206,60 @@ def report(a):
                       f"  other words {s['unseen']:6}  all {s['words']:6} ({s['words'] / total:.3%} of text)")
 
 
+def offline(a):
+    from newspaper_ocr import dot_leaders
+    with open(a.out / "fixed.jsonl", "w") as f:
+        for c in map(json.loads, open(a.out / "cut.jsonl")):
+            for i, b in enumerate(c["bands"]):
+                t = b.get("tries", {}).get("dots painted out")
+                if not t or b["loop"] is None or not b["runaway"] or b["strips"] == "ok" or b["strips"] == "length":
+                    continue
+                if not dot_leaders.stuck(b["raw"]) or not b["dots_gone"] or t["loops"]:
+                    continue
+                text, n = dot_leaders.fill(b["now"], t["text"])
+                f.write(json.dumps(dict(key=c["key"], region=c["region"], band=i, bbox=c["bbox"], before=b["now"],
+                                        second=t["text"], after=text, added=n), ensure_ascii=False) + "\n")
+    fixed(a)
+
+
+def fix(a):
+    from newspaper_ocr import dot_leaders
+    from newspaper_ocr.recognizers.server import ServerReader
+    server = ServerReader.of(PROFILE.with_(dot_leaders=True), a.url)
+    fill, done = dot_leaders.fill, []
+
+    def noted(first, second):
+        out = fill(first, second)
+        done.append((first, second, out))
+        return out
+    dot_leaders.fill = noted
+    sent, post = [0], server._post
+    server._post = lambda body: (sent.__setitem__(0, sent[0] + 1), post(body))[1]
+    cases = [json.loads(ln) for ln in open(a.out / "cases.jsonl")][:a.limit]
+    with open(a.out / "fixed.jsonl", "w") as f, open(a.out / "fixed-regions.jsonl", "w") as g:
+        for c in cases:                                    # a region at a time, so a fill is known to be its
+            done.clear()
+            got = server.read_all([base64.b64decode(c["jpeg"])], scales=[c["scale"]], max_error_share=1)[0]
+            g.write(json.dumps(dict({k: c[k] for k in ("key", "region", "bbox", "image", "text", "why")}, now=got.text,
+                                    flags=got.flags), ensure_ascii=False) + "\n")
+            for first, second, (after, n) in done:
+                f.write(json.dumps(dict({k: c[k] for k in ("key", "region", "bbox", "image")}, before=first, second=second,
+                                        after=after, added=n), ensure_ascii=False) + "\n")
+    print(sent[0], "requests for", len(cases), "regions")
+    fixed(a)
+
+
+def fixed(a):
+    rs = [json.loads(ln) for ln in open(a.out / "fixed.jsonl")]
+    took = [r for r in rs if r["added"]]
+    print(len(rs), "bands read without their dots;", len(took), "filled, on", len({r["key"] for r in took}), "pages;",
+          sum(r["added"] for r in took), "words added")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="do", required=True)
-    for name, fn in dict(collect=collect, read=read, report=report).items():
+    for name, fn in dict(collect=collect, read=read, report=report, offline=offline, fix=fix).items():
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         if name == "collect":
