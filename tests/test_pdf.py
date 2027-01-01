@@ -158,8 +158,9 @@ def test_a_16_bit_scan_in_a_pdf_keeps_its_greys(tmp_path):
 
 
 @pytest.mark.parametrize("sharper", [1, 2])
-def test_clear_paper_in_a_pdf_is_white(tmp_path, sharper):
+def test_clear_paper_in_a_pdf_is_white(tmp_path, monkeypatch, sharper):
     """The stored colour is black all over; only the mask says where the ink is."""
+    monkeypatch.setattr(pdf, "DEFAULT_DPI", 72)                # so that it comes out in the mask's own pixels
     import numpy as np
     alpha = np.zeros((400 * sharper, 300 * sharper), np.uint8)
     alpha[100 * sharper:200 * sharper] = 255
