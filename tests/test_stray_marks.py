@@ -10,7 +10,7 @@ from PIL import Image
 from newspaper_ocr import print_size
 from newspaper_ocr.models import BBox, PageLayout, ReadWord, Region
 from newspaper_ocr.recognizers.tesseract import TesseractRecognizer, set_words
-from newspaper_ocr.stray_marks import _cut, drop_stray_marks
+from newspaper_ocr.stray_marks import cut_words, drop_stray_marks
 
 TEXT = ["the council met on monday", "and heard seven reports from", "members of the committee on",
         "roads and bridges near town"]
@@ -128,11 +128,11 @@ def test_text_that_is_no_longer_tesseracts_words_is_left_alone():
 ])
 def test_cutting_a_word_leaves_the_rest_as_tesseract_wrote_it(text, marks, left):
     i = text.index(marks)
-    assert _cut(text, [(i, i + len(marks))]) == left
+    assert cut_words(text, [(i, i + len(marks))]) == left
 
 
 def test_two_marks_in_a_row_leave_one_space():
-    assert _cut("one | | two", [(4, 5), (6, 7)]) == "one two"
+    assert cut_words("one | | two", [(4, 5), (6, 7)]) == "one two"
 
 
 def test_a_word_too_faint_for_the_ink_mask_is_kept():
@@ -178,6 +178,75 @@ def test_a_grey_scan_goes_in_grey():
     r.image = r.image.convert("RGB")                          # as the pipeline loads every page
     crop, _ = region_input(r, "eng", False)
     assert np.array_equal(crop, _print(1))
+
+
+def _picture(*words):
+    """A page with plenty of text about a town council, and a picture read as *words* ((text, confidence), ...)."""
+    from newspaper_ocr import Pipeline
+    copy = Region(bbox=BBox(0, 0, 10, 10), image=None, label="text", text="the town council met on monday " * 20)
+    r = Region(bbox=BBox(0, 0, 300, 200), image=None, label="image", text=" ".join(t for t, _ in words),
+               confidence=0.9)
+    r.read_words = [ReadWord((0, 0, 9, 9), t, c, (1, 1, 1)) for t, c in words]
+    layout = PageLayout(image=Image.new("L", (300, 200)), regions=[copy, r])
+    return Pipeline._filter_picture_text(Pipeline.__new__(Pipeline), layout).regions[1]
+
+
+def test_short_scraps_in_a_picture_are_blanked():
+    r = _picture(("Ae", 30), ("ee", 90), ("wes", 20), ("a", 95))
+    assert r.text == "" and r.read_words == [] and r.text_primary == "Ae ee wes a"
+
+
+def test_an_ad_keeps_its_copy_and_what_tesseract_was_sure_of():
+    """One known word in twenty is enough, which the 30% rule was not content with."""
+    r = _picture(("CASTORIA", 92), ("$75.00", 80), ("Wm", 20), ("Kidney", 88), ("town", 10), ("Druggist", 75))
+    assert r.text == "CASTORIA $75.00 Kidney town Druggist"
+    assert [w.text for w in r.read_words] == r.text.split()
+
+
+@pytest.mark.parametrize("words", [("שלום", "עולם"), ("Москва", "сегодня"), ("été",)])
+def test_a_picture_in_another_script_is_left_alone(words):
+    assert _picture(*[(w, 30) for w in words]).text == " ".join(words)
+
+
+@pytest.mark.parametrize("unknown, text", [(19, "town" + " Xyz" * 19), (20, "")])     # 5% known, and just under
+def test_the_share_of_known_words_is_counted_by_box(unknown, text):
+    assert _picture(("town", 90), *[("Xyz", 90)] * unknown).text == text
+
+
+def test_confidence_fifty_is_enough():
+    assert _picture(("town", 90), ("Xyz", 50), ("Xyw", 49.9)).text == "town Xyz"
+
+
+def test_a_price_alone_goes():
+    r = _picture(("$1.99", 99))
+    assert r.text == "" and r.confidence == 0.0
+
+
+def test_lines_are_made_again_from_the_words_that_stay():
+    """hOCR prints lines: it must show neither the words that went nor lose the ones kept."""
+    from newspaper_ocr import Pipeline
+    from newspaper_ocr.formatters.hocr import HocrFormatter
+    from newspaper_ocr.models import Line
+    copy = Region(bbox=BBox(0, 0, 10, 10), image=None, label="text", text="the town council met on monday " * 20)
+    r = Region(bbox=BBox(0, 0, 300, 200), image=None, label="image", text="SALE xyz\nqq\nAcme town", confidence=0.9)
+    r.read_words = [ReadWord((10.5, 5, 40.2, 15), "SALE", 90, (1, 1, 1)), ReadWord((50, 5, 70, 15), "xyz", 9, (1, 1, 1)),
+                    ReadWord((10, 20, 20, 30), "qq", 9, (1, 1, 2)), ReadWord((10, 40, 40, 50), "Acme", 90, (1, 1, 3)),
+                    ReadWord((50, 40, 80, 50.5), "town", 20, (1, 1, 3))]
+    r.lines = [Line(bbox=BBox(0, 0, 9, 9), image=None, text=t) for t in r.text.split("\n")]
+    layout = PageLayout(image=Image.new("L", (300, 200)), regions=[copy, r], width=300, height=200)
+    Pipeline._filter_picture_text(Pipeline.__new__(Pipeline), layout)
+    assert r.text == "SALE\nAcme town"
+    assert [(ln.text, ln.bbox.to_tuple()) for ln in r.lines] == [("SALE", (10, 5, 41, 15)), ("Acme town", (10, 40, 80, 51))]
+    hocr = HocrFormatter().format(layout)
+    assert "SALE" in hocr and "Acme" in hocr and "xyz" not in hocr
+
+
+def test_a_picture_read_without_word_boxes_keeps_the_old_rule():
+    from newspaper_ocr import Pipeline
+    copy = Region(bbox=BBox(0, 0, 10, 10), image=None, label="text", text="the town council met on monday " * 20)
+    r = Region(bbox=BBox(0, 0, 9, 9), image=None, label="image", text="Ae wes")
+    layout = PageLayout(image=Image.new("L", (30, 20)), regions=[copy, r])
+    assert Pipeline._filter_picture_text(Pipeline.__new__(Pipeline), layout).regions[1].text == "Ae wes"   # too short to judge
 
 
 def test_a_nested_picture_is_filtered_on_its_page():

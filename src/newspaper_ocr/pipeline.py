@@ -1,10 +1,12 @@
 from __future__ import annotations
+
+import math
 import re
 from pathlib import Path
 from typing import Callable
 from PIL import Image
 from newspaper_ocr import chunking
-from newspaper_ocr.models import BBox, Region, PageLayout
+from newspaper_ocr.models import BBox, Line, PageLayout, Region
 from newspaper_ocr.page_image import to_rgb
 from newspaper_ocr.labels import FORMULA, FURNITURE, NOISE, PICTURE, TITLE, labels_with
 from newspaper_ocr.detectors.base import Detector
@@ -488,6 +490,11 @@ class Pipeline:
     #: A picture read is kept when at least this share of its words (3+
     #: letters) also occur in the page's other regions.
     PICTURE_TEXT_MIN_SHARED = 0.3
+    #: With Tesseract's word boxes: a read with a smaller share of boxes holding
+    #: such a word is blanked, and a box without one is kept only from this
+    #: confidence (0-100).
+    PICTURE_KNOWN_SHARE = 0.05
+    PICTURE_SURE = 50.0
     #: Too few words to judge: a read with fewer is kept (a short heading, a
     #: brand name, non-Latin text), and so is every read on a page with too
     #: little text outside its pictures to compare against.
@@ -506,8 +513,15 @@ class Pipeline:
         with the rest of the page and the real ones at least 33%, and dropping
         the noise was worth +0.0056 overall with DocLayout + Tesseract
         (issue #55).  The original read is kept in ``text_primary``.
+
+        A read with Tesseract's word boxes is judged more closely.  Most scraps
+        are too short for that rule, and it blanked whole ads for their names and
+        prices.  The read is blanked when under ``PICTURE_KNOWN_SHARE`` of its
+        words occur elsewhere on the page; otherwise the words that don't are
+        dropped one by one where Tesseract was unsure of them.
         """
         from newspaper_ocr.labels import PICTURE_LABELS
+        from newspaper_ocr.stray_marks import cut_words, word_spans
         pics = [r for r in layout.regions if r.label in PICTURE_LABELS and (r.text or "").strip()]
         if not pics:
             return layout
@@ -517,6 +531,30 @@ class Pipeline:
             return layout
         vocab = set(page_words)
         for r in pics:
+            spans = word_spans(r.text, r.read_words) if r.read_words else None
+            if spans:
+                letters = [c for c in r.text if c.isalpha()]
+                if sum(not c.isascii() for c in letters) > len(letters) / 2:
+                    continue                            # a script the page's a-z words can't vouch for
+                known = [any(t in vocab for t in self._WORD3.findall(w.text.lower())) for w in r.read_words]
+                few = sum(known) < self.PICTURE_KNOWN_SHARE * len(known)
+                keep = [not few and (k or w.confidence >= self.PICTURE_SURE) for k, w in zip(known, r.read_words)]
+                if not all(keep):
+                    r.text_primary = r.text_primary or r.text
+                    r.text = cut_words(r.text, [s for s, k in zip(spans, keep) if not k])
+                    r.read_words = [w for w, k in zip(r.read_words, keep) if k]
+                    if r.lines:                         # they still hold the words that went
+                        rows: dict = {}
+                        for w in r.read_words:
+                            rows.setdefault(w.line, []).append(w)
+                        r.lines = [Line(bbox=BBox(int(min(w.box[0] for w in ws)), int(min(w.box[1] for w in ws)),
+                                                  math.ceil(max(w.box[2] for w in ws)),
+                                                  math.ceil(max(w.box[3] for w in ws))),
+                                        image=None, text=" ".join(w.text for w in ws), confidence=r.confidence)
+                                   for ws in rows.values()]
+                    if not r.text:
+                        r.confidence = 0.0
+                continue
             words = self._WORD3.findall(r.text.lower())
             if len(words) < self.PICTURE_TEXT_MIN_WORDS:
                 continue
