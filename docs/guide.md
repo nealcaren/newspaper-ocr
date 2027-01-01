@@ -985,13 +985,12 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
 
-**Dot leaders.** GLM-OCR can get stuck writing a table's dots ("Richmond . . . . . ."), and the loop guard then cuts the
-table there ("Richmond . ."). With `--dot-leaders` (off in the named profiles) a band stuck that way, and that the 250-px
-strips don't save, is read once more with its leaders painted out, and the rows lost at the cut are put in from that read.
-Only the cut's own dots change in what was read first. Nothing is added where the lines around the cut can't be found in the
-second read, where the dots are too far apart to be seen as a leader, or where the second read gets stuck too. Such regions
-carry the flag `leaders`, and `repetition` too where a cut is left. Check their figures before using them: fractions in
-dense stock tables come out wrong most often.
+**Tables cut at their dots.** GLM-OCR can get stuck writing a table's dot leaders ("Richmond . . . . . ."), and the loop
+guard then cuts the table there ("Richmond . ."). With `--enlarge-stuck` (off in the named profiles) a band stuck that way,
+and that the 250-px strips don't read cleanly, is read once more at twice the size. That read replaces the cut one if it
+doesn't loop, has at least half as many words again, keeps 80% of the cut read's words and has no fewer figures; otherwise the
+cut read stays. Such regions carry the flag `enlarged`. It has no effect on crops already enlarged (`--scale 2`). Don't use
+it on faint lists of names and amounts (the Negro World's donation lists): amounts came loose from their names there.
 
 **Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
 else on the CPU), with the same crops, bands, reply caps and re-reads:

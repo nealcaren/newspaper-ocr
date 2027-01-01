@@ -20,7 +20,7 @@ SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_me
 
 #: Settings recorded only where they are on, or changed.
 ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s",
-         "dot_leaders")
+         "enlarge_stuck")
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class Profile:
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
     long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
-    dot_leaders: bool = False                   # rows lost where the model stuck on dot leaders read again without them
+    enlarge_stuck: bool = False                 # where the model stuck on a table's dots, a second read at twice the size
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):

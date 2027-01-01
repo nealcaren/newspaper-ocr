@@ -14,17 +14,17 @@ them at once against an OpenAI-compatible server (GLM-OCR on vLLM: ``"Text Recog
   strips (250, overlapping 30): lists (tax sales, prices, directories) often look like loops, and the old
   ``has_repetition`` cut 60-66% of list reads that weren't loops.  Only a strip that still loops is cut.  A band too
   short to split, or whose re-read fails or comes back empty, keeps its first read, cut.
-- **Dot leaders.**  With *dot_leaders*, a band that loops on dots and that the strips don't save is read once more with its
-  leaders painted out, and the rows the first read lost are put in from that read (:mod:`~newspaper_ocr.dot_leaders`).
+- **Dot leaders.**  With *enlarge_stuck*, a band that loops on a table's dots, and that the strips don't read cleanly, is
+  read once more at twice the size, and that read taken whole where it is clearly the fuller one
+  (:mod:`~newspaper_ocr.stuck_reads`).  Only crops read at their own size (*scale* 1): at 2x few get stuck.
 - **Enlargement.**  With *scale* > 1, each crop is enlarged that many times (Lanczos) before it is read, and bands are
   measured in enlarged px.  Dangerous Press print is ~6 px tall: GLM-OCR invents fluent text on it at 1x and rarely
   at 2x (type F1 against silver 0.803 -> 0.829 on 47 pages).
 
 Each region gets its text and *flags*, one per band that needed attention: ``error:<band>`` (the read failed),
 ``reread:<band>`` (it looped and the strips read cleanly), ``repetition:<band>`` (still looping: cut),
-``truncated:<band>`` (a strip or read hit the token limit), ``leaders:<band>`` (rows lost to a loop of dots put back;
-with ``repetition:<band>`` too where a cut is left).
-:func:`implausible` is the test for invented text.
+``truncated:<band>`` (a strip or read hit the token limit), ``enlarged:<band>`` (stuck on dots, and read at twice the
+size instead).  :func:`implausible` is the test for invented text.
 
 - **Doubt.**  With *unsure* set, the server is asked how likely each token was, and a region's :attr:`Read.doubt` is that
   of its least sure 10 words in a row (:func:`least_sure`); over *unsure* it is flagged ``unsure``.  A damaged spot that
@@ -48,6 +48,7 @@ from PIL import Image, ImageDraw
 
 from newspaper_ocr import line_gaps
 from newspaper_ocr import repetition as rep
+from newspaper_ocr import stuck_reads
 from newspaper_ocr.chunking import chunk_spans, merge_chunk_texts
 from newspaper_ocr.crops import PAD, crop_jpeg, jpeg_bytes  # noqa: F401 - the first two re-exported
 from newspaper_ocr.markup import strip_code_fences, to_plain
@@ -145,7 +146,7 @@ class CropReader:
 
     def __init__(self, prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, plain: bool = False,
-                 max_error_share: float = 0.05, unsure: float = 0.0, dot_leaders: bool = False):
+                 max_error_share: float = 0.05, unsure: float = 0.0, enlarge_stuck: bool = False):
         if scale < 1 or int(scale) != scale:
             raise ValueError(f"scale must be a whole number >= 1; got {scale!r}")
         if not (band > overlap >= 0 and small > small_overlap >= 0):
@@ -153,7 +154,7 @@ class CropReader:
         self.prompt, self.scale = prompt, int(scale)
         self.band, self.overlap, self.small, self.small_overlap = band, overlap, small, small_overlap
         self.concurrency, self.plain = concurrency, plain
-        self.max_error_share, self.unsure, self.dot_leaders = max_error_share, unsure, dot_leaders
+        self.max_error_share, self.unsure, self.enlarge_stuck = max_error_share, unsure, enlarge_stuck
         self._doubts = threading.local()                   # .seen: least_sure of each request of the band being read
 
     @staticmethod
@@ -162,7 +163,7 @@ class CropReader:
         page brings its own)."""
         return dict(prompt=profile.prompt, scale=1 if profile.scale == "auto" else profile.scale, band=profile.band,
                     overlap=profile.overlap, small=profile.small, small_overlap=profile.small_overlap,
-                    dot_leaders=profile.dot_leaders)
+                    enlarge_stuck=profile.enlarge_stuck)
 
     def _request(self, jpeg: bytes, max_tokens: int) -> tuple[str, str | None]:
         """One image read once: (text, why it stopped: "stop", "length" at *max_tokens*, or "error: ...")."""
@@ -233,25 +234,22 @@ class CropReader:
     def _reread_band(self, crop: bytes, span, scale):
         return self.strip_reread(self.band_jpeg(crop, span, scale), scale)
 
-    def _without_leaders(self, crop: bytes, span, scale) -> str | None:
-        """A band read with its dot leaders painted out (found before it is enlarged); None where it has none, where that
-        read fails or loops too, or on any error: the first read then stands."""
-        from newspaper_ocr import dot_leaders
-        k = self.scale if scale is None else scale
+    def _read_enlarged(self, crop: bytes, span) -> str | None:
+        """A band read at twice its size, in as many bands as that takes; None where one of them fails, loops, hits the
+        limit or holds more text than print could, and on any error: the first read then stands."""
         try:
-            img, gone = dot_leaders.paint_out(Image.open(io.BytesIO(self.band_jpeg(crop, span, 1))))
-            if not gone:
-                return None
-            size = img.size
-            if k > 1:
-                img = img.resize((img.width * k, img.height * k), Image.LANCZOS)
-            text, finish = self.read(jpeg_bytes(img, 92), scale)
-            text = self.clean(text)
-            if finish not in ("stop", None) or rep.is_runaway(text) or implausible(text, (0, 0, *size), pad=0):
-                return None
-            return text
+            band = self.band_jpeg(crop, span, 1)
+            spans, texts = self.spans(band, 2), []
+            for s in spans:
+                text, finish = self.read(self.band_jpeg(band, s, 2), 2)
+                text = self.clean(text)
+                if finish not in ("stop", None) or rep.is_runaway(text):
+                    return None
+                texts.append(text)
+            text = texts[0] if len(texts) == 1 else self._join(spans, texts, [])
+            return None if implausible(text, (0, 0, *Image.open(io.BytesIO(band)).size), pad=0) else text
         except Exception as e:  # noqa: BLE001
-            logger.warning("dot leaders: a band was not read again (%s: %s)", type(e).__name__, e)
+            logger.warning("a band stuck on dots was not read again (%s: %s)", type(e).__name__, e)
             return None
 
     def strip_reread(self, jpeg: bytes, scale: int | None = None):
@@ -307,7 +305,6 @@ class CropReader:
                     keys.append((i, j))
                     futs.append(ex.submit(self._with_doubt, self._read_band, c, span, k))
                     kept[i, j] = (c, span, k)
-            from newspaper_ocr import dot_leaders
             texts, flags, retry, doubt, on_dots = {}, [[] for _ in crops], {}, {}, {}
             for k, f in zip(keys, futs):
                 (text, finish), doubt[k] = f.result()
@@ -315,8 +312,8 @@ class CropReader:
                 if finish and finish.startswith("error"):
                     flags[k[0]].append(f"error:{k[1]}")
                 elif rep.is_runaway(text, hit_limit=finish == "length"):
-                    if self.dot_leaders and dot_leaders.stuck(text):
-                        on_dots[k] = kept[k]
+                    if self.enlarge_stuck and kept[k][2] == 1 and stuck_reads.stuck(text):
+                        on_dots[k] = kept[k][:2]
                     retry[k] = ex.submit(self._with_doubt, self._reread_band, *kept.pop(k))
                     text = rep.truncate_runaway(text)           # kept if the band can't be re-read
                 elif finish == "length":
@@ -326,7 +323,7 @@ class CropReader:
             for k, f in retry.items():
                 res, again = f.result()
                 if k in on_dots and res is not None and res[1] == "ok":
-                    del on_dots[k]                          # the strips read it
+                    del on_dots[k]                         # the strips read it
                 if res is None or res[1] in ("error", "empty"):
                     if res is not None and res[1] == "error":
                         flags[k[0]].append(f"error:{k[1]}")
@@ -336,15 +333,12 @@ class CropReader:
                 flags[k[0]].append(f"repetition:{k[1]}" if status == "loop" else f"reread:{k[1]}")
                 if status == "length":
                     flags[k[0]].append(f"truncated:{k[1]}")
-            on_dots = {k: ex.submit(self._with_doubt, self._without_leaders, *v) for k, v in on_dots.items()}
-            for k, f in on_dots.items():
+            on_dots = {k: ex.submit(self._with_doubt, self._read_enlarged, *v) for k, v in on_dots.items()}
+            for (i, j), f in on_dots.items():
                 second, again = f.result()
-                texts[k], added, left = dot_leaders.fill(texts[k], second) if second else (texts[k], 0, 1)
-                if added:
-                    flags[k[0]].append(f"leaders:{k[1]}")
-                    if not left and f"repetition:{k[1]}" in flags[k[0]]:       # cut nowhere else, as far as can be told
-                        flags[k[0]].remove(f"repetition:{k[1]}")
-                    doubt[k] = max((d for d in (doubt[k], again) if d is not None), default=None)
+                if second and stuck_reads.better(texts[i, j], second):
+                    texts[i, j], doubt[i, j] = second, again
+                    flags[i] = [x for x in flags[i] if not x.endswith(f":{j}")] + [f"enlarged:{j}"]   # of the read that went
             share = self.max_error_share if max_error_share is None else max_error_share
             n_err = sum(1 for fl in flags for f in fl if f.startswith("error"))
             if n_err > share * max(1, len(keys)):
@@ -368,9 +362,9 @@ class ServerReader(CropReader):
     def __init__(self, url: str = "http://localhost:8000/v1", model: str = "glm-ocr",
                  prompt: str = "Text Recognition:", scale: int = 1, band: int = 1000, overlap: int = 60,
                  small: int = 250, small_overlap: int = 30, concurrency: int = 192, timeout: float = 300,
-                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0, dot_leaders: bool = False):
+                 plain: bool = False, max_error_share: float = 0.05, unsure: float = 0.0, enlarge_stuck: bool = False):
         super().__init__(prompt, scale, band, overlap, small, small_overlap, concurrency, plain, max_error_share, unsure,
-                         dot_leaders)
+                         enlarge_stuck)
         self.url = url.rstrip("/") + "/chat/completions"
         self.model, self.timeout = model, timeout
         self._count = threading.Lock()
