@@ -1,8 +1,8 @@
 """Run an end-to-end document OCR model whole-page on the NewsBench corpus.
 
 No newspaper-ocr harness here: each model gets the raw full page and does
-whatever layout handling it has built in. This is the "End-to-end document
-models, whole-page" table in the newspaper-ocr README, the baseline the
+whatever layout handling it has built in. These are the whole-page
+models in docs/benchmarks.md, the baseline the
 detect -> region -> reading-order harness is compared against.
 
 Models (``--model``):

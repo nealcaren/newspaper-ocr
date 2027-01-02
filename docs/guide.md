@@ -1,8 +1,8 @@
 # newspaper-ocr — detailed guide
 
 Full reference for the three-phase pipeline, every backend, and the output
-formats. The [README](../README.md) covers install, quick start, and which
-detector/recognizer to pick; this page has the rest.
+formats. The [README](../README.md) covers install, first pages and
+collections, [benchmarks.md](benchmarks.md) has the scores, and this page has the rest.
 
 ## PDF Input
 
@@ -75,12 +75,12 @@ newspaper layout post-processing.
 | `doclayout_yolo` **(recommended)** | Regions only (10 categories) | varies | Newspapers/broadsheets; region-level OCR — best accuracy (DocLayout-YOLO, 1280px checkpoint) |
 | `paddlex` | Regions only (20 categories) | varies | Newspapers/broadsheets; region-level OCR, detailed layout analysis |
 | `as_yolo` | Regions + lines | ~2.5s/page on CPU (1 thread); ~0.1s on a GPU | Line-level OCR (Tesseract, EffOCR); Chronicling America-like pages (see below) |
-| `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer for the best NewsBench score. CUDA GPU; `[mineru]` extra |
+| `mineru` | Regions, **in reading order** | varies (GPU) | MinerU2.5 layout; pair with `hole_fill_detector` and the `mineru` recognizer (see [benchmarks.md](benchmarks.md)). CUDA GPU; `[mineru]` extra |
 
 The default is **`detector="auto"`**, which prefers `doclayout_yolo` when it is
 installed, then `paddlex`, and otherwise falls back to `as_yolo` (with a warning).
 The **detector — not the recognizer — is the dominant factor** on dense newspaper
-pages (see the results table in the [README](../README.md)). DocLayout-YOLO
+pages (see the older results in [benchmarks.md](benchmarks.md)). DocLayout-YOLO
 proposes finer, more complete regions, so it needs no residual recovery — but it
 makes more recognizer calls (≈2× slower). Install the recommended detector with
 `pip install "newspaper-ocr[doclayout]"` (or `[paddlex]`).
@@ -404,7 +404,7 @@ The package ships two Tesseract models for historical newspapers. Neither is the
 pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
 
-On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
+Measured on a development version, shortly before 0.17.0, on the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
 
 | Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
 |-------|---------|-------|--------|-------|----------------------|
@@ -413,7 +413,7 @@ On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
 | `news_combo_fast` (1.5 MB) | .962 | .938 | 0.96% | **0.62%** | 35.3% |
 
 Overall, `news_alto_fast` and `eng` are nearly tied; `news_alto_fast` has a higher bag-of-words F1 (bowF1) and misses less.
-It isn't comparable with the README's older table of 15 pages. The pages were read at commit 866a26f with this model
+It isn't comparable with the older table of 15 pages in [benchmarks.md](benchmarks.md). The pages were read at commit 866a26f with this model
 added and its stray-mark cutoff set to 101, as it is now, and scored against NewsBench 3818351. To repeat it, from
 `benchmarks/regression`:
 
@@ -887,7 +887,7 @@ ornament; cleanup flattens it but cannot tell it was invented.
 
 ### Spell Correction
 
-Optional SymSpell-based correction (`spell_check=True`):
+Optional SymSpell-based correction (`spell_check=True`), which needs `pip install symspellpy`:
 
 - Corrects words not found in dictionary (edit distance ≤ 2)
 - Preserves capitalization, punctuation, numbers, abbreviations

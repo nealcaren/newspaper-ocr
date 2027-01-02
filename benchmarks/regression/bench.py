@@ -14,7 +14,7 @@ baseline run of ``main``. Two subcommands:
 Scores
 ------
 ``overall`` (1 - CER) and ``bowF1`` come from NewsBench's own ``score.py``, so the
-numbers match the README. Three span measures say *what kind* of error moved,
+numbers match docs/benchmarks.md. Three span measures say *what kind* of error moved,
 in word tokens (lowercase alphanumeric, NewsBench's tokenizer):
 
 * ``miss``  — gold tokens in a run of at least ``SPAN`` tokens that the output

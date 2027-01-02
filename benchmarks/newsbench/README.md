@@ -1,6 +1,6 @@
 # End-to-end document models on NewsBench
 
-Runs for the README's **"End-to-end document models, whole-page"** table: each model
+Runs for the table of whole-page models in [docs/benchmarks.md](../../docs/benchmarks.md): each model
 gets the raw full newspaper page with no newspaper-ocr harness, and does whatever layout
 handling it has built in. The question is how far a model gets on a dense multi-column page
 on its own, compared with the detect → region → reading-order harness.
