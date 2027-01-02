@@ -1,28 +1,29 @@
 # Scores on NewsBench
 
 [NewsBench](https://github.com/nealcaren/newsbench) is a set of dense, multi-column historical newspaper pages with
-reference texts. `overall` is 1 − the character error rate, so it counts reading order; `bowF1` compares the words in any
-order. Higher is better.
+reference texts. `overall` is 1 − the character error rate, averaged over the pages, so it counts reading order.
+`bowF1` compares the words in any order. Higher is better for both.
 
 Some of the profile's rules were found by looking at NewsBench pages, so its scores may flatter it. A pair of very dense
 pages decides many of the differences below.
 
 ## Current: 19 pages
 
-Scored against NewsBench `3818351`, one run each.
+One run each. The 0.17.0 scores use NewsBench `3818351`; most come from run files that aren't in this repository.
 
 | Setup | Measured | overall | bowF1 |
 |:---|:---|:---:|:---:|
-| DocLayout-YOLO + GLM-OCR on vLLM (`--backend glm-ocr-old`, in 0.17 only) | 0.17.0 | 0.990 | 0.992 |
+| DocLayout-YOLO + GLM-OCR on vLLM (`doclayout-glm-vllm` in [the regression benchmark](../benchmarks/regression/)) | 0.17.0 | 0.990 | 0.992 |
 | `--backend glm-ocr`, the same as `--profile newsprint-2026` | 0.17.0 | 0.988 | 0.990 |
 | DocLayout-YOLO + Tesseract, `news_alto_fast` | 0.17.0 | 0.972 | 0.958 |
 | MinerU2.5 on vLLM + DocLayout-YOLO hole fill | December 2026, `715481e` | 0.972 | 0.979 |
 | DocLayout-YOLO + Tesseract, `eng` | 0.17.0 | 0.971 | 0.942 |
 
-MinerU was not scored again for 0.17.0. The profile has the lower NewsBench score of the two GLM-OCR setups, but it left
-out fewer printed words on 47 Dangerous Press pages.
+MinerU was not scored again for 0.17.0, and its reference version isn't recorded. The profile has the lower NewsBench score of the two GLM-OCR setups, but it left
+out fewer printed words on 47 Dangerous Press pages (3,023 against 5,203 of 128,375; an unpublished comparison).
 
-**Models that read a whole page by themselves**, without newspaper-ocr, rescored in January 2027 on the same 19 pages:
+**Models that read a page by themselves**, without newspaper-ocr, rescored in January 2027 on the same 19 pages
+(unpublished):
 
 | Model | overall |
 |:---|:---:|
@@ -36,10 +37,13 @@ out fewer printed words on 47 Dangerous Press pages.
 PaddleOCR-VL and MiniCPM-OCR find the layout first, as newspaper-ocr does. Most of the distance between these models comes
 from the two densest pages, about 10,000 words each, where some whole-page models leave out a large part of the text.
 
+This replaces an earlier table of 15 pages, which gave OvisOCR2 -0.230, dots.ocr 0.533, TeleOCR -0.322 and MinerU2.5 0.966.
+OvisOCR2 scored far higher when it was run and scored again. dots.ocr and TeleOCR were not.
+
 ## Older: 15 pages, versions 0.6 to 0.10
 
 Kept for comparing setups with each other. **Don't compare these with the table above**: the pages, the reference texts
-and the code have all changed.
+and the code have all changed. This is a selection.
 
 | Detector | Recognizer | newspaper-ocr | overall | cased | bowF1 | $/100pg |
 |:---|:---|:---:|:---:|:---:|:---:|:---:|
@@ -59,7 +63,8 @@ and the code have all changed.
 | none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
 | AS-YOLO | Tesseract | 0.8.1 | 0.620 | 0.602 | 0.706 | $0.00 |
 
-`$/100pg` is API spend; $0 is local. What these runs showed:
+`cased` is the overall score with capitals and punctuation counted. `$/100pg` is API spend; $0 is local. Versions 0.8.1 to
+0.10.0 ran on an L40S GPU, 0.6.0 and 0.7.0 on a Mac and hosted APIs. What these runs showed:
 
 - **Layout detection pays on dense pages.** Tesseract went from 0.677 on whole pages to 0.919 with layout detection, and
   Gemini-flash-lite from 0.820 to 0.936.
@@ -70,7 +75,8 @@ and the code have all changed.
 
 ### Hosted models
 
-The same model given the whole page in one call, or read region by region through newspaper-ocr with DocLayout-YOLO:
+The same model given the whole page in one call, or read region by region through newspaper-ocr with DocLayout-YOLO. The cost is
+for the second way:
 
 | Recognizer | whole page | + newspaper-ocr | Δ | $/100pg |
 |:---|:---:|:---:|:---:|:---:|
@@ -84,7 +90,7 @@ The same model given the whole page in one call, or read region by region throug
 ## MinerU with DocLayout-YOLO hole fill
 
 MinerU2.5 finds its own layout and reading order, but misses some blocks. DocLayout-YOLO adds only the inked boxes MinerU
-missed, and MinerU reads everything. It needs an NVIDIA GPU.
+missed, and MinerU reads everything. Use an NVIDIA GPU: it also runs on a Mac or a CPU, but far too slowly to be practical.
 
 ```bash
 pip install "newspaper-ocr[mineru,doclayout]"
@@ -95,7 +101,7 @@ newspaper-ocr page.jpg --detector mineru --hole-fill-detector doclayout_yolo --b
 Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
 ```
 
-On the older 15 pages:
+On the older 15 pages (`miss%` is the share of words left out):
 
 | System | overall | cased | bowF1 | miss% | $/100pg |
 |:---|:---:|:---:|:---:|:---:|:---:|

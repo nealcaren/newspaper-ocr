@@ -1,8 +1,8 @@
 # newspaper-ocr — detailed guide
 
 Full reference for the three-phase pipeline, every backend, and the output
-formats. The [README](../README.md) covers install, quick start, and which
-detector/recognizer to pick; this page has the rest.
+formats. The [README](../README.md) covers install, first pages and
+collections, [benchmarks.md](benchmarks.md) has the scores, and this page has the rest.
 
 ## PDF Input
 
@@ -404,7 +404,7 @@ The package ships two Tesseract models for historical newspapers. Neither is the
 pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
 
-On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
+Measured on a development version, shortly before 0.17.0, on the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
 
 | Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
 |-------|---------|-------|--------|-------|----------------------|
