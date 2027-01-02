@@ -985,6 +985,17 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
 
+**Tables cut at their dots.** GLM-OCR can get stuck writing a table's dot leaders ("Richmond . . . . . ."; a rule of dashes
+counts too), and the loop guard then cuts the table there ("Richmond . ."). With `--enlarge-stuck` (off in the named
+profiles) a band stuck that way is read once more at twice the size, unless its 250-px strips read cleanly or failed on a
+server error. That read replaces the cut one if it doesn't loop, has at least half as many words again (and five more),
+keeps 80% of the cut read's words and has as many figures; otherwise the cut read stays. It also stays if any part of the
+second read fails, comes back empty or cut short, or holds more text than its size could. Such regions carry the flag
+`enlarged`. Nothing checks that the figures are right or beside the right names: on 714 test pages about 3% of the words it
+added were wrong, repeated or out of place (judged by Claude against the scans). It is for papers full of tables: on
+ordinary pages it added under 0.02% of the words. Don't use it on faint lists of names and amounts (the Negro World's
+donation lists), where amounts came loose from their names. It has no effect on crops already enlarged (`--scale 2`).
+
 **Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
 else on the CPU), with the same crops, bands, reply caps and re-reads:
 
