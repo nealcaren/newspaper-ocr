@@ -1,0 +1,108 @@
+"""The scripts of the Library of Congress run (examples/loc_run)."""
+import io, os, subprocess, sys
+from pathlib import Path
+import pyarrow as pa, pyarrow.parquet as pq, pytest
+from PIL import Image
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1] / "examples/loc_run")]
+import prepare_images as P, pack_text as K
+from test_verify import _write
+from newspaper_ocr import workqueue as W
+from newspaper_ocr.runner import parquet_rels
+
+SCHEMA = pa.schema([("key", pa.string()), ("lccn", pa.string()), ("date", pa.string()), ("batch", pa.string()), ("width", pa.int32()), ("height", pa.int32()),
+                    ("image", pa.struct([("bytes", pa.binary()), ("path", pa.string())]))], metadata={"huggingface": "{}"})
+
+def jpg(shade, size=(40, 60)):
+    b = io.BytesIO(); Image.new("L", size, shade).save(b, "JPEG"); return b.getvalue()
+
+def put(src, year, state, batch, keys, n=0, data=None, size=(40, 60)):
+    p = src / f"data/year={year}/state={state}/{batch}-{n:05d}.parquet"; p.parent.mkdir(parents=True, exist_ok=True)
+    rows = [dict(key=k, lccn="sn1", date=f"{year}-01-02", batch=batch, width=size[0], height=size[1],
+                 image=dict(bytes=data if data is not None else jpg(i * 7 % 255, size), path=f"{k}.jpg")) for i, k in enumerate(keys)]
+    pq.write_table(pa.Table.from_pylist(rows, schema=SCHEMA), p, row_group_size=7)
+    return p
+
+def manifest(out, name="t"):
+    return pq.read_table(out / f"{name}.manifest.parquet").to_pylist()
+
+def test_prepare(tmp_path):
+    src, out = tmp_path / "src", tmp_path / "out"
+    put(src, 1880, "Texas", "dlc_a_ver01", [f"a{i}" for i in range(50)])
+    put(src, 1880, "Texas", "dlc_a_ver02", [f"a{i}" for i in range(40)])
+    put(src, 1880, "North%20Carolina", "ncu_b_ver01", [f"b{i}" for i in range(30)])
+    put(src, 1880, "Ohio", "ohi_ver01", ["o1"])
+    put(src, 1881, "Texas", "dlc_a_ver02", ["later"])
+    put(src, 1880, "Texas", "bad_ver02", ["x1", "x2"], data=jpg(3)[:200])
+    put(src, 1880, "Texas", "bad_ver01", ["x1"])
+    before = {p: p.read_bytes() for p in src.rglob("*.parquet")}
+    args = [str(src), str(out), "--name", "t", "--year", "1880", "--region", "south", "--pages", "30", "--jobs", "2"]
+    P.main(args)
+    shards = sorted(out.glob("t-*.parquet"))
+    rels = parquet_rels(shards)
+    assert sorted(rels) == sorted(f"sn1/1880-01-02/{k}.jpg" for k in [f"a{i}" for i in range(50)] + [f"b{i}" for i in range(30)] + ["x1"])
+    assert [pq.ParquetFile(s).metadata.num_rows for s in shards] == [27, 27, 27]
+    m = manifest(out)
+    by = lambda k: {(r["batch"], r["status"]) for r in m if r["key"] == k}
+    assert by("a1") == {("dlc_a_ver01", "repeat"), ("dlc_a_ver02", "kept")} and by("a45") == {("dlc_a_ver01", "kept")}
+    assert by("x1") == {("bad_ver02", "unreadable"), ("bad_ver01", "kept")} and by("x2") == {("bad_ver02", "unreadable")}
+    assert {r["state"] for r in m} == {"Texas", "North Carolina"} and len(m) == 123
+    assert pq.ParquetFile(shards[0]).schema_arrow.metadata[b"huggingface"] == b"{}"
+    assert before == {p: p.read_bytes() for p in src.rglob("*.parquet")}
+    # again: goes on; a lost shard is made again the same; a damaged one is refused
+    old = shards[1].read_bytes(); shards[1].unlink(); P.main(args); assert shards[1].read_bytes() == old
+    shards[1].write_bytes(old[:-400])
+    with pytest.raises(RuntimeError, match="move it away"): P.main(args)
+    with pytest.raises(SystemExit): P.main(args[:-4] + ["--pages", "20"])
+    assert not list(out.glob(".*"))
+
+def test_prepare_refuses_a_row_it_cannot_name(tmp_path):
+    p = put(tmp_path / "s", 1880, "Texas", "b_ver01", ["k1", "k2"])
+    t = pq.read_table(p).to_pylist()
+    t[1]["key"], t[1]["lccn"] = "k1", "../up"
+    pq.write_table(pa.Table.from_pylist(t, schema=SCHEMA), p)
+    with pytest.raises(SystemExit, match="no usable"): P.main([str(tmp_path / "s"), str(tmp_path / "o"), "--name", "t"])
+
+def setup(tmp_path, n=4):
+    site, pages = tmp_path / "site", [f"sn1/1880-01-0{i}/p1" for i in range(1, n + 1)]
+    for p in pages: _write(site, p)
+    W.create(tmp_path / "q", {"s-1": [p + ".jpg" for p in pages[:2]], "s-2": [p + ".jpg" for p in pages[2:]]}, settings=[], profile={})
+    q = W.Queue(tmp_path / "q")
+    c = q.claim("read", "s-1", "me"); q.finish("read", c)
+    man = tmp_path / "m.parquet"
+    pq.write_table(pa.Table.from_pylist([dict(page_path=p + ".jpg", key=f"k{i}", lccn="sn1", status="kept", file="f", row=i, error="", shard="s-1", place=i) for i, p in enumerate(pages)]), man)
+    return site, pages, q, man, ["pack", str(tmp_path / "q"), str(site), str(tmp_path / "packed"), "--manifest", str(man), "--jobs", "2"]
+
+def tree(site): return {p.relative_to(site).as_posix(): p.read_bytes() for p in site.rglob("*") if p.is_file()}
+
+def test_pack_remove_unpack(tmp_path):
+    site, pages, q, man, args = setup(tmp_path)
+    before = tree(site)
+    assert K.main(args) == 0 and tree(site) == before                        # nothing goes without --remove
+    f = tmp_path / "packed/s-1.parquet"
+    assert [p.name for p in (tmp_path / "packed").iterdir()] == ["s-1.parquet"]
+    rows = pq.read_table(f).to_pylist()
+    assert [r["key"] for r in rows] == ["k0", "k1"] and rows[0]["site"] == before[pages[0] + ".json"] and "status" not in rows[0]
+    assert K.main(args + ["--remove"]) == 0
+    assert set(tree(site)) == {k for k in before if "01-03" in k or "01-04" in k} and not (site / "sn1/1880-01-01").exists()
+    assert K.main(args + ["--remove"]) == 0                                 # again: nothing to do
+    assert K.main(["unpack", str(f), str(site)]) == 0 and tree(site) == before
+    (site / (pages[0] + ".json")).write_text("{}")
+    with pytest.raises(SystemExit): K.main(["unpack", str(f), str(site)])
+
+def test_a_changed_file_is_not_removed(tmp_path):
+    site, pages, q, man, args = setup(tmp_path)
+    K.main(args)
+    p = site / (pages[1] + ".words.json"); p.write_text(p.read_text() + " ")
+    before = tree(site)
+    assert K.main(args + ["--remove"]) == 1 and tree(site) == before
+    # cut short: one page gone, the other changed -> stays; changed back -> goes
+    for x in (site / "sn1/1880-01-01").iterdir(): x.unlink()
+    before = tree(site)
+    assert K.main(args + ["--remove"]) == 1 and tree(site) == before
+    p.write_text(p.read_text()[:-1]); (site / (pages[1] + ".json")).unlink()
+    assert K.main(args + ["--remove"]) == 0 and not (site / "sn1/1880-01-02").exists()
+
+def test_an_unsound_page_keeps_its_shard_unpacked(tmp_path):
+    site, pages, q, man, args = setup(tmp_path)
+    (site / (pages[0] + ".json")).write_text("{")
+    assert K.main(args + ["--remove"]) == 1 and not list((tmp_path / "packed").iterdir()) and len(tree(site)) == 12
