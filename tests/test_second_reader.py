@@ -253,7 +253,8 @@ def test_a_reading_cut_off_counts_only_if_it_loops(monkeypatch, text, failed):
     monkeypatch.setattr(ServerReader, "_post", lambda self, body: dict(
         choices=[dict(message=dict(content=text), finish_reason="length")]))
     r = S.SecondReader().read_all([buf.getvalue()], max_error_share=1.0)[0]
-    assert r.failed is failed and (failed or r.text.startswith("The council met."))
+    assert (r.flags == ["truncated:0"]) is failed and not r.failed           # the server did answer
+    assert failed or r.text.startswith("The council met.")
 
 
 def test_the_command_says_what_is_wrong(tmp_path):
@@ -270,6 +271,33 @@ def test_the_command_says_what_is_wrong(tmp_path):
     assert r.exit_code == 2 and "unsure" in r.output
 
 
+def test_an_answer_cut_off_is_no_failed_run_but_a_silent_server_is(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import reread
+    site = page(tmp_path)
+    run = lambda *a: CliRunner().invoke(reread, [str(site), "--images", str(tmp_path), *a])
+    r = run("--server", "http://127.0.0.1:9/v1")
+    assert r.exit_code == 1 and "1 failed" in r.output and "didn't answer" in r.output
+    monkeypatch.setattr(ServerReader, "_post", lambda self, body: dict(
+        choices=[dict(message=dict(content="The council met on"), finish_reason="length")]))
+    r = run()
+    assert r.exit_code == 0 and "1 failed" in r.output
+    (site / "p.words.json").unlink()                       # a page left alone
+    assert run().exit_code == 1
+
+
+def test_answers_cut_off_dont_stop_the_run(tmp_path):
+    site = page(tmp_path)
+    for n in range(30):
+        for ext in ("json", "words.json", "alto.xml"):
+            (site / f"q{n}.{ext}").write_text((site / f"p.{ext}").read_text())
+    fake = Fake("")
+    fake.max_error_share = .05
+    fake.read_all = lambda jpegs, *a, **k: [Read("", ["truncated:0"]) for _ in jpegs]
+    n = S.reread_tree(site, tmp_path, fake)
+    assert (n["pages"], n["failed"], n["unanswered"], n["reread"]) == (31, 31, 0, 0)
+
+
 @pytest.mark.parametrize("name", ["mask_owned", "mask_nested"])
 def test_pages_cut_with_a_setting_since_removed_are_refused(name):
     doc = {"pipeline": {"profile": "newsprint-2026", "settings": {name: False}}, "regions": []}
@@ -277,3 +305,52 @@ def test_pages_cut_with_a_setting_since_removed_are_refused(name):
     doc["pipeline"]["settings"][name] = True
     with pytest.raises(ValueError, match=name):
         S._page_profile(doc)
+
+
+def test_pages_without_word_positions_are_an_error_and_not_read(tmp_path):
+    site = page(tmp_path)
+    out = page_outputs(Image.new("RGB", (900, 200), "white"),
+                       [[Region(bbox=BBox(0, 0, 880, 60), image=None, label="article")]],
+                       {(0, 0): Read(GLM, ["unsure"], 1.2)}, None, page_path="p.png",
+                       pipeline=dict(profile="newsprint-2026", settings=dict(unsure=.75, scale=1)))
+    for name, text in (("p.json", json.dumps(out["json"])), ("p.words.json", json.dumps(out["words"])), ("p.alto.xml", out["alto"])):
+        (site / name).write_text(text)
+    fake = Fake(OTHER)
+    n = S.reread_tree(site, tmp_path, fake, "second")
+    assert (n["errors"], n["reread"], n["skipped"], fake.seen) == (1, 0, 0, 0)
+
+
+@pytest.mark.parametrize("limit", [float("nan"), float("inf"), -1])
+def test_a_limit_that_is_no_number_is_refused(limit):
+    from newspaper_ocr import profiles
+    with pytest.raises(ValueError, match="unsure"):
+        profiles.get("newsprint-2026", unsure=limit)
+
+
+def test_a_long_s_put_back_is_confirmed_by_an_f(tmp_path):
+    site = page(tmp_path)
+    doc = json.loads((site / "p.json").read_text())
+    words, alto = json.loads((site / "p.words.json").read_text()), (site / "p.alto.xml").read_text()
+    first = doc["regions"][0]["text"].split()[0]
+    text = doc["regions"][0]["text"].replace(first, "so", 1)
+    doc["regions"][0]["text"] = text
+    next(w for ln in words["regions"][0]["lines"] for w in ln)[4] = "so"
+    alto = alto.replace(f'CONTENT="{first}"', 'CONTENT="so"', 1)
+    for fixes, left in ((["long_s"], True), ([], False)):
+        doc["regions"][0]["fixes"] = list(fixes)
+        new, *_ = S.reread_page(json.loads(json.dumps(doc)), json.loads(json.dumps(words)), alto,
+                                {0: text.replace("so", "fo", 1)}, "second")
+        assert (new["regions"][0]["text"].split()[0] == "so") is left
+
+
+def test_with_a_long_s_put_back_no_word_both_readings_have_goes(tmp_path):
+    """As one letter f and s can line a word up with another: what the plain comparison finds stays too."""
+    def one(text, second, fixes):
+        det = [DetWord(0, 105, 45, 125, 0.9, "x")]
+        out = page_outputs(Image.new("RGB", (900, 200), "white"), [[Region(bbox=BBox(0, 0, 880, 60), image=None, label="article")]],
+                           {(0, 0): Read(text, ["unsure"], 1.2)}, lambda im, regions=None, outside=False: det, page_path="p.png")
+        out["json"]["regions"][0]["fixes"] = fixes
+        return S.reread_page(out["json"], out["words"], out["alto"], {0: second}, "second")[0]["regions"][0]["text"].split()
+    for fixes in ([], ["long_s"]):
+        left = one("The fee. See notice.", "The fee. Notice.", fixes)
+        assert "fee." in left and "notice." in left

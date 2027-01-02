@@ -10,7 +10,8 @@ returns:
     The site's format (dangerouspress-viewer ``src/lib/ocr-text.ts``): ``{page_path, image_source, width, height,
     processed_at, ocr_backend, pipeline, regions: [{bbox, label, text, status, article[, flags]}]}``, regions in
     reading order (articles in order, each article's boxes in order).  ``status`` is ``ok``, ``error`` (the read
-    failed) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
+    failed), ``foreign_script``, ``described``, ``message`` or ``repeat`` (blanked: see :mod:`.verdict` and
+    :mod:`.fixes`) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
     ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).
 ``words``
     The viewer's word boxes: ``{width, height, regions: [{i, lines: [[[x0, y0, x1, y1, text, wc, whole?], ...]]}]}``,
@@ -23,7 +24,8 @@ returns:
 Quality flags, on a region in ``json`` when it has any (none of them changes its text):
 
 - ``repetition``: a band still looped after its strip re-read (cut); ``truncated``: a read hit the token limit;
-  ``reread``: a band looped and its strips read cleanly
+  ``reread``: a band looped and its strips read cleanly; ``enlarged`` (profile ``enlarge_stuck``): a band stuck on a
+  table's dots was read at twice the size instead
 - ``implausible``: its text was left out (see ``status``)
 - ``disagrees``: under 30% of its words are anchored on a detected word that reads the same (8+ words): GLM-OCR and
   docTR read different text there
@@ -146,7 +148,7 @@ def _only(lines, keep):
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
                  alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False,
-                 repeats: bool = False) -> dict:
+                 repeats: bool = False, margins: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
     found), ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`) and, where
     *messages* or *repeats* had anything to look at, ``repeated`` (words taken out because another region has them).
@@ -183,6 +185,8 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
         add_word_geometry(lay, detected)
         if messages:
             _cut_counting(lay, detected, regions)
+    if margins and words is not None:                # margins read as text: likewise
+        lay.regions = verdict.blank_margins(lay.regions, regions, detected, W, H)
     if describe:                                     # picture descriptions: blanked, out of the words and the ALTO
         lay.regions = verdict.blank_descriptions(lay.regions, regions, words is not None)
     src = Counter()

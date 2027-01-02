@@ -14,6 +14,15 @@ def _crop(w, h):
     return buf.getvalue()
 
 
+def _no_gaps(w, h):
+    """A crop with ink in every row, so that its bands overlap."""
+    im = Image.new("L", (w, h), 230)
+    im.putdata([20 if (x + y) % 9 < 3 else 230 for y in range(h) for x in range(w)])
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
 class Fake(R.ServerReader):
     """A server that answers by the image's size: *answer(w, h, max_tokens)* -> (text, finish)."""
 
@@ -51,7 +60,7 @@ def test_reply_cap_by_area_and_retry():
 
 def test_bands_and_fence():
     r = Fake(lambda w, h, m: (f"```markdown\nband {h}\n```", "stop"))
-    out = r.read_all([_crop(200, 900), _crop(200, 2000)])
+    out = r.read_all([_crop(200, 900), _no_gaps(200, 2000)])
     assert out[0].text == "band 900"
     assert len([c for c in r.calls if c[1] < 2000]) == 1 + 3          # 2000 px: three 1000-px bands, 60 px overlap
     assert all(c[1] <= 1000 for c in r.calls)
@@ -88,7 +97,7 @@ def test_errors_and_truncation():
 
 def test_enlarged_crops():
     r = Fake(lambda w, h, m: ("text", "stop"), scale=2)
-    r.read_all([_crop(100, 300), _crop(100, 700)])
+    r.read_all([_crop(100, 300), _no_gaps(100, 700)])
     assert sorted(c[:2] for c in r.calls) == [(200, 460), (200, 600), (200, 1000)]
     # enlarged twice; 700 px -> 1400 enlarged px, read in bands of enlarged px (1000, then 460 with the overlap)
 
@@ -120,4 +129,34 @@ def test_a_long_overlap_is_found_from_the_bands_positions():
     second = ad.replace("would do", "woul do")
     replies = {1000: f"{before}\n{ad}", 960: f"{second}\n{after}"}
     r = Fake(lambda w, h, m: (replies[h], "stop"))
-    assert r.read_all([_crop(400, 1900)])[0].text == f"{before}\n{second}\n{after}"
+    assert r.read_all([_no_gaps(400, 1900)])[0].text == f"{before}\n{second}\n{after}"
+
+
+def test_bands_cut_between_lines_are_joined_without_an_overlap():
+    r = Fake(lambda w, h, m: ("", "stop"))
+    im = Image.new("L", (200, 1500), 230)
+    for y in range(0, 1500, 20):
+        im.paste(20, (14, y, 186, y + 12))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=90)
+    crop = buf.getvalue()
+    first, second = r.spans(crop)
+    assert first.y1 == second.y0 and first.y1 < 1000
+    assert [Image.open(io.BytesIO(b)).height for b in r.bands(crop)] == [first.y1, 1500 - first.y1]
+    replies = {first.y1: "33, Carrick-street was then the impor-", 1500 - first.y1: "tant one"}
+    r = Fake(lambda w, h, m: (replies[h], "stop"))
+    assert r.read_all([crop])[0].text == "33, Carrick-street was then the important one"
+    # the band above read badly: what it ends with isn't joined to the next one
+    r = Fake(lambda w, h, m: (LOOP, "stop") if h == first.y1 else
+             ("" if h < 250 else "impor-", "stop") if h <= 250 else ("tant one", "stop"))
+    assert r.read_all([crop])[0].text.endswith("impor-\ntant one")
+    # and so for the band below: its first strip came back empty
+    r = Fake(lambda w, h, m: ("impor-", "stop") if h == first.y1 else (LOOP, "stop") if h > 250 else
+             ("" if h == 250 else "tant one", "stop"))
+    out = r.read_all([crop])[0]
+    assert out.flags == ["reread:1"] and out.text == "impor-\ntant one"
+
+
+def test_touching_bands_without_a_cut_are_not_run_on():
+    r = Fake(lambda w, h, m: ("impor-" if h == 1000 else "tant one", "stop"), overlap=0)
+    assert r.read_all([_no_gaps(200, 1500)])[0].text == "impor-\ntant one"

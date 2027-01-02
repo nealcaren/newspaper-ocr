@@ -19,10 +19,10 @@ BODY = "The council met last night and voted bonds for the new bridge"
 
 
 class Det:
-    """AS YOLO stand-in: a headline over an article box, plus a masthead."""
+    """AS YOLO stand-in: a headline over an article box, plus a page number, which isn't read."""
 
     def detect(self, image):
-        regs = [Region(bbox=BBox(0, 0, 600, 20), image=None, label="masthead"),
+        regs = [Region(bbox=BBox(0, 0, 600, 20), image=None, label="page_number"),
                 Region(bbox=BBox(20, 40, 580, 80), image=image.crop((20, 40, 580, 80)), label="headline", text="x"),
                 Region(bbox=BBox(20, 90, 580, 300), image=image.crop((20, 90, 580, 300)), label="article", text="x")]
         for r in regs:
@@ -76,6 +76,7 @@ def test_profile():
     q = P.get("newsprint-2026", scale=2)
     assert q.settings()["changed"] == {"scale": 2} and "changed: scale=2" in q.alto_settings()
     assert "num_speculative_tokens\": 2" in p.vllm_command() and "--max-num-seqs 512" in p.vllm_command()
+    assert "--api-server-count" not in p.vllm_command() and p.vllm_command(servers=2).endswith(" --api-server-count 2")
     assert p.pipeline()["profile"] == "newsprint-2026" and "doctr-crnn-chronam" in p.pipeline()["word_model"]
     with pytest.raises(ValueError):
         P.get("nope")
@@ -884,14 +885,15 @@ def test_older_shards_read_with_new_defaults(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["span_headlines", "furniture", "read_mastheads", "page_order"])
-def test_new_layout_settings_are_off_and_last(tmp_path, name):
+def test_new_layout_settings_are_last_and_checked(tmp_path, name):
     pytest.importorskip("pyarrow")
-    assert getattr(P.get("newsprint-2026"), name) is False
+    on = name in ("read_mastheads", "page_order")
+    assert getattr(P.get("newsprint-2026"), name) is on
     # arguments given by position keep their meaning, or are refused
     assert P.Profile("p", "1", 1, True, True, 150, 12, True, "my-model").model == "my-model"
     upto = [f.name for f in dataclasses.fields(P.Profile)].index("det_arch")
     first = list(dataclasses.astuple(P.get("newsprint-2026")))[:upto]
-    assert P.Profile(*first) == P.get("newsprint-2026")
+    assert P.Profile(*first, read_mastheads=True, page_order=True, long_s=True) == P.get("newsprint-2026")
     with pytest.raises(TypeError):
         P.Profile(*first, "loc")                                      # where the duplicates setting was
     with pytest.raises(TypeError):
@@ -901,7 +903,7 @@ def test_new_layout_settings_are_off_and_last(tmp_path, name):
     runner.write_crops(pages, shard, P.get("newsprint-2026"), workers=0, detector=Det())
     assert len(list(runner._shard_pages([shard], P.get("newsprint-2026")))) == 1
     with pytest.raises(ValueError, match=name):
-        list(runner._shard_pages([shard], P.get("newsprint-2026", **{name: True})))
+        list(runner._shard_pages([shard], P.get("newsprint-2026", **{name: not on})))
 
 
 def test_foreign_script_step(tmp_path):

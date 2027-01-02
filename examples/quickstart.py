@@ -6,8 +6,8 @@ Two recommended configurations, best first:
    GLM-OCR region OCR, tall-region splitting, and a PaddleOCR-VL fallback for
    anything the primary can't read. Skipped automatically if the deps or a GPU
    aren't available.
-2. Best without a GPU — Tesseract with the bundled `news_combo_fast` model,
-   fine-tuned on pre-1930 newspaper text (2.9% CER vs 9.0% for stock `eng`).
+2. Best without a GPU — Tesseract with the bundled `news_alto_fast` model,
+   fine-tuned on newspapers of 1900-1934 (see docs/guide.md for how it compares).
 
 For the full, annotated walkthrough (with rendered results, a review site, and
 the status contract) see examples/newspaper_ocr_walkthrough.ipynb.
@@ -84,10 +84,10 @@ def main():
 
     # --- 2. Best without a GPU: bundled fine-tuned Tesseract ----------------
     print("=" * 64)
-    print("Recommended (CPU): Tesseract + bundled news_combo_fast model")
+    print("Recommended (CPU): Tesseract + bundled news_alto_fast model")
     print("=" * 64)
     try:
-        pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
+        pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
         t0 = time.time()
         text = pipe.ocr(str(SAMPLE_PAGE))
         show(text, time.time() - t0)
@@ -101,7 +101,7 @@ def main():
     try:
         import json
 
-        pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast",
+        pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast",
                         output="json")
         data = json.loads(pipe.ocr(str(SAMPLE_PAGE)))
         print(f"Regions: {len(data['regions'])}")

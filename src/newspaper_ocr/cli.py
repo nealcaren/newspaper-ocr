@@ -21,7 +21,7 @@ def _word_geometry(name, det_model, reco_model):
 
 def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_dir, mode,
                     no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
-                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry):
+                    no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, no_long_s=False):
     """The Pipeline the CLI's options describe (shared by the page command and ``ndnp``)."""
     from newspaper_ocr import Pipeline
 
@@ -59,12 +59,13 @@ def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_
         markup=markup,
         foreign_scripts=foreign_scripts,
         word_geometry=word_geometry,
+        long_s=not no_long_s,
     )
 
 
 #: Options that work beside --profile (in the page command and ``ndnp``); the profile settles the others.
-_WITH_PROFILE = {"images", "profile_name", "server", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
-                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts",
+_WITH_PROFILE = {"images", "profile_name", "server", "model", "output", "outdir", "rotate", "page_spec", "dpi", "files_from",
+                 "shard", "skip_existing", "log_path", "input_root", "foreign_scripts", "no_long_s",
                  "batch_dir", "no_merge", "copy_rest"}
 
 
@@ -74,18 +75,35 @@ def _given(ctx) -> list:
     return [p for p in ctx.command.params if ctx.get_parameter_source(p.name) is typed]
 
 
-def _check_profile_options(profile_name, server) -> None:
-    """Refuse the options --profile settles, and --server without it."""
-    if profile_name is not None:
-        clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name not in _WITH_PROFILE]
+#: The way ``--backend glm-ocr`` read up to 0.16: DocLayout and the steps in pipeline.py.  Goes in the release after.
+OLD_GLM = "glm-ocr-old"
+
+
+def _route(profile_name, backend, server, glm_profile) -> tuple:
+    """(profile or None, backend): ``--backend glm-ocr`` is the profile *glm_profile*, and :data:`OLD_GLM` what it was.
+    Refuses the options a profile settles, and --server without one."""
+    glm = profile_name is None and backend == "glm-ocr"
+    if profile_name is not None or glm:
+        clash = [p.opts[0] for p in _given(click.get_current_context())
+                 if p.name not in _WITH_PROFILE and not (glm and p.name == "backend")]
+        if clash and glm:
+            raise click.UsageError(f"{', '.join(clash)} can't be used with --backend glm-ocr, which now reads as "
+                                   f"--profile {glm_profile} does. In this release --backend {OLD_GLM} still reads "
+                                   "the old way, with all its options.")
         if clash:
             raise click.UsageError(f"{', '.join(clash)} can't be used with --profile, which settles it.")
-    elif server is not None:
-        raise click.UsageError("--server needs --profile.")
+        if glm and server is None:
+            click.echo(f"--backend glm-ocr now reads as --profile {glm_profile} does, with the model in this process; "
+                       "it no longer looks for a server at localhost:8080 (give one with --server). "
+                       f"The old way: --backend {OLD_GLM}.", err=True)
+        return glm_profile if glm else profile_name, backend
+    if server is not None:
+        raise click.UsageError("--server needs --profile or --backend glm-ocr.")
+    return None, "glm-ocr" if backend == OLD_GLM else backend
 
 
 def _profile_pipeline(name, server, output="text", dpi=300):
-    """The Pipeline for --profile, its models loaded."""
+    """The Pipeline for --profile (or --backend glm-ocr), its models loaded."""
     from newspaper_ocr import Pipeline, profiles
     if name not in profiles.PROFILES:
         raise click.BadParameter(f"unknown profile {name!r}; known: {', '.join(sorted(profiles.PROFILES))}",
@@ -93,7 +111,11 @@ def _profile_pipeline(name, server, output="text", dpi=300):
     if server is not None and not server.strip():
         raise click.BadParameter("it is empty", param_hint="--server")
     typed = [p.name for p in _given(click.get_current_context())]
-    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts",) if k in typed}
+    over = {k: click.get_current_context().params[k] for k in ("foreign_scripts", "model") if k in typed}
+    if "model" in over and not server:                     # a Hub name or a folder here, the served name on a server
+        over["model_id"] = over.pop("model")
+    if "no_long_s" in typed:
+        over["long_s"] = False
     pipe = Pipeline.from_profile(name, server=server, output=output, **over)
     if output == "alto":
         from newspaper_ocr.formatters.alto import AltoFormatter
@@ -115,11 +137,12 @@ def _profile_pipeline(name, server, output="text", dpi=300):
               help="Read pages with a named profile, as `newspaper-ocr run` does (newsprint-2026), instead of "
                    "--backend and --detector: GLM-OCR in this process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
 @click.option("--server", default=None,
-              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
+              help="With --profile or --backend glm-ocr: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
               help="Recognition backend: tesseract, tesserocr, effocr, glm-ocr, "
                    "paddleocr-vl, mineru, mineru-vllm, mineru-http, openai, openrouter "
-                   "(use --model to name the hosted model)")
+                   "(use --model to name the hosted model). glm-ocr reads as --profile newsprint-2026 does; "
+                   "glm-ocr-old is how it read up to 0.16, for this release only")
 @click.option("--detector", "-d", default="auto",
               help="Detection backend: auto (prefers doclayout_yolo, then paddlex, "
                    "then as_yolo), doclayout_yolo, paddlex, mineru, mineru-vllm, "
@@ -130,7 +153,8 @@ def _profile_pipeline(name, server, output="text", dpi=300):
 @click.option("--output", "-o", default="text",
               help="Output format: text, json, hocr, alto (NDNP ALTO v2), html")
 @click.option("--model", "-m", default=None,
-              help="Custom model path (e.g., traineddata for Tesseract)")
+              help="Custom model path (e.g., traineddata for Tesseract). With --profile or --backend glm-ocr: the "
+                   "name the --server gives the model, or without one a Hugging Face name or a folder")
 @click.option("--model-dir", default=None,
               help="Model cache directory")
 @click.option("--mode", default="region",
@@ -159,6 +183,9 @@ def _profile_pipeline(name, server, output="text", dpi=300):
                    "cjk: CJK only, for papers that print Hebrew/Yiddish, Cyrillic, "
                    "Arabic or Indic script; none: no script filtering (Greek is "
                    "never treated as foreign)")
+@click.option("--no-long-s", is_flag=True,
+              help="Leave the old long s as a region recognizer read it (\"fuch\"). By default it is put back "
+                   "(\"such\") on pages that show it, before about 1810 (needs the [words] extra)")
 @click.option("--word-geometry", default="none", type=click.Choice(["none", "doctr", "doctr-regions"]),
               help="Word boxes for region recognizers: doctr detects every word on the "
                    "page and lays the recognizer's words on them, and recovers text the "
@@ -193,7 +220,7 @@ def _profile_pipeline(name, server, output="text", dpi=300):
                    "regions, chars, error) to this file")
 @click.option("--input-root", default=None, type=click.Path(exists=True, file_okay=False),
               help="With --outdir: mirror input folders below this root under --outdir")
-def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
+def main(images, profile_name, server, backend, detector, hole_fill_detector, output, model, model_dir, mode, no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold, no_residual, no_short_read_check, markup, foreign_scripts, no_long_s, word_geometry, word_det_model, word_reco_model, outdir, rotate, page_spec, dpi, files_from, shard, skip_existing, log_path, input_root):
     """OCR historical newspaper scans.
 
     Examples:
@@ -216,7 +243,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
     failing page is logged and skipped rather than ending the run, and the exit
     status is 1 if any page failed.
     """
-    _check_profile_options(profile_name, server)
+    profile_name, backend = _route(profile_name, backend, server, "newsprint-2026")
     pages = _parse_pages(page_spec) if page_spec else None
     images = list(images)
     if files_from is not None:
@@ -240,7 +267,7 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=no_layout_processing,
         no_text_cleaning=no_text_cleaning, spell_check=spell_check, fallback=fallback,
         fallback_threshold=fallback_threshold, no_residual=no_residual, no_short_read_check=no_short_read_check,
-        markup=markup, foreign_scripts=foreign_scripts,
+        markup=markup, foreign_scripts=foreign_scripts, no_long_s=no_long_s,
         word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     if outdir:
@@ -342,9 +369,10 @@ def _parse_pages(spec: str) -> list[int]:
               help="Read pages with a named profile (ndnp-2026) instead of --backend and --detector: GLM-OCR in this "
                    "process, or on --server. Needs newspaper-ocr[run,glm-ocr]")
 @click.option("--server", default=None,
-              help="With --profile: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
+              help="With --profile or --backend glm-ocr: the OCR server's OpenAI-compatible base URL (http://localhost:8000/v1)")
 @click.option("--backend", "-b", default="tesseract",
-              help="Recognition backend, as for the page command (glm-ocr reads best)")
+              help="Recognition backend, as for the page command (glm-ocr, which reads as --profile ndnp-2026 does, "
+                   "reads best)")
 @click.option("--detector", "-d", default="auto", help="Layout detector, as for the page command")
 @click.option("--hole-fill-detector", default=None, help="Second detector filling inked holes")
 @click.option("--model", "-m", default=None, help="Custom recognizer model")
@@ -353,6 +381,7 @@ def _parse_pages(spec: str) -> list[int]:
 @click.option("--markup", default="plain", type=click.Choice(["plain", "raw"]))
 @click.option("--foreign-scripts", default="all", type=click.Choice(["all", "cjk", "none"]),
               help="Scripts treated as invented text (cjk or none for papers printing other scripts)")
+@click.option("--no-long-s", is_flag=True, help="Leave the old long s as it was read (\"fuch\")")
 @click.option("--word-geometry", default="doctr-regions", type=click.Choice(["doctr", "doctr-regions"]),
               help="How word boxes are found (needs the [words] extra)")
 @click.option("--word-det-model", default=None, help="docTR detection model (name, directory or hf:repo)")
@@ -370,7 +399,7 @@ def _parse_pages(spec: str) -> list[int]:
               help="Only the page images listed in this file (one path per line)")
 @click.option("--dpi", type=float, default=None,
               help="The scans' resolution, used only for an old ALTO that gives no page size")
-def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts,
+def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_detector, model, model_dir, mode, markup, foreign_scripts, no_long_s,
          word_geometry, word_det_model, word_reco_model, no_merge, copy_rest, skip_existing, log_path, shard,
          files_from, dpi):
     """Re-OCR an NDNP batch: a new ALTO file for every page, ready to reload.
@@ -387,7 +416,7 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
     """
     from newspaper_ocr.ndnp import check_outdir, reocr_batch
     from newspaper_ocr.recognizers.server import ServerFailing
-    _check_profile_options(profile_name, server)
+    profile_name, backend = _route(profile_name, backend, server, "ndnp-2026")
     part = _parse_shard(shard) if shard else None
     try:
         check_outdir(batch_dir, outdir)                    # before the models load
@@ -397,7 +426,7 @@ def ndnp(batch_dir, outdir, profile_name, server, backend, detector, hole_fill_d
         backend=backend, detector=detector, hole_fill_detector=hole_fill_detector, output="text",
         model=model, model_dir=model_dir, mode=mode, no_layout_processing=False, no_text_cleaning=False,
         spell_check=False, fallback=None, fallback_threshold=70, no_residual=False, no_short_read_check=False,
-        markup=markup, foreign_scripts=foreign_scripts,
+        markup=markup, foreign_scripts=foreign_scripts, no_long_s=no_long_s,
         word_geometry=_word_geometry(word_geometry, word_det_model, word_reco_model))
 
     def progress(rec):
@@ -492,18 +521,24 @@ def _layout_model(ctx, param, value):
               help="Flag a region \"unsure\" where GLM-OCR was guessing: over this much doubt in its least sure 10 words "
                    "(0: off; for `newspaper-ocr reread`)")
 @click.option("--page-order/--no-page-order", default=None,
-              help="Read the page's heading (name, date, page number) before its columns, not between two of them "
-                   "(overrides the profile)")
+              help="Read the page's heading (name, date, and page number if read) before its columns, not between two of them "
+                   "(newsprint-2026: on; overrides the profile)")
 @click.option("--join-boxes/--no-join-boxes", default=None,
               help="Put together boxes that show the same print before the layout is made (off in the named profiles)")
 @click.option("--read-mastheads/--no-read-mastheads", default=None,
-              help="Read mastheads and running headers too, but not page numbers (off in the named profiles)")
+              help="Read mastheads and running headers too, but not page numbers (newsprint-2026: on; overrides the profile)")
+@click.option("--long-s/--no-long-s", default=None,
+              help="Put back the old long s that was read as f (\"fuch\"), on pages that show it "
+                   "(on in the named profiles)")
 @click.option("--layout-model", callback=_layout_model, default=None,
-              help="Another layout model: newsprint-layout-yolov8m-v2 or newsprint-layout-yolov8m (downloaded when first "
-                   "used), american-stories (the default), or an ONNX file with American Stories' labels")
+              help="Another layout model: newsprint-layout (downloaded when first used), american-stories (the default), "
+                   "or an ONNX file with American Stories' labels")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
-              help="Keep a layout model's unsure boxes only where little is covered: for the newsprint-layout-yolov8m "
-                   "models (on with them by name, off with any other --layout-model)")
+              help="Keep a layout model's unsure boxes only where little is covered: for newsprint-layout (on with it, "
+                   "off with any other --layout-model)")
+@click.option("--enlarge-stuck/--no-enlarge-stuck", default=None,
+              help="Where the model got stuck writing a table's dots, read that part again at twice the size and take it if "
+                   "it is clearly fuller (off in the named profiles)")
 @click.option("--input-root", type=click.Path(exists=True, file_okay=False), default=None,
               help="Mirror the pages' folders below this one under --outdir")
 @click.option("--files-from", type=click.File("r"), default=None, help="Page images listed in this file")
@@ -531,6 +566,9 @@ def _layout_model(ctx, param, value):
               help="Cap docTR's share of the GPU's memory (sharing it with vLLM: about 0.2, vLLM at 0.7)")
 @click.option("--vllm-memory", type=float, default=None,
               help="With --print-vllm-command: the server's GPU memory share (0.7 beside docTR)")
+@click.option("--vllm-servers", type=click.IntRange(min=1), default=1,
+              help="With --print-vllm-command: server processes that take in the requests (2 read 12% more pages an hour "
+                   "on an L40S)")
 @click.option("--no-words", is_flag=True, help="No docTR word positions (no GPU needed besides the server)")
 @click.option("--image-source", default="", help="Prefix of each page's image_source in the site JSON (hf://user/repo/)")
 @click.option("--layout-only", is_flag=True,
@@ -547,10 +585,10 @@ def _layout_model(ctx, param, value):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, layout_model, weak_boxes, page_order, input_root,
+def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, enlarge_stuck, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
-           detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, no_words,
+           detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, vllm_servers, no_words,
            image_source, layout_only, crops_out, no_crop_images, from_crops, from_parquet, alto_suffix,
            print_vllm_command, unsure):
     """Read pages with a named profile against a GPU OCR server: site JSON, viewer word boxes and ALTO per page.
@@ -567,15 +605,15 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
     over = {k: v for k, v in dict(reader=reader, scale=scale, concurrency=concurrency,
                                   mask_neighbours=mask_neighbours,
                                   span_headlines=span_headlines,
-                                  join_boxes=join_boxes, read_mastheads=read_mastheads,
-                                  layout_model=layout_model, weak_boxes=weak_boxes,
+                                  join_boxes=join_boxes, read_mastheads=read_mastheads, long_s=long_s,
+                                  layout_model=layout_model, weak_boxes=weak_boxes, enlarge_stuck=enlarge_stuck,
                                   page_order=page_order, unsure=unsure).items() if v is not None}
     try:
         prof = P.get(profile_name, **over)
     except ValueError as e:                                # settings that don't go together
         raise click.UsageError(str(e)) from e
     if prof.reader == "local":                             # options that would be left unused without a word
-        no = {"server", "concurrency", "print_vllm_command", "vllm_memory"}
+        no = {"server", "concurrency", "print_vllm_command", "vllm_memory", "vllm_servers"}
         if not doctr_workers:                              # it would hold GLM-OCR, in this process, to the cap too
             no.add("doctr_gpu_fraction")
         clash = [p.opts[0] for p in _given(click.get_current_context()) if p.name in no]
@@ -584,7 +622,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
                                    + (" (and --doctr-gpu-fraction needs --doctr-workers)."
                                       if "--doctr-gpu-fraction" in clash else "."))
     if print_vllm_command:
-        click.echo(prof.vllm_command(gpu_memory=vllm_memory))
+        click.echo(prof.vllm_command(gpu_memory=vllm_memory, servers=vllm_servers))
         return
     import os
     if workers is None:
@@ -654,7 +692,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
               help="Cut a heading's tail that is the first line of the region below (default on)")
 @click.option("--descriptions", is_flag=True, help="Blank picture descriptions (status 'described')")
 @click.option("--messages", is_flag=True,
-              help="Remove the model's messages (\"The image provided is too blurry...\") as check-alto does, from "
+              help="Remove the model's messages (\"The image provided is too blurry...\") and photographs it described, from "
                    "all three files: a region that was only a message is blanked (status 'message')")
 @click.option("--plain", "--markup", "markup", is_flag=True,
               help="Convert GLM's markdown and LaTeX to plain text (raw read kept); regions whose word and ALTO "
@@ -701,13 +739,13 @@ def fix_site(site, trim_spill, descriptions, messages, markup, foreign, dry_run,
 @click.option("--unsure", type=click.FloatRange(min=0), default=None,
               help="Read regions with more doubt than this again (default: those `run --unsure` flagged)")
 @click.option("--concurrency", type=click.IntRange(min=1), default=128, show_default=True, help="Requests in flight")
-@click.option("--workers", type=click.IntRange(min=1), default=8, show_default=True, help="Pages in hand at once")
+@click.option("--workers", type=click.IntRange(min=1), default=32, show_default=True, help="Pages in hand at once")
 @click.option("--shard", default=None, help="Only shard I of N pages, as I/N (0-based)")
 @click.option("--dry-run", is_flag=True, help="Read and count, change no page")
 @click.option("--log", "log_path", type=click.Path(dir_okay=False), default=None, help="Append one JSON line per page")
 @click.option("--print-vllm-command", is_flag=True, help="Print the second model's vllm serve command and exit")
 def reread(site, images, server, model_id, prompt, unsure, concurrency, workers, shard, dry_run, log_path, print_vllm_command):
-    """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words both read."""
+    """Read the regions GLM-OCR was unsure of again with a second model, and keep only the words it or the word detector read too."""
     from newspaper_ocr import second_reader as S
     from newspaper_ocr.recognizers.server import ServerFailing
     model_id = model_id or S.MODEL_ID
@@ -723,7 +761,9 @@ def reread(site, images, server, model_id, prompt, unsure, concurrency, workers,
     except ServerFailing as e:
         raise click.ClickException(f"stopped: {e} (the pages done so far stay; run it again to go on)") from e
     click.echo(", ".join(f"{v} {k}" for k, v in counts.items()) + (" (dry run)" if dry_run else ""), err=True)
-    if counts["errors"] or counts["failed"]:
+    if counts["unanswered"]:
+        click.echo(f"{server} didn't answer for {counts['unanswered']} regions; run it again to try those", err=True)
+    if counts["errors"] or counts["unanswered"]:              # an answer cut off only leaves its region as it was
         sys.exit(1)
 
 

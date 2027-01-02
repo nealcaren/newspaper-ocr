@@ -71,6 +71,10 @@ _HTML_TAG = re.compile(
     r"|strong|caption|h[1-6])\b[^>]*>",
     re.IGNORECASE,
 )
+#: One cut off at the text's end ("<td", "<a href=").  "Children < 12 free" is print.
+_CUT_TAG = re.compile(r"<(?:[/!?a-z][^<>]*)?$", re.IGNORECASE)
+#: A "<" that opens no tag, comment or declaration; HTMLParser fails on "<![illegible]>".
+_PRINTED_LT = re.compile(r"<(?![/!?a-z])|<(?=!\[)", re.IGNORECASE)
 _CELL_END = {"td", "th"}
 _LINE_END = {"tr", "br", "p", "div", "caption", "h1", "h2", "h3", "h4", "h5", "h6"}
 
@@ -169,7 +173,7 @@ def strip_html(text: str) -> str:
 
 def _strip_html(text: str) -> str:
     # A region cut off mid-tag (e.g. by repetition truncation) ends in "<td".
-    text = re.sub(r"<[^<>]*$", "", text)
+    text = _PRINTED_LT.sub("&lt;", _CUT_TAG.sub("", text))
     parser = _TextExtractor()
     parser.feed(text)
     parser.close()
@@ -441,11 +445,17 @@ def _next_measure(text: str, number_end: int, fraction_end: int) -> bool:
     return bool(number and least and int(number[0]) >= least)
 
 
+#: What GLM-OCR answers for a box with nothing in it but a line or a margin.
+_ONLY_RULE = re.compile(r"\s*-{3,}(?:\s+-{3,})*\s*")
+
+
 def to_plain(text: str) -> str:
     """Return *text* with HTML, LaTeX and Markdown markup removed (see the module docstring)."""
     if not text:
         return text
     text = strip_code_fences(text)
+    if _ONLY_RULE.fullmatch(text):
+        return ""
     text = _SUP_FRAC.sub(lambda m: _fraction(m[1], m[2]), text)   # "nw<sup>1/2</sup>" -> "nw½"
     text = strip_html(text)
     if "\\textcircled" in text:

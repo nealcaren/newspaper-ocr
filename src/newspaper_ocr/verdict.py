@@ -7,15 +7,17 @@ A scheme page goes through them in two phases, around word placement:
 1. ``plain``: GLM's markdown and LaTeX to plain text (:func:`~newspaper_ocr.markup.to_plain`)
 2. ``foreign_script`` / ``foreign_strip``: a foreign script on a Latin page (:func:`foreign_fixes`)
 3. ``spill_trim:k=K``: a heading's spill of the line below it (:func:`find_spills`)
-4. ``implausible``: more text than the crop can hold (:func:`implausible`)
+4. ``long_s``: the old long s read as f ("fuch") back to s (:mod:`~newspaper_ocr.long_s`)
+5. ``implausible``: more text than the crop can hold (:func:`implausible`)
 
 **After words**, for the rules that need to know what docTR saw:
 
-5. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
-6. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
-7. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
+6. ``margin``: text read off a blank margin or a cut-off strip of the next page (:func:`blank_margins`)
+7. ``described``: a picture described, not transcribed (:func:`blank_descriptions`, :func:`is_description`)
+8. the ``disagrees`` and ``short`` flags (:func:`doubts`), which change no text
+9. ``message``: the model talking about the image, or counting without end (:func:`message_spans`; it reads the ALTO;
    ``repeats``, in :mod:`newspaper_ocr.fixes`, comes after it)
-8. the ``overfull`` flag (:func:`overfull`), from the text that is left
+10. the ``overfull`` flag (:func:`overfull`), from the text that is left
 
 ``newspaper-ocr fix`` (:mod:`newspaper_ocr.fixes`) applies the same rules to written pages, where the
 words and the ALTO have to change with the text.  Nothing here opens a file.
@@ -42,14 +44,16 @@ printed caption has them).  Such a region gets status ``described`` and no text,
 from __future__ import annotations
 
 import re
+import statistics
 from dataclasses import dataclass, field
 
 from newspaper_ocr import messages
 from newspaper_ocr.messages import drop_tokens  # noqa: F401 - re-exported
 
 #: Region statuses these rules blank a region with (its text is empty, its read is in ``raw_text``).
-BLANKED = frozenset({"implausible", "described", "foreign_script", "message", "repeat"})
+BLANKED = frozenset({"implausible", "described", "foreign_script", "message", "repeat", "margin"})
 HEADINGS = {"headline", "author", "title"}
+MARGIN_LABELS = {"article", "text"}
 PICTURES = {"cartoon_or_advertisement", "photograph", "figure"}
 _TOKEN = re.compile(r"\S+")
 #: px of page around a region in its crop.
@@ -110,6 +114,12 @@ def spill_length(head: str, below: str, min_k: int = 3, max_k: int = 25) -> int:
     return 0
 
 
+def _right_below(head, box, slack: float = 0) -> bool:
+    """Whether *box* starts where the line under the heading box *head* does, give or take *slack* px more."""
+    over = min(head[2], box[2]) - max(head[0], box[0])
+    return over > 0.3 * max(1, head[2] - head[0]) - slack and -15 - slack <= box[1] - head[3] <= 40 + slack
+
+
 def find_spills(regions: list) -> dict:
     """{index: k}: headings and bylines (regions as dicts with ``label``, ``bbox`` and ``text``) whose last k tokens
     are the first k of a region below them."""
@@ -123,8 +133,7 @@ def find_spills(regions: list) -> dict:
             if j == i or not (s.get("text") or "").strip() or "repeat" in (s.get("fixes") or []):
                 continue                             # one that lost a repeat doesn't start at the top of its box
             a0, b0, a1, b1 = s["bbox"]
-            over = min(x1, a1) - max(x0, a0)
-            if over <= 0.3 * max(1, x1 - x0) or not (-15 <= b0 - y1 <= 40):
+            if not _right_below((x0, y0, x1, y1), (a0, b0, a1, b1)):
                 continue
             best = max(best, spill_length(r["text"], s["text"]))
         if best:
@@ -217,11 +226,13 @@ def message_spans(alto: str, pictures: dict | None = None, counting: bool = True
     word hyphenated across lines is one token), found exactly as ``check-alto`` finds them
     (:func:`~newspaper_ocr.page_checks.remove_messages`: a listed message the word detector didn't support, what goes
     on about the image, the lists it ran on with), and the photographs it described in
-    *pictures*, {TextBlock ID: text} of the picture regions.  *counting*: numbers that run away too.  *cut*: the blocks
+    *pictures*, {TextBlock ID: text} of the picture regions.  *counting*: numbers that run away too, unless the run that
+    wrote the file judged them (:func:`~newspaper_ocr.messages.counting_judged`).  *cut*: the blocks
     such a run was cut from before."""
     from newspaper_ocr.page_checks import parse_alto
-    out = {}
-    for b in parse_alto(alto):
+    out, blocks = {}, parse_alto(alto)
+    counting = counting and not messages.counting_judged(alto, blocks)
+    for b in blocks:
         text = (pictures or {}).get(b.id) or ""
         lines = [n for n, ln in enumerate(text.split("\n")) for _ in ln.split()]
         spans = messages.find(b.tokens, lines if len(lines) == len(b.tokens) else None, counting, b.id not in cut)
@@ -240,10 +251,10 @@ def _change(read, text: str, fix: str, raw: str | None = None) -> None:
 
 
 def before_words(articles: list[list], reads: dict, *, markup: str = "keep", foreign_scripts="none",
-                 trim_spill: bool = False) -> None:
-    """The rules that run on a page's reads before its words are placed (1 to 3 of the module docstring), applied to
+                 trim_spill: bool = False, long_s: bool = False) -> None:
+    """The rules that run on a page's reads before its words are placed (1 to 4 of the module docstring), applied to
     *reads* ({(article, box): :class:`~newspaper_ocr.recognizers.server.Read`}) in place.  *markup*,
-    *foreign_scripts* and *trim_spill* are the profile's settings."""
+    *foreign_scripts*, *trim_spill* and *long_s* are the profile's settings."""
     if markup == "plain":                          # GLM's markdown and LaTeX to plain text, as the page command
         from newspaper_ocr.markup import to_plain
         for r in reads.values():
@@ -253,13 +264,25 @@ def before_words(articles: list[list], reads: dict, *, markup: str = "keep", for
     if foreign_scripts != "none":                  # the page command's foreign-script policy
         for k, (new, fix) in foreign_fixes({k: r.text for k, r in reads.items()}, foreign_scripts).items():
             _change(reads[k], new, fix)
+    keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
+    old = False                                    # a page with the long s read as f
+    if long_s:
+        from newspaper_ocr.long_s import fix_regions, on_page
+        boxes = {k: (g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1)
+                 for k, g in zip(keys, (g for art in articles for g in art))}
+        old = on_page([r.text for k, r in reads.items()                   # not by what is going to be blanked
+                       if r is not None and r.text and not (k in boxes and implausible(r.text, boxes[k]))])
     if trim_spill:                                 # a heading's spill of the line below it
-        keys = [(ai, bi) for ai, art in enumerate(articles) for bi in range(len(art))]
         regs = [dict(label=g.label, bbox=(g.bbox.x0, g.bbox.y0, g.bbox.x1, g.bbox.y1),
                      text=(getattr(reads.get(k), "text", "") or "").strip())
                 for k, g in zip(keys, (g for art in articles for g in art))]
-        for i, k in find_spills(regs).items():
+        # the line read twice may be read with an f once and an s once
+        same = [dict(r, text=re.sub(r"f(?=\w)", "s", r["text"].lower())) for r in regs] if old else regs
+        for i, k in find_spills(same).items():
             _change(reads[keys[i]], trim_tail(regs[i]["text"], k), f"spill_trim:k={k}", raw=regs[i]["text"])
+    if old:
+        for k, new in fix_regions({k: r.text for k, r in reads.items() if r is not None}).items():
+            _change(reads[k], new, "long_s")
 
 
 @dataclass
@@ -300,6 +323,67 @@ def settle(read, box) -> Verdict:
     return v
 
 
+#: :func:`blank_margins`: a box reaches the page's side when it ends within this share of the width from it...
+MARGIN_REACH = 0.012
+#: ...and is a strip when it is narrower than this share of the page's median column.
+MARGIN_STRIP = 0.6
+#: A box this tall, as a share of the page, with no word in it that docTR sees is blank, wherever it is.
+MARGIN_TALL = 0.5
+#: A strip is judged on this many words or more that docTR could bear out (3+ Latin letters or digits), else it stays: a
+#: column of prices, or of print in another script, has none.
+MARGIN_WORDS = 3
+#: This many different words of 3+ letters are a column's print, though docTR sees none of it (invented: up to 64 seen).
+MARGIN_PROSE = 120
+
+
+def _blank(reg: dict, why: str) -> None:
+    """The site JSON's region *reg* without its text, which its ``raw_text`` keeps; *why* is its status and its fix."""
+    reg.setdefault("raw_text", reg["text"])
+    reg["fixes"] = reg.get("fixes", []) + [why]
+    reg.update(text="", status=why)
+    flags = [f for f in reg.pop("flags", []) if f != "counted"]      # it holds nothing now
+    if flags:
+        reg["flags"] = flags
+
+
+def blank_margins(placed: list, regions: list[dict], detected: list, width: int, height: int) -> list:
+    """What GLM-OCR made of margins, blanked: running text in a narrow strip at the page's side (line ends of the next
+    page) that docTR doesn't bear out, and in a box half the page tall in which docTR sees no word.  A box where docTR
+    sees nothing stays when it holds a column's worth of different words, and so does any other box: docTR misses real
+    print too.  So do a box right under a heading that gave up its copy of the line below it, or neither would have the
+    line, and a box where the long s was put back: docTR reads that as f, and bears none of it out.  Arguments as in
+    :func:`blank_descriptions`, *detected* docTR's words.  Returns the placed regions that keep their text."""
+    body = [r for r in regions if r["label"] in MARGIN_LABELS]
+    if not body or not detected:                           # docTR saw nothing on the whole page: no witness
+        return placed
+    from newspaper_ocr.word_geometry import norm
+    column = statistics.median(r["bbox"][2] - r["bbox"][0] for r in body)
+    trimmed = [r["bbox"] for r in regions if any(f.startswith("spill_trim") for f in r.get("fixes", []))]
+    keep = []
+    for r in placed:
+        reg, b = regions[int(r.id)], r.bbox
+        if (reg["label"] in MARGIN_LABELS and reg["status"] == "ok" and "long_s" not in reg.get("fixes", [])
+                and not any(_right_below(h, reg["bbox"], slack=2) for h in trimmed)):           # boxes are rounded here
+            ws = [w for ln in (r.lines or []) for w in ln.words]
+            borne = sum(w.source == "anchor" for w in ws)
+            could = sum(len(norm(w.text)) >= 3 for w in ws)
+            # 3 px: as word placement takes a region's words
+            empty = not borne and not any(b.x0 - 3 <= (d.x0 + d.x1) / 2 <= b.x1 + 3
+                                          and b.y0 - 3 <= (d.y0 + d.y1) / 2 <= b.y1 + 3 for d in detected)
+            unlike = could >= MARGIN_WORDS and borne < 0.3 * could
+            side = b.x0 <= MARGIN_REACH * width or b.x1 >= (1 - MARGIN_REACH) * width
+            if empty:              # blank, unless it reads as a column that docTR can't see (a noisy scan)
+                blank = (b.y1 - b.y0 >= MARGIN_TALL * height
+                         and len(set(re.findall(r"[^\W\d_]{3,}", reg["text"].lower()))) < MARGIN_PROSE)
+            else:
+                blank = side and unlike and b.x1 - b.x0 < MARGIN_STRIP * column
+            if blank:
+                _blank(reg, "margin")
+                continue
+        keep.append(r)
+    return keep
+
+
 def blank_descriptions(placed: list, regions: list[dict], have_words: bool = True) -> list:
     """Picture descriptions blanked, once words are placed.  *placed* are the page's regions with text and their
     lines of words, each ``id`` an index into *regions* (the site JSON's), whose text and status change here.
@@ -311,11 +395,7 @@ def blank_descriptions(placed: list, regions: list[dict], have_words: bool = Tru
                  if ws and have_words else None)
         reg = regions[int(r.id)]
         if is_description(r.text, r.label, share):
-            reg.setdefault("raw_text", reg["text"])
-            reg["fixes"] = reg.get("fixes", []) + ["described"]
-            reg.update(text="", status="described")
-            if "counted" in reg.get("flags", []):          # it holds nothing now
-                reg["flags"] = [f for f in reg["flags"] if f != "counted"]
+            _blank(reg, "described")
         else:
             keep.append(r)
     return keep

@@ -47,6 +47,17 @@ class Word:
 
 
 @dataclass
+class ReadWord:
+    """A word as Tesseract placed it: page pixels, confidence 0-100, and the
+    (block, paragraph, line) it is on."""
+
+    box: tuple[float, float, float, float]
+    text: str
+    confidence: float
+    line: tuple[int, int, int]
+
+
+@dataclass
 class Line:
     bbox: BBox
     image: Image.Image | None
@@ -67,8 +78,14 @@ class Line:
 #                     English page), or was a VLM refusal,
 #                     and was blanked; see script_filter and refusal_filter
 #   described       — a photograph the model described instead of reading it; blanked (refusal_filter)
+# With a named profile (newspaper_ocr.verdict), also blanked:
+#   implausible     — more text than the crop can hold
+#   foreign_script  — mostly in a script the page doesn't use
+#   message         — only the model's own message, or numbers counting on without end
+#   repeat          — only print that another region has too
 REGION_STATUSES = ("ok", "timeout", "repetition", "error", "chunked_partial",
-                   "hallucination", "described")
+                   "hallucination", "described", "implausible", "foreign_script", "message", "repeat",
+                   "margin")
 
 
 @dataclass
@@ -109,6 +126,9 @@ class Region:
     #: :class:`~newspaper_ocr.detectors.union.UnionDetector`): ``"primary"`` or
     #: ``"hole"``.  Empty for a single detector.
     source: str = ""
+    #: The words of a region read by Tesseract, for
+    #: :func:`~newspaper_ocr.stray_marks.drop_stray_marks`.
+    read_words: list[ReadWord] = field(default_factory=list, repr=False)
 
 
 @dataclass

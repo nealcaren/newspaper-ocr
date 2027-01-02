@@ -19,7 +19,8 @@ RECO3 = "hf:NealCaren/doctr-crnn-chronam-1865-1870@46a36f39efc60db82d1a820b2bd68
 SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_memory_utilization")
 
 #: Settings recorded only where they are on, or changed.
-ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure")
+ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s",
+         "enlarge_stuck")
 
 
 @dataclass(frozen=True)
@@ -74,15 +75,18 @@ class Profile:
     layout_model: str = ""                      # its published name or its ONNX file ("": American Stories'; recorded with its sha256)
     weak_boxes: bool = False                    # its unsure boxes kept only where little is covered (as_yolo.WeakBoxes)
     repeats: bool = True                        # print two regions read left in one of them, as check-alto
+    margins: bool = True                        # text read off a blank margin or a strip of the next page blanked
     # how unsure of its least sure 10 words GLM-OCR may be before a region is flagged "unsure" (0: not asked for; recorded
     # only where it is set), for `newspaper-ocr reread`
     unsure: float = 0.0
+    long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
+    enlarge_stuck: bool = False                 # where the model stuck on a table's dots, a second read at twice the size
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
             raise ValueError(f'reader must be "server" or "local"; got {self.reader!r}')
-        if self.unsure < 0 or (self.unsure and self.reader == "local"):
-            raise ValueError(f'unsure must be 0 or more, and needs reader="server"; got {self.unsure!r}')
+        if not 0 <= self.unsure < float("inf") or (self.unsure and self.reader == "local"):
+            raise ValueError(f'unsure must be a number, 0 or more, and needs reader="server"; got {self.unsure!r}')
         if not (self.scale == "auto" or (isinstance(self.scale, int) and not isinstance(self.scale, bool)
                                          and self.scale >= 1)):
             raise ValueError(f'scale must be a whole number >= 1 or "auto"; got {self.scale!r}')
@@ -155,13 +159,15 @@ class Profile:
         return (f"Profile {self.name} ({self.version}): crops scaled {used}, {self.band}-px bands, "
                 f"{self.small}-px strip re-reads, reply capped by crop area" + (f"; changed: {changed}" if changed else ""))
 
-    def vllm_command(self, port: int = 8000, gpu_memory: float | None = None) -> str:
+    def vllm_command(self, port: int = 8000, gpu_memory: float | None = None, servers: int = 1) -> str:
         """The ``vllm serve`` command the profile was measured with (vLLM 0.31+).  *gpu_memory* overrides its GPU
-        memory share: with docTR on the same GPU, about 0.7 (and docTR capped near 0.2)."""
+        memory share: with docTR on the same GPU, about 0.7 (and docTR capped near 0.2).  *servers*: processes that take in the
+        requests and prepare the images; with one, an L40S waited for it."""
         return (f"vllm serve {self.model_id} --served-model-name {self.model} --port {port} "
                 f"--speculative-config '{{\"method\": \"mtp\", \"num_speculative_tokens\": {self.mtp_tokens}}}' "
                 f"--gpu-memory-utilization {gpu_memory or self.gpu_memory_utilization} --max-model-len 16384 "
-                f"--max-num-seqs {self.max_num_seqs} --limit-mm-per-prompt '{{\"image\": 1}}'")
+                f"--max-num-seqs {self.max_num_seqs} --limit-mm-per-prompt '{{\"image\": 1}}'"
+                + (f" --api-server-count {servers}" if servers > 1 else ""))
 
 
 PROFILES = {
@@ -212,10 +218,20 @@ PROFILES = {
     # a heading keeps its words where they are lines of their own in the other region.  LoC's words aren't used for it.
     # 2026-12-31b: 80 numbers or more counting up by one ("1. 2. 3. ...") go where docTR didn't see them; a region with
     # more text than print of the page's size could fill is flagged "overfull".
-    "newsprint-2026": Profile("newsprint-2026", "2026-12-31b"),
+    # 2026-12-31c: a tall region's bands are cut between two lines of print where there is a gap, so that no line is read
+    # twice; elsewhere they overlap as before.
+    # 2026-12-31d: mastheads and running headers are read (not page numbers), and stand before the page's columns
+    # (NewsBench 0.979 -> 0.984); a read that is only a rule ("---") is no text.
+    # 2026-12-31e: text read off a blank margin or a cut-off strip of the next page is blanked ("margin"); a headline
+    # joins the leftmost of the columns level under it, and the page's heading is no column's headline.
+    # 2027-01-01: the old long s read as f ("fuch") is s again, on pages that show it (before about 1810).
+    # 2027-01-01b: a margin isn't blanked right under a heading that gave up its copy of the line below, nor a strip where
+    # the long s was put back.
+    # 2027-01-02: a printed "<" beside the model's HTML ("Children < 12 free") no longer cuts off the text after it.
+    "newsprint-2026": Profile("newsprint-2026", "2027-01-02", read_mastheads=True, page_order=True, long_s=True),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2026-12-31b", furniture=True),
+    "ndnp-2026": Profile("ndnp-2026", "2027-01-02", furniture=True, long_s=True),
 }
 
 

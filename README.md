@@ -41,7 +41,7 @@ pip install "newspaper-ocr[mineru,doclayout]"
 
 # Mac / local (lowest memory): DocLayout-YOLO + GLM-OCR
 pip install "newspaper-ocr[doclayout]"    # DocLayout-YOLO detector
-pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model
+pip install "newspaper-ocr[glm-ocr]"      # GLM-OCR vision-language model, and docTR for --backend glm-ocr
 
 # Other optional backends:
 pip install "newspaper-ocr[paddlex]"      # PP-DocLayout detector
@@ -77,7 +77,7 @@ pipe = Pipeline(recognizer="glm-ocr")     # detector="auto" -> doclayout_yolo
 pages = pipe.ocr_pdf("issue.pdf")
 
 # Bundled fine-tuned Tesseract model (free, fully local)
-pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
+pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 
 # JSON output with bounding boxes, confidence, and status
 pipe = Pipeline(output="json")
@@ -90,10 +90,11 @@ results = pipe.ocr_batch(["page1.jp2", "page2.jp2", "page3.jp2"])
 
 ```bash
 newspaper-ocr page.jp2                                     # basic OCR
-newspaper-ocr page.jp2 --backend glm-ocr --output json    # Mac/local: DocLayout + GLM-OCR, JSON
+newspaper-ocr page.jp2 --backend glm-ocr --output json    # GLM-OCR in this process (a GPU helps), JSON
+newspaper-ocr page.jp2 --backend glm-ocr --server http://localhost:8000/v1    # ... on an OCR server
 newspaper-ocr page.jp2 --detector mineru --hole-fill-detector doclayout_yolo \
     --backend mineru                                       # Linux + CUDA: best accuracy
-newspaper-ocr page.jp2 --model news_combo_fast            # bundled fine-tuned model
+newspaper-ocr page.jp2 --model news_alto_fast             # bundled fine-tuned model
 newspaper-ocr *.jp2 --outdir results/ --output text       # batch to files
 newspaper-ocr issue.pdf --outdir results/                 # multi-page PDF, one file per page
 newspaper-ocr page.jp2 --backend mineru --markup raw      # keep VLM HTML tables/LaTeX (default: plain text)
@@ -128,6 +129,9 @@ is real API spend ($0 = local). Higher is better.
 | none (whole page) | Tesseract | — | 0.677 | 0.662 | 0.844 | $0.00 |
 | AS-YOLO | Tesseract | 0.8.1 | 0.620 | 0.602 | 0.706 | $0.00 |
 
+The Tesseract rows are from before 0.17: reading has improved since and the scoring now covers 19 pages, so don't
+compare them with the [guide's table of Tesseract models](docs/guide.md#bundled-fine-tuned-models).
+
 **The harness earns its keep.** Compare the same recognizer with no detector (raw
 whole page) vs the full detect → layout pipeline: Tesseract **0.677 → 0.919
 (+0.24)** and Gemini-flash-lite **0.820 → 0.936 (+0.12)**. The whole-page rows are
@@ -146,7 +150,8 @@ Practical guidance:
 - **Linux + CUDA GPU (best accuracy):** MinerU2.5 with DocLayout-YOLO filling its holes (0.974) — see [below](#best-result-mineru--doclayout-hole-fill-0974-local-free).
 - **Mac / local (lowest memory):** `detector="auto"` (→ DocLayout-YOLO) + `glm-ocr` (0.959). On a CUDA box without MinerU, `paddleocr-vl` scores a bit higher (0.970).
 - **Cheapest hosted:** PaddleX + Gemini-flash-lite reaches 0.936 at ~$4.51/100 pages.
-- **Free / fully local / no GPU:** DocLayout-YOLO + Tesseract still reaches 0.919.
+- **Free / fully local / no GPU:** DocLayout-YOLO + Tesseract (0.919 in version 0.8.1 on 15 pages;
+  the guide [compares today's Tesseract models](docs/guide.md#bundled-fine-tuned-models)).
 - **Avoid** the whole-page (no-detector) path on dense pages — layout is the bottleneck.
 
 _(0.8.1, 0.9.0 and 0.10.0 rows are the GPU matrix (L40S); the vLLM row runs
@@ -196,7 +201,7 @@ own layout and reading-order stage internally, so it reaches 0.966 — essential
 tied with our harness (0.970). The lesson isn't "our recognizer wins," it's
 **layout handling is the whole game**: a raw model needs a layout pipeline — ours,
 or one built in — to read a full page. Our harness supplies that layer to *any*
-recognizer, from free Tesseract (0.919) to a hosted VLM (0.975).
+recognizer, from free Tesseract (0.919 in version 0.8.1) to a hosted VLM (0.975).
 
 ### Best result: MinerU + DocLayout hole fill (0.974, local, free)
 
@@ -260,12 +265,13 @@ see [docs/guide.md](docs/guide.md#architecture).
 
 ## License
 
-newspaper-ocr's code is MIT. The layout models it can download are separate files with their own licenses and are not
-part of the package:
+newspaper-ocr's code is MIT. The bundled Tesseract model `news_alto_fast` is a modified version of Tesseract's English
+model, under the [Apache License 2.0](src/newspaper_ocr/tessdata/README.md). The layout models it can download are
+separate files with their own licenses and are not part of the package:
 
 - The American Stories layout model, which `newsprint-2026` uses, names Ultralytics and AGPL-3.0 in its own file.
-- [`newsprint-layout-yolov8m`](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), versions 1 and 2, an option
-  (`--layout-model newsprint-layout-yolov8m-v2`), is AGPL-3.0.
+- [Newsprint](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), an option (`--layout-model newsprint-layout`),
+  is AGPL-3.0.
 
 Neither is required: `--layout-model FILE.onnx` takes another model with the same labels, and other detectors work
 without them.

@@ -1,10 +1,13 @@
 from __future__ import annotations
+
+import math
 import re
 from pathlib import Path
 from typing import Callable
 from PIL import Image
 from newspaper_ocr import chunking
-from newspaper_ocr.models import BBox, Region, PageLayout
+from newspaper_ocr.models import BBox, Line, PageLayout, Region
+from newspaper_ocr.page_image import to_rgb
 from newspaper_ocr.labels import FORMULA, FURNITURE, NOISE, PICTURE, TITLE, labels_with
 from newspaper_ocr.detectors.base import Detector
 from newspaper_ocr.recognizers.base import LineRecognizer, RegionRecognizer
@@ -59,6 +62,8 @@ class Pipeline:
         text_census: bool | str = "auto",
         layout_overlaps: str = "auto",
         page_order: bool = False,
+        stray_mark_filter: bool = True,
+        long_s: bool = True,
     ):
         from newspaper_ocr.detectors import DETECTORS
         from newspaper_ocr.recognizers import RECOGNIZERS
@@ -235,6 +240,14 @@ class Pipeline:
         if picture_text_filter == "auto":
             picture_text_filter = isinstance(self.recognizer, LineRecognizer)
         self.picture_text_filter = bool(picture_text_filter)
+
+        # Drop the smudges, specks and column rules Tesseract reads as letters
+        # (see stray_marks).  Only regions with Tesseract's word boxes are touched.
+        self.stray_mark_filter = stray_mark_filter
+
+        # The old long s that a region recognizer read as f ("fuch") back to s, on pages that show it (long_s).
+        # Needs wordfreq; without it the text stays as read.
+        self.long_s = long_s
 
         # Re-read boxes a region recognizer read short, judged by Tesseract
         # reads of the few sparse boxes (see short_reads; issue #54).  "auto"
@@ -471,12 +484,17 @@ class Pipeline:
             text = read.text or ""
             if (read.status == "ok" and not self._MATH.search(text)
                     and len(self._WORD.findall(text)) >= self.PICTURE_MIN_WORDS):
-                pic.text = text
+                pic.text, pic.read_words = text, read.read_words
         return layout
 
     #: A picture read is kept when at least this share of its words (3+
     #: letters) also occur in the page's other regions.
     PICTURE_TEXT_MIN_SHARED = 0.3
+    #: With Tesseract's word boxes: a read with a smaller share of boxes holding
+    #: such a word is blanked, and a box without one is kept only from this
+    #: confidence (0-100).
+    PICTURE_KNOWN_SHARE = 0.05
+    PICTURE_SURE = 50.0
     #: Too few words to judge: a read with fewer is kept (a short heading, a
     #: brand name, non-Latin text), and so is every read on a page with too
     #: little text outside its pictures to compare against.
@@ -495,8 +513,15 @@ class Pipeline:
         with the rest of the page and the real ones at least 33%, and dropping
         the noise was worth +0.0056 overall with DocLayout + Tesseract
         (issue #55).  The original read is kept in ``text_primary``.
+
+        A read with Tesseract's word boxes is judged more closely.  Most scraps
+        are too short for that rule, and it blanked whole ads for their names and
+        prices.  The read is blanked when under ``PICTURE_KNOWN_SHARE`` of its
+        words occur elsewhere on the page; otherwise the words that don't are
+        dropped one by one where Tesseract was unsure of them.
         """
         from newspaper_ocr.labels import PICTURE_LABELS
+        from newspaper_ocr.stray_marks import cut_words, word_spans
         pics = [r for r in layout.regions if r.label in PICTURE_LABELS and (r.text or "").strip()]
         if not pics:
             return layout
@@ -506,6 +531,30 @@ class Pipeline:
             return layout
         vocab = set(page_words)
         for r in pics:
+            spans = word_spans(r.text, r.read_words) if r.read_words else None
+            if spans:
+                letters = [c for c in r.text if c.isalpha()]
+                if sum(not c.isascii() for c in letters) > len(letters) / 2:
+                    continue                            # a script the page's a-z words can't vouch for
+                known = [any(t in vocab for t in self._WORD3.findall(w.text.lower())) for w in r.read_words]
+                few = sum(known) < self.PICTURE_KNOWN_SHARE * len(known)
+                keep = [not few and (k or w.confidence >= self.PICTURE_SURE) for k, w in zip(known, r.read_words)]
+                if not all(keep):
+                    r.text_primary = r.text_primary or r.text
+                    r.text = cut_words(r.text, [s for s, k in zip(spans, keep) if not k])
+                    r.read_words = [w for w, k in zip(r.read_words, keep) if k]
+                    if r.lines:                         # they still hold the words that went
+                        rows: dict = {}
+                        for w in r.read_words:
+                            rows.setdefault(w.line, []).append(w)
+                        r.lines = [Line(bbox=BBox(int(min(w.box[0] for w in ws)), int(min(w.box[1] for w in ws)),
+                                                  math.ceil(max(w.box[2] for w in ws)),
+                                                  math.ceil(max(w.box[3] for w in ws))),
+                                        image=None, text=" ".join(w.text for w in ws), confidence=r.confidence)
+                                   for ws in rows.values()]
+                    if not r.text:
+                        r.confidence = 0.0
+                continue
             words = self._WORD3.findall(r.text.lower())
             if len(words) < self.PICTURE_TEXT_MIN_WORDS:
                 continue
@@ -896,7 +945,8 @@ class Pipeline:
         """Normalize an input into an RGB :class:`PIL.Image.Image`.
 
         Accepts an open image or a path (loaded from disk), and converts any
-        non-RGB mode — grayscale scans are common — so detectors and recognizers
+        non-RGB mode — grayscale scans are common; 16-bit and transparent
+        ones need care, see :mod:`newspaper_ocr.page_image` — so detectors and recognizers
         get a consistent 3-channel image. Anything else raises a clear
         ``TypeError`` instead of failing cryptically deep in a detector.
         """
@@ -907,8 +957,8 @@ class Pipeline:
                 "expected a PIL Image or a path to one, got "
                 f"{type(image).__name__}"
             )
-        if image.mode != "RGB":
-            image = image.convert("RGB")
+        if image.mode != "RGB" or image.has_transparency_data:
+            image = to_rgb(image)
         return image
 
     def _dedup_regions(self) -> bool:
@@ -943,6 +993,8 @@ class Pipeline:
         ``image`` may be an open :class:`PIL.Image.Image` or a path; non-RGB
         inputs (e.g. grayscale scans) are converted automatically.
         """
+        if not getattr(self._local, "nested", False):
+            self._local.has_long_s = False               # asked anew for each page (_fix_long_s)
         image = self._load_image(image)
         layout = self.detector.detect(image)
         layout = self.layout_processor.process(layout)
@@ -1063,6 +1115,10 @@ class Pipeline:
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
 
+        if self.stray_mark_filter and not getattr(self._local, "nested", False):   # nested: once back on its page
+            from newspaper_ocr.stray_marks import drop_stray_marks
+            layout = drop_stray_marks(layout, getattr(self.recognizer, "model", ""))
+
         # Text cleaning (dehyphenation, line joining) only for line-level recognizers.
         # Region-level recognizers (GLM-OCR, VLMs) already return clean text.
         if isinstance(self.recognizer, LineRecognizer):
@@ -1099,9 +1155,27 @@ class Pipeline:
             from newspaper_ocr.region_repair import drop_duplicate_regions
             layout = drop_duplicate_regions(layout, contained_only=self._dedup_contained_only())
 
+        place = self.word_detector is not None and not getattr(self._local, "nested", False)
+        if not place or self.spell_checker.enabled:      # else after the census, which compares with the detector's reads
+            layout = self._fix_long_s(layout)
         layout = self.spell_checker.check(layout)
-        if self.word_detector is not None and not getattr(self._local, "nested", False):
+        if place:
             layout = self._word_geometry(layout)
+        return layout
+
+    def _fix_long_s(self, layout: PageLayout) -> PageLayout:
+        """The old long s read as f back to s (long_s), in a region recognizer's reads of a page.  Whether the page has
+        it is asked until it does, then kept for what is read later: the census's regions, and a picture's (nested),
+        which never settle it themselves.  Regions that came with their own words keep them."""
+        from newspaper_ocr import long_s
+        if not (self.long_s and isinstance(self.recognizer, RegionRecognizer)):
+            return layout
+        if not getattr(self._local, "has_long_s", False) and not getattr(self._local, "nested", False):
+            self._local.has_long_s = long_s.on_page([r.text for r in layout.regions])
+        if getattr(self._local, "has_long_s", False):
+            texts = {i: r.text for i, r in enumerate(layout.regions) if not any(ln.text or ln.words for ln in r.lines)}
+            for i, text in long_s.fix_regions(texts).items():
+                layout.regions[i].text = text
         return layout
 
     def _word_geometry(self, layout: PageLayout) -> PageLayout:
@@ -1143,6 +1217,7 @@ class Pipeline:
                 n += 1
             region.id = f"r{n}"
             taken.add(region.id)
+        layout = self._fix_long_s(layout)
         import time
         t0 = time.perf_counter()
         layout = wg.add_word_geometry(layout, detected)
@@ -1208,6 +1283,7 @@ class Pipeline:
         read again on its own crop.  Its regions replace it only if they have at
         least as many words and pass word_geometry.replacement_ok against its
         text and the words detected inside it; otherwise it stays."""
+        from dataclasses import replace
         from newspaper_ocr.labels import PICTURE_LABELS
         from newspaper_ocr.word_geometry import _inside, replacement_ok
         W, H = layout.image.size
@@ -1221,6 +1297,14 @@ class Pipeline:
                     sub = self.analyze(layout.image.crop((b.x0, b.y0, b.x1, b.y1)))
                 finally:
                     self._local.nested = False
+                for x in sub.regions:                        # onto the page
+                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
+                    x.read_words = [replace(w, box=(w.box[0] + b.x0, w.box[1] + b.y0, w.box[2] + b.x0,
+                                                    w.box[3] + b.y0)) for w in x.read_words]
+                if self.stray_mark_filter:
+                    from newspaper_ocr.stray_marks import drop_stray_marks
+                    drop_stray_marks(replace(layout, regions=[o for o in layout.regions if o is not r] + sub.regions),
+                                     getattr(self.recognizer, "model", ""), only=sub.regions)
                 parts = [x.text or "" for x in sub.regions if x.status == "ok"]
                 reads = [d.text for d in detected if _inside(d, (b.x0, b.y0, b.x1, b.y1))]
                 if (sum(len(t.split()) for t in parts) < len(r.text.split())
@@ -1229,7 +1313,6 @@ class Pipeline:
                     continue
                 from newspaper_ocr.word_geometry import census_id
                 for x in sub.regions:
-                    x.bbox = BBox(x.bbox.x0 + b.x0, x.bbox.y0 + b.y0, x.bbox.x1 + b.x0, x.bbox.y1 + b.y0)
                     x.source, x.id = "census", census_id()
                     out.append(x)
                 if record is not None:
@@ -1259,9 +1342,11 @@ class Pipeline:
 
     def __setstate__(self, state):
         import threading
-        # a Pipeline pickled before word geometry existed lacks these fields
+        # a Pipeline pickled before these settings existed lacks their fields
         state.setdefault("word_detector", None)
         state.setdefault("text_census", "auto")
+        state.setdefault("stray_mark_filter", True)
+        state.setdefault("long_s", True)
         self.__dict__.update(state)
         self._local = threading.local()
 

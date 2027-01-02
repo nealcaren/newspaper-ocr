@@ -2,8 +2,12 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+
+from PIL import Image
+
 from newspaper_ocr.models import Line, Region
 from newspaper_ocr.recognizers.base import LineRecognizer
+from newspaper_ocr.recognizers.tesseract import _BUNDLED_TESSDATA, region_input, set_words
 
 try:
     import tesserocr
@@ -56,12 +60,15 @@ def _find_tessdata() -> str:
 
 class TesserocrRecognizer(LineRecognizer):
     """Fast Tesseract recognition via C API bindings (no subprocess overhead)."""
+    upscale = True                  # for one pickled before the setting existed
+
 
     def __init__(
         self,
         model: str = "eng",
         tessdata_dir: str | Path | None = None,
         mode: str = "region",
+        upscale: bool = True,
     ):
         if tesserocr is None:
             raise ImportError(
@@ -72,8 +79,11 @@ class TesserocrRecognizer(LineRecognizer):
         if mode not in ("line", "region"):
             raise ValueError(f"mode must be 'line' or 'region', got '{mode}'")
         self.mode = mode
+        self.upscale = upscale
         self.model = model
 
+        if tessdata_dir is None and (_BUNDLED_TESSDATA / f"{model}.traineddata").exists():
+            tessdata_dir = _BUNDLED_TESSDATA
         tessdata = str(tessdata_dir) if tessdata_dir else _find_tessdata()
         self.api = tesserocr.PyTessBaseAPI(path=tessdata, lang=model)
         if mode == "region":
@@ -90,8 +100,10 @@ class TesserocrRecognizer(LineRecognizer):
 
     def recognize_region(self, region: Region) -> Region:
         """Recognize all text in a region crop via the C API."""
-        self.api.SetImage(region.image)
+        crop, scale = region_input(region, self.model, self.upscale)
+        self.api.SetImage(Image.fromarray(crop))
         region.text = self.api.GetUTF8Text().strip()
+        set_words(region, self.api.GetTSVText(0), scale)
         region.confidence = self.api.MeanTextConf() / 100.0
         return region
 

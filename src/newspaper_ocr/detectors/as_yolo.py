@@ -64,15 +64,10 @@ LAYOUT_MODEL_FILENAME = "layout_model_new.onnx"
 #: commit it is fetched at and its sha256.
 PUBLISHED_LAYOUT_MODELS = {
     # American Stories' model tuned on boxes that agents corrected (AGPL-3.0); use with :class:`WeakBoxes`
-    "newsprint-layout-yolov8m": (
-        "NealCaren/newsprint-layout-yolov8m", "newsprint-layout-yolov8m.onnx",
-        "0e44fb9d8b790bcadb454278fc961a36242170ad",
-        "fedb2db16da758b7f71c2c32ee9e48566f467323bf40780678ea2b0a852b529d"),
-    # tuned again from American Stories' model, with 300 more pages; its own cutoffs (:data:`PUBLISHED_WEAK_BOXES`)
-    "newsprint-layout-yolov8m-v2": (
-        "NealCaren/newsprint-layout-yolov8m", "newsprint-layout-yolov8m-v2.onnx",
-        "30441d13e82191ee1191cefd3fb4b978f927a13d",
-        "be02c56704de3a937082c9c3433f0d464bb664c3d78572a4c710679bba6ac8e4"),
+    "newsprint-layout": (
+        "NealCaren/newsprint-layout-yolov8m", "newsprint-layout.onnx",
+        "REVISION",
+        "f2380d5a6cfb446e07a8da9d1156816d1c51c3218b41fb7e59eed142891ce334"),
 }
 #: The name for American Stories' own layout model.
 AMERICAN_STORIES = "american-stories"
@@ -206,16 +201,15 @@ class WeakBoxes:
     """Which of a layout model's boxes to keep when it is unsure of many: the sure ones, then unsure ones where little
     is covered yet, so that a column the model half saw is read and a doubtful box over a good one is not.
 
-    The values are those of ``newsprint-layout-yolov8m`` (:data:`PUBLISHED_LAYOUT_MODELS`): the cutoffs set on 55
-    development pages, the last three on pages used for the model before it.  They mean nothing for another model;
-    :data:`PUBLISHED_WEAK_BOXES` has each published model's."""
+    The values are those of ``newsprint-layout`` (:data:`PUBLISHED_LAYOUT_MODELS`): the cutoffs set on development
+    pages, the last four on pages used for a trial model before it.  They mean nothing for another model."""
 
     #: Confidence from which a box of each label is sure...
-    article: float = 0.52
-    cartoon_or_advertisement: float = 0.40
-    headline: float = 0.10
+    article: float = 0.44
+    cartoon_or_advertisement: float = 0.52
+    headline: float = 0.44
     #: ...and of any other label.
-    other: float = 0.32
+    other: float = 0.40
     #: Of two boxes that share more than this of their union, whatever their labels, the less confident goes.
     overlap: float = 0.7
     #: An unsure box is looked at from this confidence on...
@@ -242,19 +236,6 @@ class WeakBoxes:
                     and all(i <= self.holds * a for i, a in inside)):
                 kept.append((label, box, True))
         return kept
-
-
-#: The values of each published layout model.
-PUBLISHED_WEAK_BOXES = {
-    "newsprint-layout-yolov8m": WeakBoxes(),
-    "newsprint-layout-yolov8m-v2": WeakBoxes(article=0.46, cartoon_or_advertisement=0.52, headline=0.28, other=0.16),
-}
-
-
-def _weak_boxes_for(layout_model) -> WeakBoxes:
-    """The values for *layout_model*, a published model's name or its file under its published name; for any other
-    file, those of the first."""
-    return PUBLISHED_WEAK_BOXES.get(Path(layout_model or "").name.removesuffix(".onnx"), WeakBoxes())
 
 
 def _area(b) -> int:
@@ -735,9 +716,9 @@ class AsYoloDetector(Detector):
         Whether regions carry their part of the page (default).  Without it a caller that cuts its own crops saves
         the time; line detection needs the images and makes them either way.
     weak_boxes : WeakBoxes or bool, optional
-        For a layout model that gives many unsure boxes (the ``newsprint-layout-yolov8m`` ones, given as
+        For a layout model that gives many unsure boxes (``newsprint-layout``, given as
         *layout_model*): keep the sure ones, and unsure ones only where little is covered
-        (:class:`WeakBoxes`; True for that model's values).  Default off: every box from confidence 0.01, as the
+        (:class:`WeakBoxes`; True for its values).  Default off: every box from confidence 0.01, as the
         American Stories model needs.  The second look at a tall column is picked the same way.  Unsure
         regions carry ``source="weak"``.
     """
@@ -761,7 +742,7 @@ class AsYoloDetector(Detector):
         region_images: bool = True,
     ):
         self._region_images = region_images or not skip_lines
-        self._weak_boxes = _weak_boxes_for(layout_model) if weak_boxes is True else weak_boxes or None
+        self._weak_boxes = WeakBoxes() if weak_boxes is True else weak_boxes or None
         self._skip_lines = skip_lines
         opts = ort.SessionOptions()
         if threads is not None:

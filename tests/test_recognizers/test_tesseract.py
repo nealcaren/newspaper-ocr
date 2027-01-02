@@ -105,3 +105,28 @@ def test_tesseract_recognize_region_has_method(has_tesseract):
     rec_region = TesseractRecognizer(mode="region")
     assert hasattr(rec_line, "recognize_region")
     assert hasattr(rec_region, "recognize_region")
+
+
+#: A tesseract that writes the first line of its text, then is killed or gives up.
+_CRASHES = """#!/bin/sh
+[ "$1" = --version ] && exit 0
+if [ "$2" = stdout ]; then echo "the first line"; else echo "the first line" > "$2.txt"; : > "$2.tsv"; fi
+echo "something broke" >&2
+%s
+"""
+
+
+@pytest.mark.parametrize("end, code", [("exit 1", 1), ("kill -SEGV $$", -11)])
+@pytest.mark.parametrize("mode", ["line", "region"])
+def test_a_crash_partway_is_an_error_not_a_short_read(tmp_path, monkeypatch, mode, end, code):
+    exe = tmp_path / "tesseract"
+    exe.write_text(_CRASHES % end)
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    image, box = Image.new("RGB", (200, 40), "white"), BBox(0, 0, 200, 40)
+    rec = TesseractRecognizer(mode=mode)
+    with pytest.raises(RuntimeError, match=rf"exit code {code}\): something broke"):
+        if mode == "line":
+            rec.recognize(Line(bbox=box, image=image))
+        else:
+            rec.recognize_region(Region(bbox=box, image=image, label="text"))

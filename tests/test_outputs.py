@@ -545,3 +545,79 @@ def test_numbers_the_model_counted_on_from_stay(text, seen, left):
     out = page_outputs(Image.new("RGB", (900, 600), "white"), [[_r("article", 10, 50, 800, 550)]], {(0, 0): Read(text)},
                        Det(_row(seen, 20, 60)), messages=True, repeats=True)
     assert out["json"]["regions"][0]["text"] == left
+
+
+def test_margins_read_as_text_are_blanked():
+    """A cut-off strip of the next page and a tall blank lose their text; real print that docTR missed elsewhere, and a
+    column at the page's side that docTR bears out, keep it."""
+    invented = "It will be used to regulate the use of the land by all"
+    boxes = {"strip": (0, 100, 40, 900), "column": (50, 100, 450, 480), "side": (990, 100, 1400, 480),
+             "missed": (500, 100, 900, 480), "short": (1360, 500, 1400, 700), "tall": (910, 100, 980, 900),
+             "ad": (0, 920, 60, 990)}
+    arts = [[_r("cartoon_or_advertisement" if k == "ad" else "article", *b)] for k, b in boxes.items()]
+    said = {k: TEXT if k in ("column", "side") else "ing ter ed of the" if k == "strip" else invented for k in boxes}
+    reads = {(i, 0): Read(said[k]) for i, k in enumerate(boxes)}
+    det = Det(_words(TEXT, 60, 120, 20, 5) + _words(TEXT, 1000, 120, 20, 5) + _words("x", 5, 200, 20))
+    page = Image.new("RGB", (1400, 1000), "white")
+
+    def run(words, **kw):
+        out = page_outputs(page, arts, dict(reads), words, page_path="p.jpg", **kw)
+        regs = dict(zip(boxes, out["json"]["regions"]))
+        return out, {k for k, r in regs.items() if r["status"] == "margin"}, regs
+    out, gone, regs = run(det, margins=True)
+    assert gone == {"strip", "tall"}
+    assert all(r["text"] == ("" if k in gone else said[k]) for k, r in regs.items())
+    assert regs["strip"]["raw_text"] == said["strip"] and regs["strip"]["fixes"] == ["margin"]
+    assert 'CONTENT="ter"' not in out["alto"] and {r["i"] for r in out["words"]["regions"]} == {1, 2, 3, 4, 6}
+    assert run(det)[1] == run(None, margins=True)[1] == run(Det([]), margins=True)[1] == set()
+    import re
+    from itertools import product
+    column = " ".join("".join(t) for t in product("bcdfghpt", "aeio", "lmnr"))  # 128 different words: real print docTR missed
+    reads[5, 0] = Read(column)
+    assert run(det, margins=True)[1] == {"strip"} and len(re.findall(r"\w+", column)) == 128
+
+
+def test_margins_keep_what_doctr_cannot_judge():
+    """Prices in a strip have no word docTR could bear out; words a few px outside the box are its words; and a region
+    that could not be read keeps its status."""
+    arts = [[_r("article", 0, 100, 40, 480)], [_r("article", 50, 100, 450, 480)], [_r("article", 1360, 100, 1400, 900)],
+            [_r("article", 0, 500, 300, 600)]]
+    (w,) = _words("x", 0, 0, 20)
+    w.x0, w.x1, w.y0, w.y1 = 295, 309, 540, 550                    # centred 2 px outside the last box
+    det = Det(_words(TEXT, 60, 120, 20, 5) + _words("12 50", 5, 200, 10) + [w])
+    page = Image.new("RGB", (1400, 1000), "white")
+    last = Read("It will be used to regulate the use", ["error: 500"])
+    out = page_outputs(page, arts, {(0, 0): Read("12 50 13 75 9 40"), (1, 0): Read(TEXT), (2, 0): last,
+                                    (3, 0): Read("It will be used to regulate")}, det,
+                       page_path="p.jpg", margins=True)
+    regs = out["json"]["regions"]
+    assert regs[0]["status"] == "ok" and regs[0]["text"] and regs[1]["status"] == "ok"
+    assert regs[2]["status"] != "margin" and regs[3]["status"] == "ok"
+
+
+def test_a_line_trimmed_from_a_heading_is_not_blanked_below_it_too():
+    """The heading gave its copy of "ing ter ed of the" up to the strip under it: blanked there, no copy would be left."""
+    from newspaper_ocr import verdict
+    page = Image.new("RGB", (1400, 1000), "white")
+    det = Det(_words(TEXT, 60, 120, 20, 5))
+    for head, trimmed in (("LOCAL NEWS ing ter ed of the", True), ("LOCAL NEWS", False)):
+        arts = [[_r("headline", 0, 70, 40, 98)], [_r("article", 0, 100, 40, 900)], [_r("article", 50, 100, 450, 480)]]
+        reads = {(0, 0): Read(head), (1, 0): Read("ing ter ed of the same and more"), (2, 0): Read(TEXT)}
+        verdict.before_words(arts, reads, trim_spill=True)
+        regs = page_outputs(page, arts, reads, det, page_path="p.jpg", margins=True)["json"]["regions"]
+        assert regs[0]["text"] == "LOCAL NEWS"
+        assert (regs[1]["status"], bool(regs[1]["text"])) == (("ok", True) if trimmed else ("margin", False))
+
+
+def test_a_narrow_column_with_the_long_s_put_back_is_no_margin():
+    """docTR reads the long s as f too, so it bears out none of the words put right."""
+    arts = [[_r("article", 0, 100, 40, 900)], [_r("article", 50, 100, 450, 480)]]
+    body, seen = _words(TEXT, 60, 120, 20, 5), _words("fuch fhould fome", 2, 110, 10, 2)
+    for det, fixes, status in ((Det(seen + body), ["long_s"], "ok"), (Det(seen + body), [], "margin"),
+                               (Det(body), ["long_s"], "ok"), (Det(body), [], "margin")):       # or docTR sees nothing
+        strip = Read("such should some")
+        if fixes:
+            strip.raw_text, strip.fixes = "fuch fhould fome", fixes
+        regs = page_outputs(Image.new("RGB", (1400, 1000), "white"), arts, {(0, 0): strip, (1, 0): Read(TEXT)}, det,
+                            page_path="p.jpg", margins=True)["json"]["regions"]
+        assert regs[0]["status"] == status

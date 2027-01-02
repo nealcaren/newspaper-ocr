@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "newspaper-ocr"
-version = "0.15.0"
+version = "0.17.0"
 description = "Modular OCR pipeline for historical newspaper scans"
 readme = "README.md"
-license = "MIT"
+license = "MIT AND Apache-2.0"  # Apache: the Tesseract model news_alto_fast
+license-files = ["LICENSE", "src/newspaper_ocr/tessdata/LICENSE"]
 requires-python = ">=3.11"
 authors = [
     {name = "Neal Caren", email = "neal.caren@gmail.com"},
@@ -23,7 +24,7 @@ classifiers = [
     "Topic :: Text Processing :: General",
 ]
 dependencies = [
-    "pillow>=10.0",
+    "pillow>=10.1",
     "opencv-python-headless>=4.8",
     "onnx>=1.14",
     "onnxruntime>=1.16",
@@ -43,7 +44,7 @@ Issues = "https://github.com/nealcaren/newspaper-ocr/issues"
 tesseract = []
 paddlex = ["paddlepaddle", "paddlex", "opencv-contrib-python", "pypdfium2"]
 doclayout = ["doclayout-yolo>=0.0.3", "dill", "huggingface-hub>=0.20"]
-glm-ocr = ["transformers>=5.1", "torch"]
+glm-ocr = ["transformers>=5.1", "torch", "python-doctr>=1.0", "wordfreq>=3.0"]
 kraken = ["kraken>=5.0", "huggingface-hub>=0.20"]
 trocr = ["transformers>=4.30", "torch"]
 lightonocr = ["transformers>=4.50", "torch"]
@@ -51,12 +52,12 @@ paddleocr-vl = ["transformers>=5.3", "torch"]
 mineru = ["mineru-vl-utils[transformers]>=2.0", "torch"]
 mineru-vllm = ["mineru-vl-utils>=2.0", "vllm>=0.19.1,<0.29"]  # mineru-vl-utils 2.0.x breaks on vLLM 0.29+
 api = ["httpx>=0.24"]
-pdf = ["pymupdf>=1.24"]
+pdf = ["pymupdf>=1.24.3"]
 words = ["python-doctr>=1.0", "torch", "wordfreq>=3.0"]
 run = ["pyarrow>=12", "python-doctr>=1.0", "torch", "wordfreq>=3.0"]
 scheme = ["newspaper-ocr[run]"]  # its name before #140
 all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonocr,paddleocr-vl,mineru,api,pdf,words]"]
-dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24", "rapidfuzz>=3.0", "wordfreq>=3.0", "lxml"]
+dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24.3", "rapidfuzz>=3.0", "wordfreq>=3.0", "lxml"]
 
 [project.scripts]
 newspaper-ocr = "newspaper_ocr.cli:entry"
@@ -65,4 +66,4 @@ newspaper-ocr = "newspaper_ocr.cli:entry"
 where = ["src"]
 
 [tool.setuptools.package-data]
-newspaper_ocr = ["tessdata/*.traineddata"]
+newspaper_ocr = ["tessdata/*.traineddata", "tessdata/README.md", "tessdata/LICENSE", "long_s_phrases.json"]

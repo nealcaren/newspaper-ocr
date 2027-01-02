@@ -154,7 +154,7 @@ def fingerprint(recognizer) -> dict:
     root = Path(newspaper_ocr.__file__).resolve().parent
     h = hashlib.sha1()
     files = sorted((root / "recognizers").glob("*.py")) + [
-        root / name for name in ("_mineru.py", "repetition.py", "markup.py", "errors.py")]
+        root / name for name in ("_mineru.py", "repetition.py", "markup.py", "errors.py", "print_size.py")]
     for f in files:
         if f.exists():
             h.update(f.name.encode() + f.read_bytes())
@@ -206,6 +206,11 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
         v = json.loads(row[0])
         region.text, region.status = v["text"], v["status"]
         region.text_primary = v.get("text_primary", "")
+        if v.get("read_words"):                     # Tesseract's word boxes, which the stray-mark filter needs
+            from newspaper_ocr.models import ReadWord
+            x, y = region.bbox.x0, region.bbox.y0
+            region.read_words = [ReadWord((a + x, b + y, c + x, d + y), text, conf, tuple(line))
+                                 for (a, b, c, d), text, conf, line in v["read_words"]]
         return region
 
     def put(region):
@@ -213,6 +218,10 @@ def install_cache(recognizer, path: Path, namespace: str) -> dict:
             return
         v = {"text": region.text, "status": region.status,
              "text_primary": region.text_primary}
+        if getattr(region, "read_words", None):
+            x, y = region.bbox.x0, region.bbox.y0           # from the crop's corner
+            v["read_words"] = [[(w.box[0] - x, w.box[1] - y, w.box[2] - x, w.box[3] - y), w.text, w.confidence, w.line]
+                               for w in region.read_words]
         k = key(region)
         with lock:
             db.execute("INSERT OR REPLACE INTO reads VALUES (?, ?)", (k, json.dumps(v)))

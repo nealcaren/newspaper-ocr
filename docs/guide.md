@@ -36,7 +36,9 @@ Each page is taken from its **largest embedded image**, not the first one. Pages
 scanned by Google carry a small "Digitized by Google" strip ahead of the page
 image, so taking `images[0]` yields a few-hundred-pixel sliver instead of the
 broadsheet. Pages with no embedded image at all (born-digital, vector text) are
-rendered at `dpi` instead, 300 by default.
+rendered at `dpi` instead, 300 by default. So are pages made of
+layered, partly clear images (text over paper), at the sharpest layer's resolution
+(300 to 600 dpi).
 
 `rotate` accepts 0, 90, 180 or 270 **clockwise**, applied before layout
 detection — a sideways page produces nothing usable, and titles in the same
@@ -55,6 +57,11 @@ for i, image in enumerate(page_images("issue.pdf", rotate=90)):
 
 `page_images` also takes `pages=` to select a subset (zero-based) and
 `prefer_embedded=False` to always render.
+
+## Image Input
+
+Any image Pillow opens, turned into 8-bit RGB. 16-bit scans are scaled to 8 bits (also when the scanner used only 10, 12
+or 14 of the 16), and transparent parts become white, like paper.
 
 ## Phase 1: Layout
 
@@ -214,6 +221,19 @@ A fragment in another foreign script (Tamil, Tibetan, Arabic, U+FFFD) inside an
 English sentence is the same word-for-word swap, so it is re-read and spliced
 in the same way.
 
+**The old long s.** Until about 1800–1810 English print used ſ for s everywhere but at a word's end, and GLM-OCR
+sometimes reads it as f ("fuch", "affortment", "to be fold"). On a page that shows this, such an f becomes s again:
+where the word as read is no word, and for a word either way ("fold", "fame") next to words that nearly always go with
+the s-word, if the other neighbour doesn't go with the f-word ("the fame of"). A page shows it with three different words of five letters or more that are common ones only with s, or two
+if one has seven letters. On 30 test pages of 1773–1810 this corrected about 70% of the misread words; "fail" for "sail" is the
+commonest one left. Two kinds of mistake remain: a real f-word between neighbours of the s-word ("made of fir"),
+and, on about 1 page in 4,000 from 1865–1876 (dialect, mostly), a few words changed on a page without the long s. Turn it
+off for papers after about 1830: `--no-long-s` or `Pipeline(long_s=False)`. It is on by default for region recognizers and in
+the named profiles (setting `long_s`), and needs wordfreq (`newspaper-ocr[words]`; without it the text stays as read). It is
+for English: a page or region with more common words of another language is left alone, but a short foreign phrase on an
+English page may not be. `run` keeps the read in the site JSON's `raw_text`, with `long_s` in `fixes`. It was tested on
+GLM-OCR only.
+
 **Papers that print non-Latin scripts.** The default, `foreign_scripts="all"`,
 assumes the page prints Latin script only (plus Greek), so text in Hebrew,
 Cyrillic, Arabic or an Indic script on a mostly-English page is taken to be
@@ -351,7 +371,8 @@ Recognition backends with different speed/accuracy tradeoffs.
 | Backend | Mode | Speed | CER* | How it works |
 |---------|------|-------|------|-------------|
 | `tesseract` (eng) | line | ~106s | 9.0% | Stock Tesseract, LSTM sequence model |
-| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | **Bundled fine-tuned model** |
+| `tesseract` (news_combo_fast) | line | ~93s | 2.9% | Bundled fine-tuned model for single lines (tight crops) |
+| `tesseract` (news_alto_fast) | region | — | — | **Bundled fine-tuned model for pages** (see below) |
 | `tesseract` | region | ~38s | — | Subprocess per region, Tesseract's own line segmentation |
 | `tesserocr` | line | ~26s | — | C API bindings, no subprocess overhead |
 | `tesserocr` | region | ~25s | — | C API, region-level |
@@ -373,14 +394,59 @@ error instead of pushing the whole machine into swap. Raise or remove the cap wi
 `NEWSPAPER_OCR_MPS_MEMORY_FRACTION` (e.g. `0.8`, or `0` for no limit); an explicit
 `PYTORCH_MPS_HIGH_WATERMARK_RATIO` takes precedence.
 
-### Bundled Fine-Tuned Model
+### Bundled Fine-Tuned Models
 
-The package ships with `news_combo_fast` — a quantized Tesseract model (1.4MB) fine-tuned on ~60K lines of pre-1930 historical newspaper text. It achieves **2.9% CER** vs 9.0% for the stock `eng` model, with no speed penalty.
+The package ships two Tesseract models for historical newspapers. Neither is the default: name one with
+`recognizer_model` (CLI: `--model`). Use `news_alto_fast` for pages. For a model of your own with the same name, pass
+`tessdata_dir` to the recognizer: the bundled one is found first.
 
 ```python
-# Use the fine-tuned model (recommended for historical newspapers)
-pipe = Pipeline(recognizer="tesseract", recognizer_model="news_combo_fast")
+pipe = Pipeline(recognizer="tesseract", recognizer_model="news_alto_fast")
 ```
+
+On the 19 NewsBench pages and on 94 patches typed from Dangerous Press scans:
+
+| Model | Overall | bowF1 | Missed | Extra | Words wrong, patches |
+|-------|---------|-------|--------|-------|----------------------|
+| `news_alto_fast` (5.2 MB) | **.972** | **.956** | **0.40%** | 0.68% | **31.8%** |
+| `eng` (stock) | .971 | .942 | 0.69% | 0.92% | 37.1% |
+| `news_combo_fast` (1.5 MB) | .962 | .938 | 0.96% | **0.62%** | 35.3% |
+
+Overall, `news_alto_fast` and `eng` are nearly tied; `news_alto_fast` has a higher bag-of-words F1 (bowF1) and misses less.
+It isn't comparable with the README's older table of 15 pages. The pages were read at commit 866a26f with this model
+added and its stray-mark cutoff set to 101, as it is now, and scored against NewsBench 3818351. To repeat it, from
+`benchmarks/regression`:
+
+```bash
+NB=/path/to/newsbench      # checked out at 3818351
+python bench.py run doclayout-tess --label alto --newsbench $NB --no-cache \
+    --pipeline-kw '{"recognizer_model": "news_alto_fast"}'
+python bench.py score runs/doclayout-tess/alto --newsbench $NB
+```
+
+The patches are an unpublished comparison: words wrong per 100 typed words, with the image enlarged by a fixed amount (3×
+for `news_combo_fast`, 1.5× for the others). They were typed by an AI and no person has checked them.
+
+- **`news_alto_fast`** was fine-tuned from Tesseract's `tessdata_best` English model (Apache 2.0) on 38,527 lines from
+  99 Black newspapers, 1900-1934. The text is GLM-OCR's, kept where a second reader agreed on every word; no person
+  transcribed it. 7,067 of the lines have a column rule or a speck added at an end, to teach it to ignore them. Its weak
+  spot is pictures, which it can read as scraps of text.
+- **`news_combo_fast`** was fine-tuned on about 60,000 lines of pre-1930 newspaper text. On tight crops of single lines it
+  gets 2.9% of characters wrong against 9.0% for `eng`; `mode="line"` and the `tesseract-news` backend are where it was tested.
+
+### Small print (Tesseract)
+
+Tesseract's line finder expects an x-height of 10 px or more by default, and body type on a 2,800 px page is about that size. In region mode
+`tesseract` and `tesserocr` therefore measure each region's print and enlarge it, up to 3×, to an x-height of 28 px for
+`news_combo_fast` and 16 px for other models. Larger print, and a region with too little of it to measure (a short heading), is left as it is. On 229 article blocks from Dangerous Press
+pages, words that differ from GLM-OCR's read:
+
+| Model | As scanned | Enlarged |
+|-------|-----------|----------|
+| `news_combo_fast` | 61.0% (it returned half the words) | 10.7% |
+| `eng` | 14.9% | 11.8% |
+
+`TesseractRecognizer(upscale=False)` turns it off. Lines read one at a time (`mode="line"`) are not enlarged.
 
 ### Kraken Backend
 
@@ -408,7 +474,17 @@ Requires: `pip install "newspaper-ocr[lightonocr]"`
 pipe = Pipeline(recognizer="glm-ocr")
 ```
 
-Runs either against a local MLX/vLLM server (`mode="api"`, the default) or
+On the command line, `--backend glm-ocr` is another name for `--profile newsprint-2026` (and for `--profile ndnp-2026`
+in `newspaper-ocr ndnp`), so GLM-OCR reads a page the same way whichever command you use: see "In the ordinary command"
+below for what it does. The model runs in this process (without an NVIDIA GPU, on a Mac too, a page takes minutes), or on `--server URL`; `--model` names it. Options the profile
+settles, such as `--detector` or `--word-geometry`, are refused. Until 0.16 this backend put DocLayout boxes, GLM-OCR and
+the steps of `Pipeline` together, on a server at `localhost:8080`. For one more release, `--backend glm-ocr-old` still
+does, with all its options.
+
+`Pipeline(recognizer="glm-ocr")`, above, is unchanged: it puts a pipeline together from parts. In Python, the profile is
+`Pipeline.from_profile("newsprint-2026")`.
+
+The recognizer runs either against a local MLX/vLLM server (`mode="api"`, the default) or
 directly through transformers on a GPU (`mode="local"`).
 
 ```python
@@ -739,6 +815,34 @@ recognizers such as Tesseract) blanks a picture's read when under 30% of its
 words occur in the page's other text; real copy inside an illustrated ad mostly
 shares the page's words and is kept. The original read stays in `text_primary`.
 
+In region mode, where Tesseract also gives each word's box and confidence, a closer rule replaces the 30% one. A word is
+known when it holds three or more letters that occur as a word in the page's text outside pictures. A read with under 5% known
+words is blanked, however sure Tesseract was; otherwise the unknown words with a confidence under 50 are dropped. Pages with
+fewer than 50 such words outside pictures, and reads mostly in another script, are left alone. On 64 held-out pages with
+pictures, against the 30% rule:
+
+| Model | Scraps left | Real words lost |
+|-------|-------------|-----------------|
+| `news_alto_fast` | 2,441 → 847 | 17% → 7% |
+| `news_combo_fast` | 923 → 242 | 15% → 13% |
+| `eng` | 1,965 → 872 | 20% → 9% |
+
+The cut in scraps is clear; the gain in real words is not certain on so few pages. Names, headings in display type and a
+price standing alone can still be dropped.
+
+### Smudges and column rules (Tesseract)
+
+Tesseract reads specks, smudges and column rules as letters. In region mode the words it
+places are checked: a word with no letter or digit is dropped unless it is `&`, `$`, a fraction or a row of dots, stands between
+two words, or is a dash beside one; a word with a confidence under 90 (96 for `eng`; any, for `news_alto_fast`) is dropped when the ink under it is only a line or a speck. The original read stays in
+`text_primary`; `Pipeline(stray_mark_filter=False)` turns it off. On 72 held-out Dangerous Press pages:
+
+| Model | False words per 1,000, without | With | Good words lost | Real punctuation standing alone, lost |
+|-------|-----|-----|-----|-----|
+| `eng` | 5.7 | 1.7 | 3 of 176,627 | 73 of 275 |
+| `news_combo_fast` | 0.8 | 0.5 | 5 of 176,730 | 24 of 189 |
+| `news_alto_fast` | 2.1 | 1.1 | 5 of 182,668 | 45 of 225 |
+
 ## Phase 3: Post-Processing
 
 ### Text Cleaning
@@ -770,7 +874,8 @@ By default (`markup="plain"`) it is stripped to newspaper text:
 The rules are the same for the page command, the profiles, `ndnp` and `fix --plain`.
 Text without markup passes through unchanged (`<` in prose, `$2 fee`, a footnote's or a
 timetable's `*Daily`, a `* * *` divider), except that a fraction written apart from its
-number is closed up (`811 ½` → `811½`). A `$…$` span counts as math only if it holds a LaTeX command and no
+number is closed up (`811 ½` → `811½`) and text that is nothing but `---`, GLM-OCR's answer for an empty box, is
+taken out. A `$…$` span counts as math only if it holds a LaTeX command and no
 plain words, so prices stay prices (`$1.25 to $1.30`, `$1\frac12-$2` →
 `$1½-$2`); a `|` in running text or a bare `-----` divider isn't a table. Pass `markup="raw"` or `--markup raw` to keep the model's HTML,
 LaTeX and Markdown — e.g. to render tables. The repetition detector always
@@ -856,6 +961,8 @@ modules were `newspaper_ocr.scheme`; `fix` was `scheme-fix`. The old names still
 - AS YOLO with boxes kept, then American Stories articles, with an article's own headlines masked in its box
 - 12-px grey crops read by GLM-OCR on vLLM, with the reply capped by crop area and looping bands re-read in 250-px
   strips
+- a region whose crop is over 1,000 px tall, padding and enlargement included, is read in bands, cut in the white space above a full line of print; where there is none,
+  the bands overlap by 60 px and the lines read twice are looked for in the text
 - implausible text left out; numbers that count on for 80 or more left out where docTR did not read them (flagged `counted`)
 - print two regions read left in one of them (not with `--no-words`)
 - docTR word positions
@@ -877,6 +984,17 @@ pixels. Layout runs on the CPU in `--workers` processes (default: the job's CPUs
   threads
 
 With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--print-vllm-command --vllm-memory 0.7`). At 2× crops GLM's activations are bigger: on a 44 GB L40S use 0.65 or less, with 3 docTR workers at 0.07. The docTR cap covers only torch's allocator, not each process's CUDA context, about 0.5 GB each.
+
+**Tables cut at their dots.** GLM-OCR can get stuck writing a table's dot leaders ("Richmond . . . . . ."; a rule of dashes
+counts too), and the loop guard then cuts the table there ("Richmond . ."). With `--enlarge-stuck` (off in the named
+profiles) a band stuck that way is read once more at twice the size, unless its 250-px strips read cleanly or failed on a
+server error. That read replaces the cut one if it doesn't loop, has at least half as many words again (and five more),
+keeps 80% of the cut read's words and has as many figures; otherwise the cut read stays. It also stays if any part of the
+second read fails, comes back empty or cut short, or holds more text than its size could. Such regions carry the flag
+`enlarged`. Nothing checks that the figures are right or beside the right names: on 714 test pages about 3% of the words it
+added were wrong, repeated or out of place (judged by Claude against the scans). It is for papers full of tables: on
+ordinary pages it added under 0.02% of the words. Don't use it on faint lists of names and amounts (the Negro World's
+donation lists), where amounts came loose from their names. It has no effect on crops already enlarged (`--scale 2`).
 
 **Without a server.** `--reader local` runs GLM-OCR in the same process with transformers (on CUDA if there is a GPU,
 else on the CPU), with the same crops, bands, reply caps and re-reads:
@@ -902,8 +1020,8 @@ pipe = Pipeline.from_profile("newsprint-2026")                                  
 text = pipe.ocr("page.jp2")
 ```
 
-Without `--profile` nothing changes: Tesseract reads the page. The profile settles the detector, the recognizer and the
-rest, so options like `--backend` are refused beside it (`--foreign-scripts` works). Coordinates are in the pixels of the image you gave, also for a
+`--backend glm-ocr` means the same as `--profile newsprint-2026`. Without either, Tesseract reads the page. The profile settles the detector, the recognizer and the
+rest, so options like `--backend` are refused beside it (`--foreign-scripts` and `--model` work). Coordinates are in the pixels of the image you gave, also for a
 JPEG 2000, which `run` reads and measures at half size. It reads one page at a time; for a collection, use `run`.
 
 **docTR is the usual limit.** Two docTR threads in one process top out near 1 page/s on an L40S, and more threads
@@ -964,9 +1082,11 @@ but can't take in the first line below it. On Dangerous Press (47 silver pages, 
 and heading spills 42 → 1; on chicago-defender-003, spills went 4,106 → 44; on E15 it was neutral. Crop shards cut
 before this read as unmasked, so `--no-mask-neighbours` to use them.
 
-**Mastheads and running headers** (`read_mastheads`, off; `--read-mastheads`): they are read, each an article of its
-own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
-It changes the articles and crops, so crop shards must be made with the same value.
+**Mastheads and running headers** (`read_mastheads`, on in `newsprint-2026` since 2026-12-31d; `--no-read-mastheads`): they are
+read, each an article of its own; page numbers aren't (`furniture` reads those too). The layout model puts some headings and notices in these boxes.
+With `page_order` this took NewsBench (19 pages) from 0.979 to 0.984. Don't take a page's date from this text: 4 of 47
+Dangerous Press pages got a wrong year. It changes the articles and crops, so crop shards must be made with the same value:
+read shards made before 2026-12-31d with `--no-read-mastheads --no-page-order`.
 
 **Print in two boxes**: the layout keeps every box as detected, so print inside two of them is read twice, and the
 repeat is taken out once both are read (`repeats`, on). It needs word positions, so nothing is taken out with
@@ -982,29 +1102,28 @@ is lost: on 194 real pages that changed 2 with each layout model,
 and cut no words.
 It changes the articles and crops, so crop shards must be made with the same value.
 
-**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model newsprint-layout-yolov8m-v2` lays
-pages out with [a YOLOv8m](https://huggingface.co/NealCaren/newsprint-layout-yolov8m) tuned from American Stories'
-model on boxes that agents corrected, with its `weak_boxes`; `newsprint-layout-yolov8m` is the version before it. It
-is downloaded when first used, at a fixed commit; on a machine without internet, run `hf download` there first as the
-error message says. It is a separate file under AGPL-3.0. Use it with `--join-boxes --read-mastheads`.
+**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model newsprint-layout` lays pages out with
+[Newsprint](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), a YOLOv8m tuned from American Stories' model on
+boxes that agents corrected, with its `weak_boxes`. It is downloaded when first used, at a fixed commit; on a machine
+without internet, run `hf download` there first as the error message says. It is a separate file under AGPL-3.0. Use it
+with `--join-boxes`, and with `read_mastheads`, which `newsprint-2026` has on.
 
-On 40 new pages, version 2 (Newsprint v2) put more than one item in a box far less often than American Stories' model
-(14% of items against 44%). But it isn't the default, for two reasons. It calls more articles ads: 1.5% on those
-pages, against 2.1% for version 1 and 0.5% for American Stories'. And it more often draws one box over several
-columns, which can lose their text: on 6 of 256 other pages, against 12 and 2. The 40 pages were scored with a step
-that trims overlapping boxes, which isn't in the package yet; the 256 were not.
+Use it when articles, ads and headlines need to be told apart. On 140 new pages, 20 from each decade from the 1860s to the
+1920s, its boxes scored 0.69 (mean AP50) against 0.42 for American Stories' model. It isn't the default, for three
+reasons. Its text is no clearer: about level on 110 pages mostly from the 1900s, and perhaps a little less complete on
+worn pages from before 1900. It calls more articles ads (2.8% against 0.6%). And it more often draws one box over several
+items or columns, which can lose their text: on 27 of 893 other pages, against 16.
 
 `--layout-model FILE.onnx` takes another YOLO model that has American Stories' labels; a file with other labels is
 refused. A YOLO checkpoint becomes such a file with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop
 shards record the file's name and the start of its sha256, not its path, so the CPU and GPU halves can keep it in
 different places, but both need it. `--layout-model american-stories` is the default.
 
-`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes. Each `newsprint-layout-yolov8m` model turns
-it on, with its own values (`as_yolo.PUBLISHED_WEAK_BOXES`); any other file gets version 1's. A box at or above its
-label's confidence is kept (article 0.46, ad 0.52, headline 0.28, others 0.16 for version 2; 0.52, 0.40, 0.10 and 0.32
-for version 1). A weaker one, down to 0.03, is kept only if at most a quarter of it is inside the boxes kept so far
-and it holds more than half of none of them. Without `weak_boxes` these models' boxes overlap far too much. American
-Stories' model has other confidences, so don't use `weak_boxes` with it. A column over 70% of the page's height (of
+`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes. `newsprint-layout` turns it on, and its values
+(`as_yolo.WeakBoxes`) are that model's. A box at or above its label's confidence (article 0.44, ad 0.52, headline 0.44,
+others 0.40) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside the boxes kept so far
+and it holds more than half of none of them. Without `weak_boxes` the model's boxes overlap far too much. American
+Stories' model has other confidences, so don't use `weak_boxes` with it. A column 70% or more of the page's height (of
 its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second
 look's boxes are picked the same way.
 
@@ -1022,7 +1141,7 @@ headings side by side there are the columns' own. A headline that moves to anoth
 of the box it would have joined. A column that runs past the headline is read in full, as before.
 Layout is where this acts, so crop shards must be made with the same value, and pages already written don't change.
 
-**The page's heading first** (`page_order`, off until tested on more pages; `--page-order`, `Pipeline(page_order=True)`):
+**The page's heading first** (`page_order`, on in `newsprint-2026` since 2026-12-31d; `--no-page-order`, `Pipeline(page_order=True)`):
 the detectors box a page's heading (its name, date line and number) in pieces, and the reading order put each piece just
 before the column under it, so it was read in the middle of the text. With this on, the low rows at the very top of the page come
 first, each left to right, when they carry a heading's label or stand over two columns; the first row that doesn't ends the
@@ -1030,17 +1149,25 @@ heading, so headlines at the tops of columns stay with them. It also takes a box
 wider than a column and no wider than the picture, for its caption, so it no longer closes the columns the picture
 stands in. On 137 pages not used to design it (90 Chronicling America, 47 Dangerous Press; two detectors) it changed 70
 layouts; a blind AI check of the scans preferred the new order in 53, the old in 2, and found no difference in 15,
-mostly specks boxed above the text. Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
+mostly specks boxed above the text. A box in the side margin doesn't hide the heading, and the heading's boxes are no column's headlines. Since 2026-12-31e a
+headline over columns whose tops are level (within a quarter of its height) also joins the leftmost of them, in the profiles.
+Only the order changes with `overlaps="keep"`; with `"merge"`, which neighbours merge can change too.
 
 **On by default** (since 2026-12-30c; more kinds of model message since 2026-12-30d): markup converted to plain text, foreign scripts handled as the page command
 does, the model's messages removed (found as `check-alto` finds them, after word placement), print that two regions
 read left in one of them (`repeats`, since 2026-12-31), and the heading-spill
-trim. Picture descriptions (`blank_descriptions`) stay off until checked at scale.
+trim. The separate setting `blank_descriptions`, for other descriptions of pictures, stays off until checked at scale.
 
-**Fixes after reading** (profile settings: `trim_spill`, `messages` and `repeats` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
+**Fixes after reading** (profile settings: `trim_spill`, `messages`, `repeats` and `margins` on, `blank_descriptions` off; and `newspaper-ocr fix SITE_DIR` for pages
 already written, keeping each page's JSON, `words.json` and pixel ALTO consistent):
+- `margins` (on since 2026-12-31e; only while reading, not in `fix`): running text is blanked, with status `margin`, in a
+  narrow strip at the page's side (line ends of the next page) when docTR bears out under 30% of its words, and in a box
+  half the page tall in which docTR sees no word. Where docTR sees nothing, 120 or more different words count as a real
+  column on a scan too noisy for docTR, and stay. So do a box right under a heading that gave its copy of the line below up
+  (`trim_spill`), and a box where the long s was put back. Nothing is blanked without word positions.
 - `trim_spill`: a headline or byline whose crop took in the first line of the region below loses that duplicate tail
   (3–25 tokens matching exactly). The region below is left as it is, so a miss only leaves a duplicate.
+- `long_s` (while reading only, on since 2027-01-01): the old long s read as f is s again, on pages that show it.
 - `repeats` (while reading only): where two regions overlap and one repeats the other's words, one copy goes from the
   page's JSON, `words.json` and ALTO, by `check-alto`'s rule (see "Check finished ALTO files"), except that a heading
   keeps words that are whole lines of the box around it, which loses them, and otherwise gives them up. A failed read is
@@ -1056,8 +1183,11 @@ only loses the foreign characters (`fix` leaves such a region as it is, and repo
 such regions in written trees; stray characters there are only reported.
 
 `fix --plain` converts GLM's markdown and LaTeX in written pages, and `fix --messages` removes the
-model's messages ("The image provided is too blurry...") exactly as `check-alto` finds them, so a page's JSON, words
-and ALTO agree with a cleaned ALTO. A page's three files are written in full beside it and then swapped in together.
+model's messages ("The image provided is too blurry...") as `check-alto` finds them, and descriptions of photographs
+("The image shows ...") in picture regions, which `check-alto` can't tell from the ALTO. Both also cut 80 or more numbers
+that count up by one where docTR didn't read them. Pages that `run` wrote with a profile of 2026-12-31b or later and word positions had that done
+while reading, and their numbers are left alone. On older pages nothing says whether docTR read 1 to 99, so a printed list that
+long could go: look at `--dry-run --report` first. `fix` also trims headings unless given `--no-trim-spill`. A page's three files are written in full beside it and then swapped in together.
 
 On a big tree, `fix --shard I/N --summary-json fix-I.json` fixes every N-th page, so N of them can run at once
 (a Slurm array). Give each its own `--report` too. The summary file has the counts as JSON and is written only when the
@@ -1068,11 +1198,11 @@ ALTO strings are the ones being removed, a changed or blanked region keeps the r
 newspaper-ocr's own pixel ALTO is edited.
 
 **Reading doubtful regions again** (off unless asked for). On torn or blotted scans GLM-OCR can write fluent text that
-isn't printed. `run --unsure 0.75` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
+isn't printed. `run --unsure 1.0` flags the regions where it was guessing (`unsure`; each region's `doubt` says how much),
 and `newspaper-ocr reread` reads those again with a second model, LightOnOCR-3, once GLM-OCR's server has stopped:
 
 ```bash
-newspaper-ocr run ... --outdir out/ --unsure 0.75
+newspaper-ocr run ... --outdir out/ --unsure 1.0
 newspaper-ocr reread --print-vllm-command                  # start the second model with it
 newspaper-ocr reread out/ --images pages/ --server http://localhost:8001/v1
 ```
@@ -1082,17 +1212,27 @@ a word. The second reading is in `second_read`; where words went, the text as it
 nothing left has the status `unconfirmed`. Some real print goes too, mostly whole passages in torn or dark places. A
 failed or cut-off second reading changes nothing, and a stopped run is finished by running the command again. The pages
 need word positions (not `--no-words`), and those read with `mask_owned` or `mask_nested`, options since removed, can't be
-read again. A page whose three files don't have the same words is left alone and counted as an error. The command ends with exit status 1 if a
-reading failed or a page was left alone; run it again to try those once more.
+read again. A page whose three files don't have the same words is left alone and counted as an error. The command ends
+with exit status 1 if a page was left alone or the server didn't answer a request. About one reading in a hundred is cut
+off, which is only counted (`failed`): those regions keep their text. An answer that ends in a loop is used up to the loop.
 
-Use it for damaged scans rather than every run. On one L40S, 100 ordinary Negro World pages took 3.0 s each and 60 badly
-damaged ones 4.4 s; reading again added (starting the second model takes about 2.5 minutes more):
+It can be used on any scans, without sorting out the damaged ones first: most pages have few flagged regions, and
+choosing single regions by their doubt found as many or more unsupported words than choosing pages with many of them. On
+one L40S, 600 randomly drawn Negro World pages took 3.1 s each to read, and reading again added this (starting the
+second model takes about 2.5 minutes more):
 
-| `--unsure` | ordinary page | damaged page | words that fit nothing printed, 279 test boxes (24,540 before) |
+| `--unsure` | regions read again | added per page | words that fit nothing printed, 279 test boxes (24,540 before) |
 |---|---|---|---|
-| 0.5 | 3.6 s | 7.7 s | 1,265 |
-| 0.75 | 3.2 s | 7.2 s | 1,499 |
-| 1.0 | 2.6 s | 5.6 s | 3,592 |
+| 0.75 | 11.8% | 2.1 s | 1,499 |
+| 1.0 | 8.2% | 1.5 s | 3,592 |
+
+Between the two limits, much of what goes is real print or a misread word: of the ten such regions that lost most on 100
+randomly drawn pages, three held mostly real print and two were invented. On badly damaged pages the share of flagged
+regions is about three times as high, and they take longer. `reread` holds 32 pages at once and needs about 6 GB of
+memory for it; `--workers 8` needs under 3 GB and takes about a quarter longer.
+
+`reread --unsure` sets another limit than the run's. A region is read again only once, so to compare limits use
+`--dry-run`, or a fresh copy of the pages for each.
 
 It doesn't catch numbers that count on without end, of which GLM-OCR is sure: `messages` cuts those.
 
@@ -1162,6 +1302,11 @@ balance. On the Dangerous Press run (2x crops, layout done first) an L40S with 8
 0.45 pages a second, a Blackwell with 16 CPUs and 4 docTR processes about 0.84. `status` gives pages an hour for each
 stage, and says when no laid-out shard is waiting to be read, which means the GPUs may be short of layout. A GPU
 worker gives up after `--wait` minutes (30) without crops.
+
+**Two server processes on an L40S.** One process takes in the requests and prepares the images, and an L40S waited for
+it. `--print-vllm-command --vllm-servers 2` (`VLLM_SERVERS=2` for the script) read 2,207 pages an hour against 1,963:
+187 Chronicling America pages at 1x with word positions and `--unsure 1.0`, each run once, both with an experimental
+early stop for looping replies that isn't in the package. Not tested on a Blackwell, where requests rarely wait.
 
 **Shard size.** Every shard starts `run` and its models anew. On an L40S with 8 CPUs, 73–101 seconds passed between one
 shard's last page and the next one's first. At 0.45 pages a second that is at most 2% of a 2,000-page shard (74 minutes),
@@ -1241,7 +1386,8 @@ layout = pipe.analyze("0532.jp2")
 xml = AltoFormatter(dpi=300, file_name="0532.jp2", physical_img_nr=532).format(layout)
 ```
 
-On the CLI: `newspaper-ocr page.jp2 --backend glm-ocr --word-geometry doctr -o alto`.
+On the CLI: `newspaper-ocr page.jp2 --backend mineru --word-geometry doctr -o alto`. With `--backend glm-ocr` the
+word boxes come without an option.
 
 `word_geometry="doctr-regions"` (`--word-geometry doctr-regions`) reads each layout region with text on its own crop
 (6 px of page around it, tiled inside it when large) and keeps the words centred in it, instead of tiling the whole
@@ -1389,8 +1535,8 @@ Each page image (`*.jp2`) with an ALTO file beside it (`0001.jp2` and `0001.xml`
 - gets the old file's dictionary words we have nothing near, added back as in `alto_merge` (`--no-merge` to skip).
 - goes to its old relative path under `--outdir`.
 
-**With a profile.** `--profile ndnp-2026` reads the pages with the newsprint settings (see "A named profile on a GPU
-server") instead of `--backend` and `--detector`, and also reads the masthead, running headers and page numbers, which
+**With a profile.** `--profile ndnp-2026`, which `--backend glm-ocr` stands for, reads the pages with the newsprint settings (see "A named profile on a GPU
+server") instead of `--backend` and `--detector`, and also reads the page numbers, which
 `newsprint-2026` leaves out:
 
 ```bash
@@ -1442,7 +1588,9 @@ and `[Illustration of`, `[Picture of` or `[Portrait of`) and made-up reading exe
 of their words was detected. Everything that goes is in the log's `messages`: the page, the
 `TextBlock` and `TextLine` IDs, and the text. In 65,785 finished Dangerous Press files it found messages on 627 pages
 (823 blocks, about 39,000 words). Of 60 of those blocks compared with the scans, none had printed text removed. In some
-of them there is print the model failed to read, so the log also shows where a second reading could help. Descriptions
+of them there is print the model failed to read, so the log also shows where a second reading could help. Numbers
+that count up by one for 80 or more go too, where docTR didn't read them, except in files whose run judged them already
+(profile 2026-12-31b or later, with word positions). Descriptions
 of a picture alone ("The image shows two people walking") are left, because a caption could say that; from 12 words up
 they are normally listed as suspects.
 
@@ -1478,7 +1626,7 @@ article segmentation, LLM enrichment). Each region carries:
 | `label` | Region class from the detector (`text`, `title`, ...) |
 | `bbox` | `x0`, `y0`, `x1`, `y1` in page pixels |
 | `text` | Recognized text |
-| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination`, or `described` |
+| `status` | `ok`, `timeout`, `repetition`, `error`, `chunked_partial`, `hallucination` or `described`; with a named profile also `implausible`, `foreign_script`, `message`, `repeat` or `margin` |
 | `confidence` | Detection confidence |
 | `source` | `primary` or `hole` when detectors are combined (omitted otherwise) |
 | `lines` | Per-line `text` / `confidence` / `bbox`, when the recognizer is line-level |
@@ -1490,7 +1638,9 @@ text was truncated, `error` means recognition raised, and `chunked_partial`
 means a tall region was split into bands and at least one band still failed, so
 the merged text is real but incomplete. `hallucination` means the read was in a
 script the page doesn't use (CJK on an English page), or only a VLM's refusal,
-and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too.
+and was blanked. `described` means the model described a photograph instead of reading it; that is blanked too. The profiles blank a region as `implausible` (more text than its box can hold),
+`foreign_script`, `message` (only the model's own words, or numbers that count on without end) or `repeat` (another region
+has the same print, so there is nothing to read again) or `margin` (a blank margin, or a cut-off strip of the next page); `reread` as `unconfirmed` (nothing the second model or docTR read too).
 
 ## Review Site
 

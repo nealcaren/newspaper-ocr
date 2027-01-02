@@ -200,3 +200,22 @@ def test_recognizer_kw_merges_over_defaults():
     rec = bench.build_pipeline("doclayout-glm-vllm", a).recognizer
     assert rec.max_tokens == 1024
     assert rec.extra_body == {"temperature": 0, "repetition_detection": {"min_count": 32}}
+
+
+def test_cached_word_boxes_move_with_the_crop(tmp_path):
+    from PIL import Image
+    from newspaper_ocr.models import BBox, ReadWord, Region
+
+    class Tess:
+        def recognize_region(self, region):
+            x, y = region.bbox.x0, region.bbox.y0
+            region.text = "town"
+            region.read_words = [ReadWord((x + 5, y + 6, x + 25, y + 16), "town", 91.5, (1, 1, 2))]
+            return region
+
+    rec, img = Tess(), Image.new("L", (40, 30), 200)
+    stats = bench.install_cache(rec, tmp_path / "c.sqlite", "cfg")
+    rec.recognize_region(Region(bbox=BBox(100, 200, 140, 230), image=img, label="text"))
+    again = rec.recognize_region(Region(bbox=BBox(700, 300, 740, 330), image=img, label="text"))
+    assert stats["hit"] == 1
+    assert again.read_words == [ReadWord((705, 306, 725, 316), "town", 91.5, (1, 1, 2))]

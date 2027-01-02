@@ -4,7 +4,7 @@ GLM-OCR reads through damage: where a scan is torn, blotted or too faint, it can
 printed.  Another model invents other text there, so a word both read in the same place is very probably on the page.
 This is a pass over finished pages, after a ``run`` that asked GLM-OCR how sure it was (the profile's ``unsure``):
 
-    newspaper-ocr run ... --unsure 0.75
+    newspaper-ocr run ... --unsure 1.0
     newspaper-ocr reread SITE --images SCANS --server http://localhost:8001/v1
 
 It runs when GLM-OCR's server is done, so the two models never share a GPU.  Each region flagged ``unsure`` is cut from
@@ -13,8 +13,8 @@ the page's three files, unless the word detector read them too.  The second mode
 only kept beside the region.
 
 The second model is LightOnOCR-3 (Apache 2.0) unless told otherwise.  On 279 transcribed boxes, read again where doubt
-was over 0.5, words that fit nothing printed fell from 24,540 to 1,265, and the plain words read from 85.6% to 84.9%.
-On an L40S that adds 3.6 s to an ordinary page read in 3.0 s, and 7.7 s to a badly damaged one read in 4.4 s.
+was over 1.0, words that fit nothing printed fell from 24,540 to 3,592, and the plain words read from 85.6% to 84.9%.
+On an L40S that adds 1.5 s to an ordinary page read in 3.1 s.
 
 A region read again has ``second_read``: the model, how many of its words stayed, and the second model's text.  The text as
 it was is ``raw_text``, as for every fix, and a region that kept nothing has the status ``unconfirmed``.
@@ -41,6 +41,7 @@ ALIKE = 0.6
 PENDING = ".reread-pending"
 
 _PARTS = re.compile(r"[^\W_]+")
+_LONG_S = re.compile(r"f(?=\w)")
 _INSIDE = re.compile(r"['\u2019]")
 #: What LightOnOCR writes for a picture, or for print it takes for one: a Markdown image, or a figure block, prose about
 #: the picture that quotes the print it can read.
@@ -57,7 +58,7 @@ class SecondReader(ServerReader):
         super().__init__(url, model, prompt, **kw)
 
     def read(self, jpeg, scale=None):
-        """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else an error (a
+        """One crop read; an answer cut off at the length limit is one only if it ends in a loop, and else left out (a
         list with the same words in every line isn't a loop).  So is a loop inside markup, which can't be cut off."""
         cap = self.max_tokens_for(jpeg, scale)
         for limit in dict.fromkeys((cap, MAX_TOKENS)):
@@ -65,7 +66,7 @@ class SecondReader(ServerReader):
             loops = tail_loop(self.clean(text)), tail_loop(strip_html(self.clean(text)))
             if loops[0] or finish != "length" and not loops[1]:
                 return text, finish
-        return "", "error: cut off"
+        return "", "length"
 
     def _reread_band(self, crop, span, scale):
         return None
@@ -223,8 +224,7 @@ def region_crops(image, doc: dict, wanted: list[int], profile) -> dict[int, byte
     want = set(wanted)
     return {c.region.i: c.jpeg for c in crops(
         image, articles, pad=profile.pad, mask=profile.mask, mask_neighbours=profile.mask_neighbours,
-        span_headlines=profile.span_headlines, reach=profile.reach,
-        only=lambda g: g.i in want)}
+        reach=profile.reach, only=lambda g: g.i in want)}
 
 
 def to_read(doc: dict, unsure: float | None = None) -> list[int]:
@@ -256,7 +256,10 @@ def reread_page(doc: dict, words: dict, alto: str, reads: dict, model: str) -> t
             if (printed := _detected(r, placed.get(i))) is None:
                 unlike.append(dict(region=i, kind="unconfirmed", skipped="words.json has other words"))
             else:
-                drop[i] = unread(r["text"].split(), usable(text)) - printed
+                mine, other = r["text"].split(), usable(text)
+                drop[i] = unread(mine, other) - printed
+                if "long_s" in r.get("fixes", []):         # put back in one reading, maybe still an f in the other
+                    drop[i] &= unread(*([_LONG_S.sub("s", w.lower()) for w in ws] for ws in (mine, other)))
     n = {i: len(doc["regions"][i]["text"].split()) for i in drop}
     doc, words, alto, changes = fix_page(doc, words, alto, trim=False, unconfirmed=drop)
     changes = changes + unlike
@@ -298,7 +301,7 @@ def _finish(jp: Path) -> None:
 
 
 def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | None = None, scale: int | None = None,
-                shard=None, workers: int = 8, dry_run: bool = False, log_path=None) -> dict:
+                shard=None, workers: int = 32, dry_run: bool = False, log_path=None) -> dict:
     """Read every doubtful region (:func:`to_read`) under *site* again with *reader* (a
     :class:`~.recognizers.server.CropReader`) and rewrite their pages.  *images* is the run's ``--input-root``.
     Returns counts; the log has each page's, with ``read_s``: seconds with its regions in hand."""
@@ -308,7 +311,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
     from newspaper_ocr.runner import load_page
     from newspaper_ocr.verify import _alto, _same_words
     counts = dict(pages=0, pages_reread=0, regions=0, reread=0, failed=0, skipped=0, words=0, words_kept=0, blanked=0,
-                  errors=0)
+                  errors=0, unanswered=0)
     recent = RecentReads(reader.max_error_share)
     paths = shard_inputs([p for p in sorted(Path(site).rglob("*.json")) if not p.name.endswith(".words.json")], shard)
     ex = ThreadPoolExecutor(reader.concurrency)
@@ -331,6 +334,9 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
         (ap, alto), words = found, json.loads(wp.read_text(encoding="utf-8"))
         if differ := _same_words(doc, words, parse_alto(alto)):
             return dict(rec, error="; ".join(differ))
+        placed = {r["i"]: r for r in words["regions"]}
+        if all(_detected(doc["regions"][i], placed.get(i)) is None for i in want):      # don't read what can't be used
+            return dict(rec, error="words.json has no word positions for these regions (a --no-words run?)")
         profile = _page_profile(doc)
         image = load_page(Path(images) / doc["page_path"], profile)
         if image.size != (doc["width"], doc["height"]):
@@ -347,7 +353,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
         rec.update(reread=len(done), failed=sum(bad), skipped=sum("skipped" in c for c in changes),
                    words=sum(r["second_read"]["of"] for r in done),
                    words_kept=sum(r["second_read"]["kept"] for r in done),
-                   blanked=sum(r["status"] == "unconfirmed" for r in done), _failed=[r.failed for r in got])
+                   blanked=sum(r["status"] == "unconfirmed" for r in done), unanswered=sum(r.failed for r in got), _failed=[r.failed for r in got])
         if done and not dry_run:                           # words and ALTO first, the page JSON last
             _write_page(jp, [(wp, json.dumps(words, ensure_ascii=False, separators=(",", ":"))), (ap, alto),
                              (jp, json.dumps(doc, ensure_ascii=False))])
@@ -370,7 +376,7 @@ def reread_tree(site, images, reader, model: str = MODEL_ID, *, unsure: float | 
                 counts["pages"] += 1
                 counts["errors"] += "error" in rec
                 counts["pages_reread"] += rec.get("reread", 0) > 0
-                for k in ("regions", "reread", "failed", "skipped", "words", "words_kept", "blanked"):
+                for k in ("regions", "reread", "failed", "skipped", "words", "words_kept", "blanked", "unanswered"):
                     counts[k] += rec.get(k, 0)
                 for f in rec.pop("_failed", ()):
                     if recent.add(f):

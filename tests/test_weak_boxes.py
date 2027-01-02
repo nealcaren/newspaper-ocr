@@ -29,7 +29,7 @@ def test_sure_boxes_then_weak_ones_where_little_is_covered():
              ("headline", (300, 500, 400, 520), 0.14),              # a headline is sure from here
              ("article", (290, 450, 410, 1450), 0.1),               # weak, holds the headline
              ("article", (500, 0, 600, 100), 0.02)]                 # too weak to look at
-    got = Y.WeakBoxes().pick(found)
+    got = Y.WeakBoxes(article=0.52, cartoon_or_advertisement=0.42, headline=0.14, other=0.28).pick(found)
     assert got == [("article", (0, 0, 100, 1000), False), (AD, (110, 10, 190, 390), False),
                    ("headline", (300, 500, 400, 520), False),
                    ("table", (300, 0, 400, 400), True), ("article", (0, 900, 100, 1300), True)]
@@ -58,7 +58,7 @@ class _Session:
 
 
 BOXES = [("article", (10, 10, 210, 610), 0.9), ("article", (14, 30, 206, 600), 0.8),          # overlap .87: one goes
-         ("headline", (250, 10, 450, 40), 0.3), ("article", (250, 45, 450, 1245), 0.2),       # taller than TALL
+         ("headline", (250, 10, 450, 40), 0.5), ("article", (250, 45, 450, 1245), 0.2),       # taller than TALL
          ("article", (60, 100, 160, 300), 0.1)]
 
 
@@ -88,7 +88,7 @@ def test_the_detector_with_a_model_from_a_path(model):
     assert [b for _, b, _ in plain] == [(10, 10, 210, 610), (250, 10, 450, 40), (250, 45, 450, 1245)]
     assert {s for *_, s in plain} == {""}
     # other values than the tuned model's
-    strict = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=Y.WeakBoxes(headline=0.5, lowest=0.25))
+    strict = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=Y.WeakBoxes(headline=0.6, lowest=0.25))
     assert _found(strict) == [("article", (10, 10, 210, 610), ""), ("headline", (250, 10, 450, 40), "weak")]
 
 
@@ -220,7 +220,7 @@ def test_the_command_takes_both(model, tmp_path, monkeypatch):
     assert (Path(seen["p"].layout_model), seen["p"].weak_boxes) == (model, True)
 
 
-NAME = "newsprint-layout-yolov8m"
+NAME = "newsprint-layout"
 
 
 def test_a_published_model_by_name(model, tmp_path, monkeypatch):
@@ -274,15 +274,6 @@ def test_the_layout_model_option(model):
     assert bad.exit_code == 2 and "does not exist" in bad.output
 
 
-def test_each_published_model_has_its_own_values(model, tmp_path):
-    assert set(Y.PUBLISHED_WEAK_BOXES) == set(Y.PUBLISHED_LAYOUT_MODELS)
-    v2 = NAME + "-v2"
-    values = Y.PUBLISHED_WEAK_BOXES[v2]
-    assert (values.article, values.cartoon_or_advertisement, values.headline, values.other) == (0.46, 0.52, 0.28, 0.16)
-    assert P.get("newsprint-2026", layout_model=v2).weak_boxes
-    named = tmp_path / f"{v2}.onnx"                              # the published file given by its path has them too
-    named.write_bytes(Path(model).read_bytes())
-    assert Y.AsYoloDetector(layout_model=named, weak_boxes=True, skip_lines=True)._weak_boxes == values
-    assert Y.AsYoloDetector(layout_model=model, weak_boxes=True, skip_lines=True)._weak_boxes == Y.WeakBoxes()
-    mine = Y.WeakBoxes(article=0.9)
-    assert Y.AsYoloDetector(layout_model=named, weak_boxes=mine, skip_lines=True)._weak_boxes is mine
+def test_the_published_model_s_cutoffs():
+    values = Y.WeakBoxes()
+    assert (values.article, values.cartoon_or_advertisement, values.headline, values.other) == (0.44, 0.52, 0.44, 0.40)
