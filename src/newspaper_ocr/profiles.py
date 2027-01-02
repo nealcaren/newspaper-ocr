@@ -20,7 +20,7 @@ SERVER_SETTINGS = ("model", "concurrency", "mtp_tokens", "max_num_seqs", "gpu_me
 
 #: Settings recorded only where they are on, or changed.
 ADDED = ("furniture", "page_order", "join_boxes", "read_mastheads", "layout_model", "weak_boxes", "unsure", "long_s",
-         "enlarge_stuck")
+         "enlarge_stuck", "check_labels")
 
 
 @dataclass(frozen=True)
@@ -81,6 +81,7 @@ class Profile:
     unsure: float = 0.0
     long_s: bool = False                        # the old long s read as f ("fuch") back to s, on pages that show it
     enlarge_stuck: bool = False                 # where the model stuck on a table's dots, a second read at twice the size
+    check_labels: bool = False                  # article or ad checked by the words in the box (label_check)
 
     def __post_init__(self):
         if self.reader not in ("server", "local"):
@@ -146,10 +147,14 @@ class Profile:
 
     def pipeline(self) -> dict:
         """The ``pipeline`` block of the site JSON."""
+        extra = {}
+        if self.check_labels:
+            from newspaper_ocr import label_check
+            extra = dict(label_check=dict(label_check.model().settings, model=label_check.model_id()))
         return dict(profile=self.name, version=self.version,
                     layout_model=(self.layout_model_id() or "American Stories YOLO") + " (newspaper-ocr AsYoloDetector)", ocr_model=self.model_id,
                     word_model=f"docTR {self.det_arch} + {self.reco_arch.split('@')[0].removeprefix('hf:')}",
-                    settings=self.settings())
+                    settings=self.settings(), **extra)
 
     def alto_settings(self, scale: int | None = None) -> str:
         """One line for ALTO's ``processingStepSettings`` (*scale*: the page's, with ``"auto"``)."""

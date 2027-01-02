@@ -220,7 +220,7 @@ def region_crops(image, doc: dict, wanted: list[int], profile) -> dict[int, byte
         if r.get("article") != last or last is None:
             articles.append([])
             last = r.get("article")
-        articles[-1].append(SimpleNamespace(i=i, label=r.get("label") or "", bbox=BBox(*r["bbox"])))
+        articles[-1].append(SimpleNamespace(i=i, label=r.get("model_label") or r.get("label") or "", bbox=BBox(*r["bbox"])))
     want = set(wanted)
     return {c.region.i: c.jpeg for c in crops(
         image, articles, pad=profile.pad, mask=profile.mask, mask_neighbours=profile.mask_neighbours,

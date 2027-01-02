@@ -66,4 +66,4 @@ newspaper-ocr = "newspaper_ocr.cli:entry"
 where = ["src"]
 
 [tool.setuptools.package-data]
-newspaper_ocr = ["tessdata/*.traineddata", "tessdata/README.md", "tessdata/LICENSE", "long_s_phrases.json"]
+newspaper_ocr = ["tessdata/*.traineddata", "tessdata/README.md", "tessdata/LICENSE", "long_s_phrases.json", "label_check.npz"]

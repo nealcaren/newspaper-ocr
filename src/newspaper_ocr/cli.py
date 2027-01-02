@@ -536,6 +536,8 @@ def _layout_model(ctx, param, value):
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
               help="Keep a layout model's unsure boxes only where little is covered: for newsprint-layout (on with it, "
                    "off with any other --layout-model)")
+@click.option("--check-labels/--no-check-labels", default=None,
+              help="Check which boxes are ads and which are articles by the words in them (off in the named profiles)")
 @click.option("--enlarge-stuck/--no-enlarge-stuck", default=None,
               help="Where the model got stuck writing a table's dots, read that part again at twice the size and take it if "
                    "it is clearly fuller (off in the named profiles)")
@@ -585,7 +587,7 @@ def _layout_model(ctx, param, value):
                    "picks among them)")
 @click.option("--alto-suffix", default=".alto.xml", help="ALTO file names: <page><suffix> (.xml for the DP site)")
 @click.option("--print-vllm-command", is_flag=True, help="Print the profile's vllm serve command and exit")
-def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, enlarge_stuck, page_order, input_root,
+def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency, mask_neighbours, span_headlines, join_boxes, read_mastheads, long_s, layout_model, weak_boxes, enlarge_stuck, check_labels, page_order, input_root,
            files_from, shard,
            skip_existing, log_path, workers, measure_workers, pages_in_flight, gpu_threads, finish_workers, doctr_workers,
            detect_workers, finish_queue, doctr_gpu_fraction, vllm_memory, vllm_servers, no_words,
@@ -607,7 +609,7 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
                                   span_headlines=span_headlines,
                                   join_boxes=join_boxes, read_mastheads=read_mastheads, long_s=long_s,
                                   layout_model=layout_model, weak_boxes=weak_boxes, enlarge_stuck=enlarge_stuck,
-                                  page_order=page_order, unsure=unsure).items() if v is not None}
+                                  page_order=page_order, unsure=unsure, check_labels=check_labels).items() if v is not None}
     try:
         prof = P.get(profile_name, **over)
     except ValueError as e:                                # settings that don't go together

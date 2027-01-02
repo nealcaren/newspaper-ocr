@@ -12,7 +12,8 @@ returns:
     reading order (articles in order, each article's boxes in order).  ``status`` is ``ok``, ``error`` (the read
     failed), ``foreign_script``, ``described``, ``message`` or ``repeat`` (blanked: see :mod:`.verdict` and
     :mod:`.fixes`) or ``implausible`` (more text than the crop can hold: GLM invented it; the text is left out, kept in
-    ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).
+    ``raw_text`` with ``fixes: ["implausible"]``, and the region stays, since indices are links).  With *check_labels*
+    an article or ad also has ``ad_score`` (0 article, 1 ad), and ``model_label`` where its label was changed.
 ``words``
     The viewer's word boxes: ``{width, height, regions: [{i, lines: [[[x0, y0, x1, y1, text, wc, whole?], ...]]}]}``,
     ``i`` an index into ``json``'s regions; ``wc`` 100 anchored on a detected word, 80 fitted between anchors, 50 on
@@ -148,7 +149,7 @@ def _only(lines, keep):
 def page_outputs(image, articles: list[list], reads: dict, words=None, *, article_ids=None, page_path: str = "",
                  image_source: str = "", pipeline: dict | None = None, file_name: str | None = None,
                  alto: bool = True, alto_settings: str = "", describe: bool = False, messages: bool = False,
-                 repeats: bool = False, margins: bool = False) -> dict:
+                 repeats: bool = False, margins: bool = False, check_labels: bool = False) -> dict:
     """A page's ``json``, ``words`` and ``alto`` (see the module docstring), ``sources`` (words by how their box was
     found), ``layout`` (the same regions, texts and words as a :class:`~newspaper_ocr.models.PageLayout`) and, where
     *messages* or *repeats* had anything to look at, ``repeated`` (words taken out because another region has them).
@@ -156,6 +157,7 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     *articles* are lists of regions (page px); *reads* maps (article, box) to a :class:`~.recognizers.server.Read`
     (or anything with ``text`` and ``flags``); *words* is a word detector called as ``words(image, regions=[boxes],
     outside=False)``, or None for no word positions.  *article_ids* names the articles (default ``a0``, ``a1``...).
+    *check_labels* checks which regions are ads by the detected words (:mod:`~newspaper_ocr.label_check`).
     """
     from newspaper_ocr.formatters.alto import AltoFormatter
     from newspaper_ocr.models import BBox, PageLayout, Region
@@ -240,6 +242,9 @@ def page_outputs(image, articles: list[list], reads: dict, words=None, *, articl
     for i in sorted(verdict.overfull_regions({i: (r["text"], r["bbox"]) for i, r in enumerate(final) if r["status"] == "ok"},
                                               word_px)):
         final[i]["flags"] = final[i].get("flags", []) + ["overfull"]
+    if check_labels and words is not None:           # last: the rules above go by what the layout model saw
+        from newspaper_ocr import label_check
+        label_check.check_labels(final, detected)
     placed = {}
     kept = {id(x) for w in out["words"]["regions"] for ln in w["lines"] for x in ln}     # the fixer keeps the same lists
     for r in lay.regions:
