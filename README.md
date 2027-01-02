@@ -12,7 +12,13 @@ alt="Scan of a 1902 newspaper column headed Cuba Will Be Favored">
 What it read there, with GLM-OCR:
 
 ```text
-@@SAMPLE@@
+CUBA WILL BE FAVORED
+
+REPUBLICANS DECIDE FOR RE CIPROCITY.
+
+Fifth Conference on Subject Results in the Adoption of the Ways and Means Proposition Providing for Twenty Percent Reduction—Life of Concession to Expire in December, 1903—Proceedings at Session
+
+Washington, D. C., March 19.—The ways and means proposition for reciprocity with Cuba to the extent of 20 per cent reduction of duties, modified by the Sibley amendment, limiting the lifetime of the reduced rates to December, 1903, was adopted by the Republican conference tonight by a vote of 85 to 31.
 ```
 
 (*The Professional World*, Columbia, Missouri, March 21, 1902.)
@@ -39,7 +45,8 @@ pip install "newspaper-ocr[glm-ocr]"
 newspaper-ocr page.jpg --backend glm-ocr
 ```
 
-It also runs without an NVIDIA GPU, on a Mac too, but then @@CPU@@.
+It also runs without an NVIDIA GPU, on a Mac too, but then a page takes 5 to 6 minutes
+(measured on an M3 Max).
 
 | | Score, 19 test pages | Words missed | Time per page |
 |:---|:---:|:---:|:---|
@@ -82,7 +89,7 @@ text = pipe.ocr("page.jpg")
 ```
 
 `Pipeline(recognizer="glm-ocr")` is something else: it sends each region to a GLM-OCR server you have started at
-`localhost:8080`, and without one it returns empty text.
+`localhost:8080`. Without one it returns empty text and no error.
 
 ## Read a collection
 
@@ -106,7 +113,7 @@ place of the old ones. See
 - **GLM-OCR can write text that isn't printed**, mostly on torn, blotted or faint pages. It reads like real text, so check
   against the scan before you quote. For collections, `run --unsure 1.0` followed by `reread` takes out much of it, and some
   real print with it.
-- **Tesseract makes more plain misreadings**, and reads some pictures as scraps of letters.
+- **Tesseract makes more plain misreadings**, often keeps the printed line breaks, and reads some pictures as scraps of letters.
 - **Tables lose rows or figures** when a row of dots joins a name to its number.
 - **The order can be wrong** on complicated pages, and a headline can end up with the wrong article.
 - **Dates in mastheads are sometimes misread.** Take a page's date from its catalog record.
