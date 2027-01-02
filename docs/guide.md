@@ -486,6 +486,8 @@ does, with all its options.
 
 The recognizer runs either against a local MLX/vLLM server (`mode="api"`, the default) or
 directly through transformers on a GPU (`mode="local"`).
+If the server can't be reached, it is tried for about 5 seconds; then the page stops with an error, unless a `fallback`
+recognizer reads what is missing.
 
 ```python
 from newspaper_ocr.recognizers.glm_ocr import GlmOcrRecognizer
@@ -887,7 +889,8 @@ ornament; cleanup flattens it but cannot tell it was invented.
 
 ### Spell Correction
 
-Optional SymSpell-based correction (`spell_check=True`), which needs `pip install symspellpy`:
+Optional SymSpell-based correction (`spell_check=True`), which needs `pip install symspellpy`
+(after 0.17.0, `pip install "newspaper-ocr[spell]"` does the same):
 
 - Corrects words not found in dictionary (edit distance ≤ 2)
 - Preserves capitalization, punctuation, numbers, abbreviations
@@ -1365,8 +1368,8 @@ stopped.
 |--------|------|---------|
 | `text` | `--output text` | Plain text, paragraphs separated by blank lines |
 | `json` | `--output json` | Structured: regions, lines, bounding boxes, confidence, status |
-| `hocr` | `--output hocr` | HTML with spatial coordinates (for text overlay on images) |
-| `viewer` | `--output viewer` | OpenSeadragon review page: the scan, clickable region boxes, synced text pane (also registered as `html`) |
+| `hocr` | `--output hocr` | HTML with spatial coordinates (for text overlay on images). Lines are where Tesseract found them; for models that give no positions they are estimates |
+| `viewer` | `--output viewer` | OpenSeadragon review page: the scan, clickable region boxes, synced text pane (also registered as `html`). With `--outdir`, the scan is inside `page.html`, so the file can be moved by itself |
 | `alto` | `--output alto` | ALTO v2 in the NDNP profile, with a box per word when `--word-geometry doctr` is on (see below) |
 
 ### Word positions and ALTO for library platforms

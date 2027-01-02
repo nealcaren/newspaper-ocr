@@ -47,7 +47,13 @@ class SpellChecker:
         if not enabled:
             return
 
-        from symspellpy import SymSpell, Verbosity  # type: ignore
+        try:
+            from symspellpy import SymSpell, Verbosity  # type: ignore
+        except ImportError as e:
+            raise ImportError(
+                "symspellpy is not installed. Install with:\n"
+                '  pip install "newspaper-ocr[spell]"'
+            ) from e
 
         self._verbosity = Verbosity.CLOSEST
         self._sym_spell = SymSpell(max_dictionary_edit_distance=max_edit_distance)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import signal
 import threading
 import time
@@ -8,7 +9,7 @@ import time
 from PIL import Image
 
 from newspaper_ocr import repetition
-from newspaper_ocr.errors import OcrTimeout, is_timeout
+from newspaper_ocr.errors import OcrTimeout, is_timeout, is_unreachable
 from newspaper_ocr.markup import strip_code_fences
 from newspaper_ocr.models import Region
 from newspaper_ocr.recognizers.base import RegionRecognizer
@@ -16,6 +17,9 @@ from newspaper_ocr.recognizers.base import RegionRecognizer
 #: Placeholder text written when a region exhausts its retries on a timeout.
 #: Matches the production pipeline so downstream reports can grep for it.
 TIMEOUT_TEXT = "[OCR timeout]"
+
+#: Seconds to wait before each new try at a server that can't be reached (it may be restarting).
+RECONNECT_WAITS = (1, 4)
 
 
 @contextlib.contextmanager
@@ -62,6 +66,11 @@ class GlmOcrRecognizer(RegionRecognizer):
     exhausts its retries is left with :data:`TIMEOUT_TEXT` and
     ``status="timeout"`` rather than silently empty text.
 
+    When no connection to the server can be made, the region gets
+    ``status="error"`` and :attr:`unreachable` says so until a request gets
+    through.  :class:`~newspaper_ocr.pipeline.Pipeline` then stops, unless a
+    fallback recognizer read what this one couldn't.
+
     The strength of that guard depends on where it runs.  On the main thread of
     a Unix process ``SIGALRM`` interrupts ``generate()`` mid-call, so even a
     genuinely hung forward pass is cut off at the budget.  Off the main thread
@@ -73,6 +82,11 @@ class GlmOcrRecognizer(RegionRecognizer):
     ``repetition_min_len`` / ``repetition_min_reps`` tune the loop detector; the
     defaults match the production pipeline (tag ``2025-03-07-col-fix``).
     """
+
+    #: What to tell the user while the server can't be reached; "" once it answers.
+    unreachable = ""
+    #: How many regions came back empty because of that.
+    missed = 0
 
     def __init__(
         self,
@@ -109,7 +123,9 @@ class GlmOcrRecognizer(RegionRecognizer):
             except ImportError:
                 raise ImportError(
                     "httpx is not installed. Install with:\n"
-                    "  pip install httpx"
+                    "  pip install httpx\n"
+                    "It is for reading on a server. To read in this process, use\n"
+                    "  Pipeline.from_profile(\"newsprint-2026\")"
                 )
             self._client = httpx.Client(timeout=timeout)
         elif mode == "local":
@@ -293,11 +309,20 @@ class GlmOcrRecognizer(RegionRecognizer):
                 else:
                     text = self._recognize_local(region.image)
                 text = strip_code_fences(text).strip()
+                self.unreachable = ""
             except Exception as exc:
-                if attempt < self.max_retries:
+                down = self.mode == "api" and is_unreachable(exc)
+                if attempt < self.max_retries and not (down and self.unreachable):   # known to be down: one try a region
+                    if down:
+                        time.sleep(RECONNECT_WAITS[min(attempt, len(RECONNECT_WAITS) - 1)])
                     continue
+                if down:
+                    url = re.sub(r"//[^/@]*@", "//", self.api_url)                  # no password in a message
+                    self.unreachable = (f"no GLM-OCR server answers at {url}. Start one, or read in this process with "
+                                        'Pipeline.from_profile("newsprint-2026") (--backend glm-ocr on the command line)')
                 if looped is not None:
                     break  # a looped read beats none
+                self.missed += down
                 timed_out = is_timeout(exc)
                 region.text = TIMEOUT_TEXT if timed_out else ""
                 region.status = "timeout" if timed_out else "error"

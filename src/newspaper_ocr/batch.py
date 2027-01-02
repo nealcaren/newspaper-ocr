@@ -19,6 +19,9 @@ of a Slurm job array can be handed the same input list.
 """
 from __future__ import annotations
 
+import base64
+import copy
+import io
 import json
 import os
 import time
@@ -28,7 +31,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr", "alto": ".xml"}
+EXTENSIONS = {"text": ".txt", "json": ".json", "hocr": ".hocr", "alto": ".xml",
+              "html": ".html", "viewer": ".html"}
 
 
 @dataclass
@@ -153,13 +157,27 @@ def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, ro
             )
 
 
+def _format(formatter, layout, output: Path) -> str:
+    """The page's output.  A review page shows the scan: unless the caller said where that is, it goes into the HTML
+    itself, so the one file is the whole page and no scan is overwritten."""
+    from newspaper_ocr.formatters.viewer import PAGE_IMAGE, ViewerFormatter
+    if not isinstance(formatter, ViewerFormatter) or output.suffix != ".html" or formatter.image_url != PAGE_IMAGE:
+        return formatter.format(layout)
+    jpeg = io.BytesIO()
+    layout.image.convert("RGB").save(jpeg, "JPEG", quality=85)
+    own = copy.copy(formatter)
+    own.image_url = "data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode()
+    own.title = formatter.title or output.stem
+    return own.format(layout)
+
+
 def _run_page(pipe, task: _Page, load, skip_existing: bool) -> dict:
     if skip_existing and task.output.exists():
         return _record(task, "skipped", 0.0)
     t0 = time.monotonic()
     try:
         layout = pipe.analyze(load())
-        result = pipe.formatter.format(layout)
+        result = _format(pipe.formatter, layout, task.output)
         task.output.parent.mkdir(parents=True, exist_ok=True)
         # Write-then-rename: a page file only ever exists complete, so an
         # interrupted run can't leave a truncated page that --skip-existing

@@ -115,7 +115,7 @@ text = pipe.ocr("page.jpg")
 ```
 
 `Pipeline(recognizer="glm-ocr")` is something else: it needs `httpx` and a GLM-OCR server you have started at
-`localhost:8080`. Without a running server, `ocr()` can return empty text without raising an error.
+`localhost:8080`. Without a running server, versions after 0.17.0 stop with an error; 0.17.0 and earlier can return empty text instead.
 
 ## Read a collection
 

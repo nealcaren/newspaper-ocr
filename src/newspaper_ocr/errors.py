@@ -6,6 +6,11 @@ class OcrTimeout(Exception):
     """A single region exceeded the recognizer's wall-clock budget."""
 
 
+def is_unreachable(exc: BaseException) -> bool:
+    """True if no connection to the server could be made (``httpx.ConnectError``, by class name as below)."""
+    return isinstance(exc, ConnectionRefusedError) or any(cls.__name__ == "ConnectError" for cls in type(exc).__mro__)
+
+
 def is_timeout(exc: BaseException) -> bool:
     """True if ``exc`` represents a wall-clock timeout.
 

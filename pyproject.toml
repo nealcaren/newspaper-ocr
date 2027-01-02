@@ -44,7 +44,7 @@ Issues = "https://github.com/nealcaren/newspaper-ocr/issues"
 tesseract = []
 paddlex = ["paddlepaddle", "paddlex", "opencv-contrib-python", "pypdfium2"]
 doclayout = ["doclayout-yolo>=0.0.3", "dill", "huggingface-hub>=0.20"]
-glm-ocr = ["transformers>=5.1", "torch", "python-doctr>=1.0", "wordfreq>=3.0"]
+glm-ocr = ["transformers>=5.1", "torch", "python-doctr>=1.0", "wordfreq>=3.0", "httpx>=0.24"]
 kraken = ["kraken>=5.0", "huggingface-hub>=0.20"]
 trocr = ["transformers>=4.30", "torch"]
 lightonocr = ["transformers>=4.50", "torch"]
@@ -53,10 +53,11 @@ mineru = ["mineru-vl-utils[transformers]>=2.0", "torch"]
 mineru-vllm = ["mineru-vl-utils>=2.0", "vllm>=0.19.1,<0.29"]  # mineru-vl-utils 2.0.x breaks on vLLM 0.29+
 api = ["httpx>=0.24"]
 pdf = ["pymupdf>=1.24.3"]
+spell = ["symspellpy"]
 words = ["python-doctr>=1.0", "torch", "wordfreq>=3.0"]
 run = ["pyarrow>=15", "python-doctr>=1.0", "torch", "wordfreq>=3.0"]
 scheme = ["newspaper-ocr[run]"]  # its name before #140
-all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonocr,paddleocr-vl,mineru,api,pdf,words]"]
+all = ["newspaper-ocr[tesseract,paddlex,doclayout,glm-ocr,kraken,trocr,lightonocr,paddleocr-vl,mineru,api,pdf,spell,words]"]
 dev = ["pytest>=7.0", "pytest-cov", "symspellpy", "pymupdf>=1.24.3", "rapidfuzz>=3.0", "wordfreq>=3.0", "lxml"]
 
 [project.scripts]

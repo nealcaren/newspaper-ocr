@@ -376,6 +376,8 @@ class Pipeline:
                 lines=[line],
             )
             result = recognizer.recognize(temp_region)
+            if result.status in ("timeout", "error") or not result.text.strip():
+                return line                                # the fallback gave nothing usable: keep the first read
             line.text = result.text
             line.confidence = 1.0  # VLM fallback is trusted
             return line
@@ -1081,6 +1083,10 @@ class Pipeline:
                         layout.regions[i] = region
             if batch is not None and isinstance(self.fallback, RegionRecognizer):
                 layout.regions = [self._apply_region_fallback(r) for r in layout.regions]
+            down = getattr(self.recognizer, "unreachable", "")
+            if down and any(r.status != "ok" and not (r.text or "").strip() for r in layout.regions):
+                from newspaper_ocr.recognizers.server import ServerFailing
+                raise ServerFailing(down)                  # not an empty page that looks finished
 
         if self.rescue_empty_reads and layout.alternates:
             layout = self._rescue_empty_reads(layout)
@@ -1098,11 +1104,18 @@ class Pipeline:
                         region.lines[i] = self._fallback_recognize_line(
                             self.fallback, line
                         )
-                # Rebuild region text after any fallback substitutions
-                region.text = " ".join(
-                    line.text for line in region.lines if line.text
-                )
+                # Rebuild region text after any fallback substitutions.  A region read whole has no lines: its text
+                # stays.
+                if region.lines:
+                    region.text = " ".join(
+                        line.text for line in region.lines if line.text
+                    )
+            down = getattr(self.fallback, "unreachable", "")
+            if down:
+                import warnings
+                warnings.warn(f"The fallback recognizer was not used: {down}", stacklevel=2)
 
+        missed = getattr(self.recognizer, "missed", 0)
         # Residual second pass: recover text the detector never boxed (whole
         # columns/mastheads), then re-sort into reading order. Runs after the
         # recovery ladder so it works on the final pass-1 regions; gated to a
@@ -1114,6 +1127,9 @@ class Pipeline:
         if self.short_read_check and isinstance(self.recognizer, RegionRecognizer):
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
+        if getattr(self.recognizer, "missed", 0) > missed and self.recognizer.unreachable and self.fallback is None:
+            from newspaper_ocr.recognizers.server import ServerFailing
+            raise ServerFailing(self.recognizer.unreachable)   # the server went away during these passes
 
         if self.stray_mark_filter and not getattr(self._local, "nested", False):   # nested: once back on its page
             from newspaper_ocr.stray_marks import drop_stray_marks

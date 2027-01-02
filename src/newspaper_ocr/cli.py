@@ -19,7 +19,15 @@ def _word_geometry(name, det_model, reco_model):
     return DoctrWords(scope="regions" if name == "doctr-regions" else "page", **kw)
 
 
-def _build_pipeline(backend, detector, hole_fill_detector, output, model, model_dir, mode,
+def _build_pipeline(**options):
+    """:func:`_make_pipeline`, with a missing package said without a traceback."""
+    try:
+        return _make_pipeline(**options)
+    except ImportError as e:
+        raise click.ClickException(str(e)) from e
+
+
+def _make_pipeline(backend, detector, hole_fill_detector, output, model, model_dir, mode,
                     no_layout_processing, no_text_cleaning, spell_check, fallback, fallback_threshold,
                     no_residual, no_short_read_check, markup, foreign_scripts, word_geometry, no_long_s=False):
     """The Pipeline the CLI's options describe (shared by the page command and ``ndnp``)."""
@@ -298,7 +306,8 @@ def main(images, profile_name, server, backend, detector, hole_fill_detector, ou
     try:
         _print_pages(pipe, images, pages, int(rotate), dpi)
     except RuntimeError as e:                              # a page a profile couldn't read: said without a traceback
-        if profile_name is None:
+        from newspaper_ocr.recognizers.server import ServerFailing
+        if profile_name is None and not isinstance(e, ServerFailing):
             raise
         raise click.ClickException(str(e)) from e
 

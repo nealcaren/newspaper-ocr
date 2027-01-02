@@ -231,6 +231,10 @@ def status_counts(layout: PageLayout) -> dict[str, int]:
     }
 
 
+#: Where a page expects its scan unless told otherwise.
+PAGE_IMAGE = "page.jpg"
+
+
 class ViewerFormatter(Formatter):
     """Render a page as a standalone OpenSeadragon review page.
 
@@ -252,7 +256,7 @@ class ViewerFormatter(Formatter):
 
     def __init__(
         self,
-        image_url: str = "page.jpg",
+        image_url: str = PAGE_IMAGE,
         title: str | None = None,
         nav: list[tuple[str, str]] | None = None,
         openseadragon_url: str = OPENSEADRAGON_CDN,
