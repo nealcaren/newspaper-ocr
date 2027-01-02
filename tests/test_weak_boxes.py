@@ -253,6 +253,13 @@ def test_a_published_model_that_cant_be_had_is_an_error_not_another_model(model,
     monkeypatch.setattr(Y, "_DEFAULT_CACHE_DIR", tmp_path / "models")
     with pytest.raises(FileNotFoundError, match="hf download NealCaren/newsprint-layout-yolov8m"):
         Y.AsYoloDetector(layout_model=NAME, skip_lines=True)
+    # the command stops before any page, and says so
+    from newspaper_ocr.cli import run_profile
+    page = tmp_path / "p.png"
+    Image.new("RGB", (50, 50)).save(page)
+    for args in (["--layout-only", "--crops-out", str(tmp_path / "c.parquet")], ["--outdir", str(tmp_path / "out")]):
+        r = CliRunner().invoke(run_profile, [str(page), "--layout-model", NAME, *args])
+        assert r.exit_code == 1 and "hf download NealCaren/newsprint-layout-yolov8m" in r.output, r.output
 
 
 def test_weak_boxes_follow_the_layout_model(model):

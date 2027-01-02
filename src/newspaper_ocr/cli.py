@@ -624,6 +624,12 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory, servers=vllm_servers))
         return
+    from newspaper_ocr.detectors import as_yolo
+    if not from_crops and prof.layout_model in as_yolo.PUBLISHED_LAYOUT_MODELS:
+        try:                                               # once, here: each layout worker finds it in the cache
+            as_yolo._published_layout_model(prof.layout_model)
+        except FileNotFoundError as e:
+            raise click.ClickException(str(e)) from e
     import os
     if workers is None:
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)
