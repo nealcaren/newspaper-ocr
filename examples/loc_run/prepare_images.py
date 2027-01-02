@@ -21,10 +21,13 @@ stopped.
 import argparse
 import hashlib
 import io
+import json
 import os
 import re
+import struct
 import sys
 import urllib.parse
+import uuid
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -62,29 +65,65 @@ def version(batch: str) -> tuple[str, int]:
     return (m[1], int(m[2])) if m else (batch or "", 0)
 
 
-def check(src: str, rel: str) -> list[dict]:
-    """One record per row of an input file: everything but the image, and whether that can be read."""
+def unique(path: Path) -> Path:
+    return path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+
+
+def settle(tmp: Path, dest: Path) -> None:
+    """Give a finished file its name, once it is on disk."""
+    with open(tmp, "rb") as f:
+        os.fsync(f.fileno())
+    os.replace(tmp, dest)
+
+
+def read_rows(path: Path):
+    for batch in pq.ParquetFile(path, page_checksum_verification=True).iter_batches(batch_size=16):
+        yield from batch.to_pylist()
+
+
+def check(src: str, rel: str, saved: str) -> list[dict] | str:
+    """One record per row of an input file: everything but the image, and whether that can be read.  Kept in the
+    folder *saved*, so a run that was stopped needn't look again.  A file that can't be read gives its error."""
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
-    out, n = [], 0
-    where = {k: v for k, v in parts(Path(rel)).items() if k in ("year", "state")}
-    for batch in pq.ParquetFile(Path(src) / rel).iter_batches(batch_size=16):
-        for r in batch.to_pylist():
-            im, data, why = r.pop("image") or {}, None, ""
-            data = im.get("bytes")
+    path = Path(src) / rel
+    st = path.stat()
+    made_of = f"{rel} {st.st_size} {st.st_mtime_ns}"
+    keep = Path(saved) / f"{hashlib.sha256(rel.encode()).hexdigest()[:24]}.json"
+    try:
+        n = pq.ParquetFile(path).metadata.num_rows
+        try:
+            old = json.loads(keep.read_text(encoding="utf-8"))
+            if old["made_of"] == made_of and len(old["rows"]) == n:
+                return old["rows"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        where = {k: v for k, v in parts(Path(rel)).items() if k in ("year", "state")}
+        out = []
+        for at, r in enumerate(read_rows(path)):
+            im, why = r.pop("image") or {}, ""
+            data = im.get("bytes") or b""
             try:
-                with Image.open(io.BytesIO(data or b"")) as i:
+                with Image.open(io.BytesIO(data)) as i:
                     i.load()
-            except Exception as e:  # noqa: BLE001 - whatever a broken image raises
+            except (OSError, ValueError, SyntaxError, EOFError, IndexError, struct.error) as e:
+                if "memory" in str(e).lower():             # the machine's fault, not the image's
+                    raise MemoryError(str(e)) from e
                 why = f"{type(e).__name__}: {e}"[:200]
-            out.append(dict(r, **where, page_path=page_path(r, im.get("path")), file=rel, row=n, image_bytes=len(data or b""),
-                            sha256=hashlib.sha256(data or b"").hexdigest(), error=why))
-            n += 1
+            out.append(dict(r, **where, page_path=page_path(r, im.get("path")), file=rel, row=at,
+                            image_bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), error=why))
+    except (OSError, pa.ArrowException) as e:
+        return f"{rel}: {type(e).__name__}: {e}"[:300]
+    if len(out) != n:
+        return f"{rel}: {len(out)} rows, not {n}"
+    tmp = unique(keep)
+    tmp.write_text(json.dumps(dict(made_of=made_of, rows=out)), encoding="utf-8")
+    settle(tmp, keep)
     return out
 
 
-def plan(rows: list[dict], name: str, per: int) -> None:
-    """Gives each row `status` (kept, repeat, unreadable), and the kept ones `shard` and `place`."""
+def plan(rows: list[dict], name: str, per: int, elsewhere: set = frozenset()) -> None:
+    """Gives each row `status` (kept, repeat, unreadable, elsewhere), and the kept ones `shard` and `place`."""
     pages = defaultdict(list)
     for r in rows:
         if not r["page_path"]:
@@ -98,7 +137,9 @@ def plan(rows: list[dict], name: str, per: int) -> None:
         for i, r in enumerate(rs):
             r["status"] = "unreadable" if r["error"] else "repeat" if i else "kept"
             r["shard"], r["place"] = None, None
-        if not rs[0]["error"]:
+            if r["key"] in elsewhere:
+                r["status"] = "elsewhere"
+        if rs[0]["status"] == "kept":
             kept.append(rs[0])
     if not kept:
         sys.exit("no page is left to read")
@@ -119,13 +160,13 @@ def whole(path: Path, want: list[dict]) -> bool:
     """Whether a written shard has just these pages, in order, with the input's images."""
     at = 0
     try:
-        for batch in pq.ParquetFile(path).iter_batches(batch_size=16, columns=["key", "image"]):
-            for r in batch.to_pylist():
-                if at >= len(want) or r["key"] != want[at]["key"] or r["image"]["path"] != want[at]["page_path"] \
-                        or hashlib.sha256(r["image"]["bytes"]).hexdigest() != want[at]["sha256"]:
-                    return False
-                at += 1
-    except (OSError, pa.ArrowInvalid, KeyError, TypeError):
+        for r in read_rows(path):
+            if at >= len(want) or r["image"]["path"] != want[at]["page_path"] \
+                    or any(r[k] != want[at][k] for k in r if k != "image") \
+                    or hashlib.sha256(r["image"]["bytes"]).hexdigest() != want[at]["sha256"]:
+                return False
+            at += 1
+    except (OSError, pa.ArrowException, KeyError, TypeError):
         return False
     return at == len(want)
 
@@ -140,7 +181,7 @@ def write(src: str, out: str, name: str, want: list[dict]) -> str:
     take = defaultdict(set)
     for r in want:
         take[r["file"]].add(r["row"])
-    tmp = dest.with_name(f".{name}.{os.getpid()}.tmp")
+    tmp = unique(dest)
     writer, held, n_held, schema = None, [], 0, None
     try:
         path = {(r["file"], r["row"]): r["page_path"] for r in want}
@@ -170,7 +211,7 @@ def write(src: str, out: str, name: str, want: list[dict]) -> str:
         writer.close()
         if not whole(tmp, want):
             raise RuntimeError(f"{name}: what was written isn't what was read")
-        os.replace(tmp, dest)
+        settle(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
     return "written"
@@ -185,6 +226,9 @@ def main(argv=None) -> None:
     ap.add_argument("--region", choices=["south", "other"], help="only the Southern states, or only the others")
     ap.add_argument("--pages", type=int, default=1500, help="pages a shard, about (1500)")
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--not-in", type=Path, action="append", default=[],
+                    help="another run's manifest (repeat): leave out the pages it kept")
+    ap.add_argument("--without", action="append", default=[], help="go on without this input file (repeat; its path below SRC)")
     ap.add_argument("--plan", action="store_true", help="check the images and write the manifest, but no shards")
     a = ap.parse_args(argv)
     if not re.fullmatch(r"[\w-]+", a.name) or a.pages < 1:
@@ -192,40 +236,57 @@ def main(argv=None) -> None:
     files = []
     for p in sorted(a.src.rglob("*.parquet")):
         of = parts(p.relative_to(a.src))
+        if p.relative_to(a.src).as_posix() in a.without:
+            continue
         if (not a.year or of.get("year") in a.year) and (not a.region or is_south(of.get("state", "")) == (a.region == "south")):
-            files.append((p.relative_to(a.src).as_posix(), p.stat().st_size))
+            files.append(p.relative_to(a.src).as_posix())
     if not files:
         sys.exit("no input files match")
     a.out.mkdir(parents=True, exist_ok=True)
-    manifest = a.out / f"{a.name}.manifest.parquet"
-    made_of = repr((files, a.pages))
+    manifest, saved = a.out / f"{a.name}.manifest.parquet", a.out / f"{a.name}.checked"
+    saved.mkdir(exist_ok=True)
+    elsewhere = set()
+    for m in a.not_in:
+        elsewhere.update(pq.read_table(m, columns=["key"], filters=[("status", "=", "kept")]).column(0).to_pylist())
     with ProcessPoolExecutor(a.jobs, mp_context=get_context("spawn")) as ex:
+        found = list(ex.map(check, [str(a.src)] * len(files), files, [str(saved)] * len(files)))
+        broken = [x for x in found if isinstance(x, str)]
+        if broken:
+            sys.exit("these input files can't be read: fetch them again, or leave them out with --without\n"
+                     + "\n".join(broken))
+        rows = [r for rs in found for r in rs]
+        plan(rows, a.name, a.pages, elsewhere)
         if manifest.exists():
-            t = pq.read_table(manifest)
-            if (t.schema.metadata or {}).get(b"made_of") != made_of.encode():
-                sys.exit(f"{manifest} was made from other files or another --pages: use another --name or folder")
-            rows = t.to_pylist()
+            if pq.read_table(manifest).to_pylist() != rows:
+                sys.exit(f"{manifest} isn't what these files and settings give: use another --name or folder, or move "
+                         "it and its shards away")
         else:
-            rows = [r for rs in ex.map(check, [str(a.src)] * len(files), [f for f, _ in files]) for r in rs]
-            plan(rows, a.name, a.pages)
-            tmp = manifest.with_name(f".{manifest.name}.{os.getpid()}")
-            t = pa.Table.from_pylist(rows)
-            pq.write_table(t.replace_schema_metadata({"made_of": made_of}), tmp, compression="zstd")
-            os.replace(tmp, manifest)
+            tmp = unique(manifest)
+            pq.write_table(pa.Table.from_pylist(rows), tmp, compression="zstd")
+            settle(tmp, manifest)
         n = defaultdict(int)
         shards = defaultdict(list)
         for r in rows:
             n[r["status"]] += 1
             if r["shard"]:
                 shards[r["shard"]].append(r)
-        print(f"{len(rows):,} rows in {len(files):,} files: {n['kept']:,} pages kept, {n['repeat']:,} repeats and "
-              f"{n['unreadable']:,} unreadable images left out; {len(shards)} shards", flush=True)
+        gone = len({r["key"] for r in rows} - {r["key"] for r in rows if r["status"] in ("kept", "elsewhere")})
+        print(f"{len(rows):,} rows in {len(files):,} files: {n['kept']:,} pages kept in {len(shards)} shards; left out "
+              f"{n['repeat']:,} repeats, {n['elsewhere']:,} rows kept by another run and {n['unreadable']:,} unreadable "
+              f"images ({gone:,} pages have no readable one)", flush=True)
         if a.plan:
             return
         todo = {s: ex.submit(write, str(a.src), str(a.out), s, sorted(rs, key=lambda r: r["place"]))
                 for s, rs in sorted(shards.items())}
+        bad = 0
         for s, f in todo.items():
-            print(s, len(shards[s]), "pages", f.result(), flush=True)
+            try:
+                how = f.result()
+            except Exception as e:  # noqa: BLE001 - the other shards can still be written
+                how, bad = f"FAILED: {type(e).__name__}: {e}", bad + 1
+            print(s, len(shards[s]), "pages", how, flush=True)
+    if bad:
+        sys.exit(f"{bad} of {len(shards)} shards weren't written: run it again")
 
 
 if __name__ == "__main__":

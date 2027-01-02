@@ -51,8 +51,8 @@ def test_prepare(tmp_path):
     # again: goes on; a lost shard is made again the same; a damaged one is refused
     old = shards[1].read_bytes(); shards[1].unlink(); P.main(args); assert shards[1].read_bytes() == old
     shards[1].write_bytes(old[:-400])
-    with pytest.raises(RuntimeError, match="move it away"): P.main(args)
-    with pytest.raises(SystemExit): P.main(args[:-4] + ["--pages", "20"])
+    with pytest.raises(SystemExit, match="1 of 3"): P.main(args)
+    with pytest.raises(SystemExit, match="isn't what these"): P.main(args[:-4] + ["--pages", "20"])
     assert not list(out.glob(".*"))
 
 def test_prepare_refuses_a_row_it_cannot_name(tmp_path):
@@ -61,6 +61,23 @@ def test_prepare_refuses_a_row_it_cannot_name(tmp_path):
     t[1]["key"], t[1]["lccn"] = "k1", "../up"
     pq.write_table(pa.Table.from_pylist(t, schema=SCHEMA), p)
     with pytest.raises(SystemExit, match="no usable"): P.main([str(tmp_path / "s"), str(tmp_path / "o"), "--name", "t"])
+
+def test_prepare_goes_on_after_a_broken_file_and_leaves_out_what_another_run_kept(tmp_path):
+    src, out = tmp_path / "s", tmp_path / "o"
+    good = put(src, 1880, "Texas", "a_ver01", ["k1", "k2"])
+    bad = put(src, 1880, "Ohio", "b_ver01", ["k2", "k3"])
+    whole = bad.read_bytes(); bad.write_bytes(whole[:-50])
+    args = [str(src), str(out), "--name", "t", "--jobs", "1"]
+    with pytest.raises(SystemExit, match="b_ver01"): P.main(args)
+    assert len(list((out / "t.checked").glob("*.json"))) == 1 and not list(out.glob("*.parquet"))   # the good one's
+    bad.write_bytes(whole)
+    P.main([str(src), str(out), "--name", "south", "--region", "south", "--jobs", "1"])
+    P.main([str(src), str(out), "--name", "other", "--region", "other", "--jobs", "1", "--not-in", str(out / "south.manifest.parquet")])
+    assert parquet_rels([out / "other-0001.parquet"]) == ["sn1/1880-01-02/k3.jpg"]
+    assert [r["status"] for r in manifest(out, "other")] == ["elsewhere", "kept"]
+    # a manifest cut short isn't believed
+    m = out / "south.manifest.parquet"; pq.write_table(pq.read_table(m).slice(0, 1), m)
+    with pytest.raises(SystemExit, match="isn't what these"): P.main([str(src), str(out), "--name", "south", "--region", "south", "--jobs", "1"])
 
 def setup(tmp_path, n=4):
     site, pages = tmp_path / "site", [f"sn1/1880-01-0{i}/p1" for i in range(1, n + 1)]
@@ -79,15 +96,15 @@ def test_pack_remove_unpack(tmp_path):
     before = tree(site)
     assert K.main(args) == 0 and tree(site) == before                        # nothing goes without --remove
     f = tmp_path / "packed/s-1.parquet"
-    assert [p.name for p in (tmp_path / "packed").iterdir()] == ["s-1.parquet"]
+    assert sorted(p.name for p in (tmp_path / "packed").iterdir()) == ["s-1.parquet", "s-1.parquet.sha256"]
     rows = pq.read_table(f).to_pylist()
     assert [r["key"] for r in rows] == ["k0", "k1"] and rows[0]["site"] == before[pages[0] + ".json"] and "status" not in rows[0]
     assert K.main(args + ["--remove"]) == 0
     assert set(tree(site)) == {k for k in before if "01-03" in k or "01-04" in k} and not (site / "sn1/1880-01-01").exists()
     assert K.main(args + ["--remove"]) == 0                                 # again: nothing to do
     assert K.main(["unpack", str(f), str(site)]) == 0 and tree(site) == before
-    (site / (pages[0] + ".json")).write_text("{}")
-    with pytest.raises(SystemExit): K.main(["unpack", str(f), str(site)])
+    (site / (pages[0] + ".json")).write_text("{}"); (site / (pages[1] + ".json")).unlink()
+    assert K.main(["unpack", str(f), str(site)]) == 1 and not (site / (pages[1] + ".json")).exists()
 
 def test_a_changed_file_is_not_removed(tmp_path):
     site, pages, q, man, args = setup(tmp_path)
@@ -106,3 +123,26 @@ def test_an_unsound_page_keeps_its_shard_unpacked(tmp_path):
     site, pages, q, man, args = setup(tmp_path)
     (site / (pages[0] + ".json")).write_text("{")
     assert K.main(args + ["--remove"]) == 1 and not list((tmp_path / "packed").iterdir()) and len(tree(site)) == 12
+
+def test_only_a_sound_pack_of_all_the_pages_lets_files_go(tmp_path):
+    site, pages, q, man, args = setup(tmp_path)
+    K.main(args)
+    f = tmp_path / "packed/s-1.parquet"
+    good, before = f.read_bytes(), tree(site)
+    for at in range(4, len(good), 97):                                      # one flipped bit, anywhere
+        bad = bytearray(good); bad[at] ^= 4
+        f.write_bytes(bad)
+        assert K.main(["check", str(f)]) == 1, at
+    assert K.main(["check", str(f)]) == 1 and K.main(args) == 1 and K.main(args + ["--remove"]) == 1 and tree(site) == before
+    f.write_bytes(good)
+    assert K.main(["check", str(f)]) == 0
+    for x in (site / "sn1/1880-01-01").iterdir(): x.unlink()                # some are gone, and the pack is another shard's
+    pq.write_table(pa.Table.from_pylist([dict(r, page_path="else/" + r["page_path"]) if i == 0 else r for i, r in enumerate(pq.read_table(f).to_pylist())]), f)
+    (tmp_path / "packed/s-1.parquet.sha256").write_text(K.file_sha(f) + "  s-1.parquet\n")
+    before = tree(site)
+    assert K.main(args + ["--remove"]) == 1 and tree(site) == before
+    f.write_bytes(good); (tmp_path / "packed/s-1.parquet.sha256").write_text(K.file_sha(f) + "  s-1.parquet\n")
+    (tmp_path / "packed/.s-1.lock").write_text("")
+    assert K.main(args + ["--remove"]) == 1 and tree(site) == before
+    (tmp_path / "packed/.s-1.lock").unlink()
+    assert K.main(args + ["--remove"]) == 0 and not (site / "sn1/1880-01-02").exists()

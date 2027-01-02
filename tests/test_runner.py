@@ -944,3 +944,17 @@ def test_markup_step(tmp_path):
             assert r["raw_text"] == "**Bold** news of the $\\frac{1}{2}$ day" and r["fixes"] == ["plain"]
     with pytest.raises(ValueError):
         P.get("newsprint-2026", markup="html")
+
+
+def test_page_names_are_read_without_the_images(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    from newspaper_ocr.runner import parquet_rels
+    kind = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
+    p = tmp_path / "s.parquet"
+    pq.write_table(pa.table({"image": pa.array([dict(bytes=b"x" * 99, path=f"a/{i}.jpg") for i in range(10)], kind)}), p)
+    group = pq.ParquetFile(p).metadata.row_group(0)
+    images = next(c for c in map(group.column, range(2)) if c.path_in_schema == "image.bytes")
+    at, n, data = images.dictionary_page_offset or images.data_page_offset, images.total_compressed_size, p.read_bytes()
+    p.write_bytes(data[:at] + b"\xff" * n + data[at + n:])                  # whoever reads the images fails
+    assert parquet_rels([p]) == [f"a/{i}.jpg" for i in range(10)]

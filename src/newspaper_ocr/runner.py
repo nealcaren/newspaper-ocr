@@ -195,7 +195,8 @@ def parquet_rels(paths, column: str = "image") -> list[str]:
     import pyarrow.parquet as pq
     out = []
     for p in paths:
-        out += [r["path"] for r in pq.read_table(p, columns=[f"{column}.path"]).to_pylist()]
+        # not pq.read_table: it reads the images too
+        out += [r[column]["path"] for r in pq.ParquetFile(p).read(columns=[f"{column}.path"]).to_pylist()]
     return out
 
 
