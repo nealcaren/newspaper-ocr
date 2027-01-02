@@ -406,6 +406,8 @@ def test_a_read_that_is_only_a_rule_is_no_text():
     ("<b>Fares</b>\nChildren <12 free", "Fares\nChildren <12 free"),
     ("<table><tr><td>Smith</td><td><![illegible]></td></tr></table>", "Smith\t<![illegible]>"),
     ("<tr><td>Smith</td><td", "Smith"), ("<tr><td>Smith</td><td colspan=", "Smith"), ("<tr><td>Smith</", "Smith"),
+    ('<b>News</b>\n<a href="page', "News"), ("<b>News</b>\n<!-- unreadable", "News"),
+    ("<!DOCTYPE html>\n<p>News</p>", "News"),
 ])
 def test_a_printed_less_than_beside_html_is_kept(text, want):
     assert to_plain(text) == want
