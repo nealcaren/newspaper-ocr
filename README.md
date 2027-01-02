@@ -44,7 +44,7 @@ It also runs without an NVIDIA GPU, on a Mac too, but then @@CPU@@.
 | | Score, 19 test pages | Words missed | Time per page |
 |:---|:---:|:---:|:---|
 | GLM-OCR | 0.988 | about 0.04% | about 9 seconds on an L40S GPU |
-| Tesseract, `news_alto_fast` | 0.972 | 0.40% | @@TESS@@ |
+| Tesseract, `news_alto_fast` | 0.972 | 0.40% | about 23 seconds on an M3 Max Mac |
 
 The score is 1 minus the share of characters that are wrong, missing or out of order, on the dense pages of
 [NewsBench](https://github.com/nealcaren/newsbench). Some of the GLM-OCR rules were found by looking at those pages, so
@@ -65,7 +65,6 @@ newspaper-ocr issue.pdf --model news_alto_fast --outdir results/      # needs ne
 - `json`: each region's text, box and status
 - `alto`: ALTO XML for library platforms
 - `hocr`: text with its position, to lay over the scan
-- `html`: a page that shows the scan beside its text
 
 If a run stops, give the same command again with `--skip-existing`.
 
