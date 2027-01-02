@@ -225,10 +225,11 @@ PROFILES = {
     # 2027-01-01: the old long s read as f ("fuch") is s again, on pages that show it (before about 1810).
     # 2027-01-01b: a margin isn't blanked right under a heading that gave up its copy of the line below, nor a strip where
     # the long s was put back.
-    "newsprint-2026": Profile("newsprint-2026", "2027-01-01b", read_mastheads=True, page_order=True, long_s=True),
+    # 2027-01-02: a printed "<" beside the model's HTML ("Children < 12 free") no longer cuts off the text after it.
+    "newsprint-2026": Profile("newsprint-2026", "2027-01-02", read_mastheads=True, page_order=True, long_s=True),
     # newsprint-2026 for replacing the OCR of an NDNP batch (`newspaper-ocr ndnp`): the whole page is searched there,
     # so its masthead, headers and page numbers are read too.
-    "ndnp-2026": Profile("ndnp-2026", "2027-01-01b", furniture=True, long_s=True),
+    "ndnp-2026": Profile("ndnp-2026", "2027-01-02", furniture=True, long_s=True),
 }
 
 
