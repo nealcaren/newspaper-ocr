@@ -50,7 +50,7 @@ It also runs without an NVIDIA GPU, on a Mac too, but then a page takes 5 to 6 m
 
 | | Score, 19 test pages | Words missed | Time per page |
 |:---|:---:|:---:|:---|
-| GLM-OCR | 0.988 | about 0.04% | about 9 seconds on an L40S GPU |
+| GLM-OCR | 0.988 | about 0.04% | about 9 seconds on an L40S GPU, through a vLLM server (0.16.0) |
 | Tesseract, `news_alto_fast` | 0.972 | 0.40% | about 23 seconds on an M3 Max Mac |
 
 The score is 1 minus the share of characters that are wrong, missing or out of order, on the dense pages of
