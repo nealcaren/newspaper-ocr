@@ -490,6 +490,14 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
         sys.exit(1)
 
 
+def _layout_model(ctx, param, value):
+    """--layout-model: a published model's name, or a file that is there."""
+    from newspaper_ocr.detectors.as_yolo import AMERICAN_STORIES, PUBLISHED_LAYOUT_MODELS
+    if value is None or value == AMERICAN_STORIES or value in PUBLISHED_LAYOUT_MODELS:
+        return value
+    return click.Path(exists=True, dir_okay=False).convert(value, param, ctx)
+
+
 @click.command(name="run")
 @click.argument("pages", nargs=-1, type=click.Path(exists=True, dir_okay=False))
 @click.option("--outdir", default=None, type=click.Path(file_okay=False),
@@ -522,11 +530,12 @@ def check_alto(src, outdir, log_path, pattern, min_run, shard, skip_existing):
 @click.option("--long-s/--no-long-s", default=None,
               help="Put back the old long s that was read as f (\"fuch\"), on pages that show it "
                    "(on in the named profiles)")
-@click.option("--layout-model", type=click.Path(exists=True, dir_okay=False), default=None,
-              help="An ONNX layout model with American Stories' labels to use instead of the published one")
+@click.option("--layout-model", callback=_layout_model, default=None,
+              help="Another layout model: newsprint-layout (downloaded when first used), american-stories (the default), "
+                   "or an ONNX file with American Stories' labels")
 @click.option("--weak-boxes/--no-weak-boxes", default=None,
-              help="Keep a layout model's unsure boxes only where little is covered: for the tuned YOLOv8m given as "
-                   "--layout-model (off in the named profiles)")
+              help="Keep a layout model's unsure boxes only where little is covered: for newsprint-layout (on with it, "
+                   "off with any other --layout-model)")
 @click.option("--enlarge-stuck/--no-enlarge-stuck", default=None,
               help="Where the model got stuck writing a table's dots, read that part again at twice the size and take it if "
                    "it is clearly fuller (off in the named profiles)")
@@ -615,6 +624,12 @@ def run_profile(pages, outdir, profile_name, server, reader, scale, concurrency,
     if print_vllm_command:
         click.echo(prof.vllm_command(gpu_memory=vllm_memory, servers=vllm_servers))
         return
+    from newspaper_ocr.detectors import as_yolo
+    if not from_crops and prof.layout_model in as_yolo.PUBLISHED_LAYOUT_MODELS:
+        try:                                               # once, here: each layout worker finds it in the cache
+            as_yolo._published_layout_model(prof.layout_model)
+        except FileNotFoundError as e:
+            raise click.ClickException(str(e)) from e
     import os
     if workers is None:
         cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 8)

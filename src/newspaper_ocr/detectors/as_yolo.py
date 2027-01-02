@@ -60,6 +60,17 @@ _DROPBOX_FALLBACK = Path(
 )
 
 LAYOUT_MODEL_FILENAME = "layout_model_new.onnx"
+#: Other published layout models with American Stories' labels, by the name *layout_model* takes: Hub repo, file, the
+#: commit it is fetched at and its sha256.
+PUBLISHED_LAYOUT_MODELS = {
+    # American Stories' model tuned on boxes that agents corrected (AGPL-3.0); use with :class:`WeakBoxes`
+    "newsprint-layout": (
+        "NealCaren/newsprint-layout-yolov8m", "newsprint-layout.onnx",
+        "3dd177a45451628c4625c8cdae84804e1e6a5fd7",
+        "f2380d5a6cfb446e07a8da9d1156816d1c51c3218b41fb7e59eed142891ce334"),
+}
+#: The name for American Stories' own layout model.
+AMERICAN_STORIES = "american-stories"
 LINE_MODEL_FILENAME = "line_model_new.onnx"
 
 #: Fallbacks for models exported with dynamic axes, which don't report a size.
@@ -190,15 +201,15 @@ class WeakBoxes:
     """Which of a layout model's boxes to keep when it is unsure of many: the sure ones, then unsure ones where little
     is covered yet, so that a column the model half saw is read and a doubtful box over a good one is not.
 
-    The values are those fixed for the YOLOv8m tuned on agent-corrected American Stories boxes, on 25 development and
-    38 coverage pages, before any page of its tests was laid out.  They mean nothing for another model."""
+    The values are those of ``newsprint-layout`` (:data:`PUBLISHED_LAYOUT_MODELS`): the cutoffs set on development
+    pages, the last four on pages used for a trial model before it.  They mean nothing for another model."""
 
     #: Confidence from which a box of each label is sure...
-    article: float = 0.52
-    cartoon_or_advertisement: float = 0.42
-    headline: float = 0.14
+    article: float = 0.44
+    cartoon_or_advertisement: float = 0.52
+    headline: float = 0.44
     #: ...and of any other label.
-    other: float = 0.28
+    other: float = 0.40
     #: Of two boxes that share more than this of their union, whatever their labels, the less confident goes.
     overlap: float = 0.7
     #: An unsure box is looked at from this confidence on...
@@ -616,12 +627,31 @@ def _resolve_model_path(
     )
 
 
+def _published_layout_model(name: str) -> Path:
+    """The file of one of :data:`PUBLISHED_LAYOUT_MODELS`: from the local model folder, else the Hub (cached there)."""
+    repo, filename, revision, _ = PUBLISHED_LAYOUT_MODELS[name]
+    p = _DEFAULT_CACHE_DIR / filename
+    if p.is_file():
+        return p
+    from huggingface_hub import hf_hub_download
+    try:
+        return Path(hf_hub_download(repo_id=repo, filename=filename, revision=revision))
+    except Exception as e:  # noqa: BLE001  (never another model in its place: the outputs name this one)
+        raise FileNotFoundError(
+            f"Could not get the layout model {name} from hf:{repo} ({type(e).__name__}: {e}). On a machine without "
+            f"internet, download it first (hf download {repo} {filename} --revision {revision}), put the file in "
+            f"{_DEFAULT_CACHE_DIR}, or use layout_model=\"{AMERICAN_STORIES}\" for the earlier model.") from e
+
+
 @lru_cache(maxsize=None)
 def layout_model_id(path: str) -> str:
     """A layout model file by its name and content (``name.onnx@`` and the first 12 of its sha256): what outputs
-    record, the same on every machine."""
+    record, the same on every machine.  A published model's name gives the same as its file, without fetching it."""
     import hashlib
 
+    if path in PUBLISHED_LAYOUT_MODELS:
+        _, filename, _, sha256 = PUBLISHED_LAYOUT_MODELS[path]
+        return f"{filename}@{sha256[:12]}"
     p = Path(path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"Model file not found: {p}")
@@ -664,7 +694,8 @@ class AsYoloDetector(Detector):
     model_dir : str or Path, optional
         Directory containing both layout and line ONNX models.
     layout_model : str or Path, optional
-        Explicit path to the layout detection ONNX model.
+        Explicit path to the layout detection ONNX model, or the name of a published one
+        (:data:`PUBLISHED_LAYOUT_MODELS`; ``"american-stories"`` is the default).
     line_model : str or Path, optional
         Explicit path to the line detection ONNX model.
     threads : int, optional
@@ -685,7 +716,7 @@ class AsYoloDetector(Detector):
         Whether regions carry their part of the page (default).  Without it a caller that cuts its own crops saves
         the time; line detection needs the images and makes them either way.
     weak_boxes : WeakBoxes or bool, optional
-        For a layout model that gives many unsure boxes (the YOLOv8m tuned on corrected boxes, given as
+        For a layout model that gives many unsure boxes (``newsprint-layout``, given as
         *layout_model*): keep the sure ones, and unsure ones only where little is covered
         (:class:`WeakBoxes`; True for its values).  Default off: every box from confidence 0.01, as the
         American Stories model needs.  The second look at a tall column is picked the same way.  Unsure
@@ -747,9 +778,10 @@ class AsYoloDetector(Detector):
                 return cpu
         model_dir_path = Path(model_dir) if model_dir is not None else None
 
-        layout_path = _resolve_model_path(
-            layout_model, LAYOUT_MODEL_FILENAME, model_dir_path
-        )
+        if layout_model == AMERICAN_STORIES:
+            layout_model = None
+        layout_path = (_published_layout_model(layout_model) if layout_model in PUBLISHED_LAYOUT_MODELS
+                       else _resolve_model_path(layout_model, LAYOUT_MODEL_FILENAME, model_dir_path))
 
         logger.info("Loading layout model from %s", layout_path)
         self._layout_session = session(layout_path)

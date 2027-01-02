@@ -1,5 +1,7 @@
 """Another layout model for AsYoloDetector (layout_model) and its unsure boxes (weak_boxes)."""
 import json
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +29,7 @@ def test_sure_boxes_then_weak_ones_where_little_is_covered():
              ("headline", (300, 500, 400, 520), 0.14),              # a headline is sure from here
              ("article", (290, 450, 410, 1450), 0.1),               # weak, holds the headline
              ("article", (500, 0, 600, 100), 0.02)]                 # too weak to look at
-    got = Y.WeakBoxes().pick(found)
+    got = Y.WeakBoxes(article=0.52, cartoon_or_advertisement=0.42, headline=0.14, other=0.28).pick(found)
     assert got == [("article", (0, 0, 100, 1000), False), (AD, (110, 10, 190, 390), False),
                    ("headline", (300, 500, 400, 520), False),
                    ("table", (300, 0, 400, 400), True), ("article", (0, 900, 100, 1300), True)]
@@ -56,7 +58,7 @@ class _Session:
 
 
 BOXES = [("article", (10, 10, 210, 610), 0.9), ("article", (14, 30, 206, 600), 0.8),          # overlap .87: one goes
-         ("headline", (250, 10, 450, 40), 0.3), ("article", (250, 45, 450, 1245), 0.2),       # taller than TALL
+         ("headline", (250, 10, 450, 40), 0.5), ("article", (250, 45, 450, 1245), 0.2),       # taller than TALL
          ("article", (60, 100, 160, 300), 0.1)]
 
 
@@ -86,7 +88,7 @@ def test_the_detector_with_a_model_from_a_path(model):
     assert [b for _, b, _ in plain] == [(10, 10, 210, 610), (250, 10, 450, 40), (250, 45, 450, 1245)]
     assert {s for *_, s in plain} == {""}
     # other values than the tuned model's
-    strict = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=Y.WeakBoxes(headline=0.5, lowest=0.25))
+    strict = Y.AsYoloDetector(layout_model=model, skip_lines=True, weak_boxes=Y.WeakBoxes(headline=0.6, lowest=0.25))
     assert _found(strict) == [("article", (10, 10, 210, 610), ""), ("headline", (250, 10, 450, 40), "weak")]
 
 
@@ -216,3 +218,69 @@ def test_the_command_takes_both(model, tmp_path, monkeypatch):
                                              "--layout-model", str(model), "--weak-boxes"])
     assert r.exit_code == 0, r.output
     assert (Path(seen["p"].layout_model), seen["p"].weak_boxes) == (model, True)
+
+
+NAME = "newsprint-layout"
+
+
+def test_a_published_model_by_name(model, tmp_path, monkeypatch):
+    repo, filename, revision, sha256 = Y.PUBLISHED_LAYOUT_MODELS[NAME]
+    asked = []
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = lambda **kw: asked.append(kw) or str(model)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(Y, "_DEFAULT_CACHE_DIR", tmp_path / "models")
+    prof = P.get("newsprint-2026", layout_model=NAME)
+    assert prof.weak_boxes and prof.settings()["layout_model"] == f"{filename}@{sha256[:12]}" and not asked   # no download
+    det = Y.AsYoloDetector(layout_model=prof.layout_model, weak_boxes=prof.weak_boxes, skip_lines=True)
+    assert [s for *_, s in _found(det)] == ["", "", "weak"]
+    assert asked == [dict(repo_id=repo, filename=filename, revision=revision)]
+    # a copy in the model folder is used as it is
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / filename).write_bytes(b"model")
+    Y.AsYoloDetector(layout_model=NAME, skip_lines=True)
+    assert len(asked) == 1
+
+
+def test_a_published_model_that_cant_be_had_is_an_error_not_another_model(model, tmp_path, monkeypatch):
+    hub = types.ModuleType("huggingface_hub")
+
+    def offline(**kw):
+        raise OSError("offline")
+
+    hub.hf_hub_download = offline
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(Y, "_DEFAULT_CACHE_DIR", tmp_path / "models")
+    with pytest.raises(FileNotFoundError, match="hf download NealCaren/newsprint-layout-yolov8m"):
+        Y.AsYoloDetector(layout_model=NAME, skip_lines=True)
+    # the command stops before any page, and says so
+    from newspaper_ocr.cli import run_profile
+    page = tmp_path / "p.png"
+    Image.new("RGB", (50, 50)).save(page)
+    for args in (["--layout-only", "--crops-out", str(tmp_path / "c.parquet")], ["--outdir", str(tmp_path / "out")]):
+        r = CliRunner().invoke(run_profile, [str(page), "--layout-model", NAME, *args])
+        assert r.exit_code == 1 and "hf download NealCaren/newsprint-layout-yolov8m" in r.output, r.output
+
+
+def test_weak_boxes_follow_the_layout_model(model):
+    plain = P.get("newsprint-2026")
+    for default in ("american-stories", "", None):
+        assert P.get("newsprint-2026", layout_model=default) == plain
+    assert not P.get("newsprint-2026", layout_model=str(model)).weak_boxes          # another model: only if asked for
+    assert P.get("newsprint-2026", layout_model=str(model), weak_boxes=True).weak_boxes
+    assert not P.get("newsprint-2026", layout_model=NAME, weak_boxes=False).weak_boxes
+
+
+def test_the_layout_model_option(model):
+    from click.testing import CliRunner
+    from newspaper_ocr.cli import run_profile
+    run = lambda m: CliRunner().invoke(run_profile, ["--layout-model", m, "--print-vllm-command"])   # noqa: E731
+    for m in (NAME, "american-stories", str(model)):
+        assert run(m).exit_code == 0, run(m).output
+    bad = run("newsprint-layout-yolov9")
+    assert bad.exit_code == 2 and "does not exist" in bad.output
+
+
+def test_the_published_model_s_cutoffs():
+    values = Y.WeakBoxes()
+    assert (values.article, values.cartoon_or_advertisement, values.headline, values.other) == (0.44, 0.52, 0.44, 0.40)

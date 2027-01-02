@@ -1102,17 +1102,30 @@ is lost: on 194 real pages that changed 2 with each layout model,
 and cut no words.
 It changes the articles and crops, so crop shards must be made with the same value.
 
-**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model FILE.onnx` lays pages out with another
-YOLO model that has American Stories' labels; a file with other labels is refused. A YOLO checkpoint becomes such a file
-with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop shards record the file's name and the start
-of its sha256, not its path, so the CPU and GPU halves can keep it in different places, but both need it.
+**Another layout model** (`layout_model`, `weak_boxes`; both off): `--layout-model newsprint-layout` lays pages out with
+[Newsprint](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), a YOLOv8m tuned from American Stories' model on
+boxes that agents corrected, with its `weak_boxes`. It is downloaded when first used, at a fixed commit; on a machine
+without internet, run `hf download` there first as the error message says. It is a separate file under AGPL-3.0. Use it
+with `--join-boxes`, and with `read_mastheads`, which `newsprint-2026` has on.
 
-`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes, and its values (`as_yolo.WeakBoxes`) are those
-of the YOLOv8m tuned on corrected American Stories boxes. A box at or above its label's confidence (article 0.52, ad
-0.42, headline 0.14, others 0.28) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside
-the boxes kept so far and it holds more than half of none of them. Without `weak_boxes` the tuned model's boxes overlap
-far too much. The published model has other confidences, so don't use `weak_boxes` with it. A column 70% or more of the
-page's height (of its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second look's boxes are picked the same way.
+Use it when articles, ads and headlines need to be told apart. On 140 new pages, 20 from each decade from the 1860s to the
+1920s, its boxes scored 0.69 (mean AP50) against 0.42 for American Stories' model. It isn't the default, for three
+reasons. Its text is no clearer: about level on 110 pages mostly from the 1900s, and perhaps a little less complete on
+worn pages from before 1900. It calls more articles ads (2.8% against 0.6%). And it more often draws one box over several
+items or columns, which can lose their text: on 27 of 893 other pages, against 16.
+
+`--layout-model FILE.onnx` takes another YOLO model that has American Stories' labels; a file with other labels is
+refused. A YOLO checkpoint becomes such a file with `yolo export model=best.pt format=onnx imgsz=1280`. Outputs and crop
+shards record the file's name and the start of its sha256, not its path, so the CPU and GPU halves can keep it in
+different places, but both need it. `--layout-model american-stories` is the default.
+
+`weak_boxes` (`--weak-boxes`) is for a model that gives many unsure boxes. `newsprint-layout` turns it on, and its values
+(`as_yolo.WeakBoxes`) are that model's. A box at or above its label's confidence (article 0.44, ad 0.52, headline 0.44,
+others 0.40) is kept. A weaker one, down to 0.03, is kept only if at most a quarter of it is inside the boxes kept so far
+and it holds more than half of none of them. Without `weak_boxes` the model's boxes overlap far too much. American
+Stories' model has other confidences, so don't use `weak_boxes` with it. A column 70% or more of the page's height (of
+its width or the model's input size, if larger) is looked at a second time, as without `weak_boxes`, and the second
+look's boxes are picked the same way.
 
 **Headlines over several columns** (`span_headlines`, off until tested on more newspapers; `--span-headlines`): the
 reading order finishes the stories above a headline before starting its columns, but only for columns it covers at least

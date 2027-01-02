@@ -265,5 +265,13 @@ see [docs/guide.md](docs/guide.md#architecture).
 
 ## License
 
-MIT. The bundled Tesseract model `news_alto_fast` is a modified version of Tesseract's English model, under the
-[Apache License 2.0](src/newspaper_ocr/tessdata/README.md).
+newspaper-ocr's code is MIT. The bundled Tesseract model `news_alto_fast` is a modified version of Tesseract's English
+model, under the [Apache License 2.0](src/newspaper_ocr/tessdata/README.md). The layout models it can download are
+separate files with their own licenses and are not part of the package:
+
+- The American Stories layout model, which `newsprint-2026` uses, names Ultralytics and AGPL-3.0 in its own file.
+- [Newsprint](https://huggingface.co/NealCaren/newsprint-layout-yolov8m), an option (`--layout-model newsprint-layout`),
+  is AGPL-3.0.
+
+Neither is required: `--layout-model FILE.onnx` takes another model with the same labels, and other detectors work
+without them.
