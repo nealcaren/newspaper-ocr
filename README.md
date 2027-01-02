@@ -58,7 +58,7 @@ It also runs without an NVIDIA GPU, on a Mac too, but then a page takes 5 to 6 m
 
 The score is 1 minus the average character error rate on the dense pages of
 [NewsBench](https://github.com/nealcaren/newsbench), and it counts text in the wrong order as an error. Lost passages are
-places where at least 8 words in a row are missing. The times are from single runs. Some of the GLM-OCR rules were found by looking at those pages, so
+places where at least 8 words in a row are missing. The times are from unpublished single runs. Some of the GLM-OCR rules were found by looking at those pages, so
 try both setups on pages like yours. [All scores](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/benchmarks.md)
 include other models.
 
@@ -105,8 +105,8 @@ pipe = Pipeline.from_profile("newsprint-2026")
 text = pipe.ocr("page.jpg")
 ```
 
-`Pipeline(recognizer="glm-ocr")` is something else: it sends each region to a GLM-OCR server you have started at
-`localhost:8080`. Without one, `ocr()` returns empty text and raises no error.
+`Pipeline(recognizer="glm-ocr")` is something else: it needs `httpx` and a GLM-OCR server you have started at
+`localhost:8080`. Without a running server, `ocr()` can return empty text without raising an error.
 
 ## Read a collection
 
@@ -126,8 +126,9 @@ newspaper-ocr run --files-from pages.txt --input-root pages/ --outdir out/ \
 ```
 
 `pages.txt` has the path of one page image per line, and `pages/` is the folder that holds them all. `run` takes images, not
-PDFs. For each page it writes JSON, word positions and ALTO. On one L40S GPU it read about 1,900 Library of Congress pages
-from 1880-1930 an hour, not counting start-up. The guide covers
+PDFs. For each page it writes JSON, word positions and ALTO. In an unpublished test of 0.17.0, one L40S GPU read about
+1,900 pages an hour, not counting start-up, on 374 randomly chosen Library of Congress pages from 1880-1930.
+`run --skip-existing` skips pages whose JSON file already exists. The guide covers
 [several GPUs and Slurm](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/guide.md#running-at-scale).
 
 **Libraries:** `newspaper-ocr ndnp` reads a Chronicling America (NDNP) batch again and writes new ALTO files to replace the
@@ -138,21 +139,22 @@ pip install "newspaper-ocr[glm-ocr]"
 newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --backend glm-ocr --copy-rest
 ```
 
-`--copy-rest` makes the output a complete batch. Words from the old files that the new reading lacks are added back, unless
-you give `--no-merge`. See [Re-OCR an NDNP batch](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/guide.md#re-ocr-an-ndnp-batch).
+`--copy-rest` makes the output a complete batch. By default it adds back some English dictionary words from the old
+OCR where the new reading found nothing nearby. `--no-merge` turns this off. See [Re-OCR an NDNP batch](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/guide.md#re-ocr-an-ndnp-batch).
 
 ## What to watch for
 
 - **GLM-OCR can write text that isn't printed**, mostly on torn, blotted or faint pages. It reads like real text, so check
   against the scan before you quote. For collections, `run --unsure 1.0` followed by `reread` takes out much of it, and some
-  real print with it. That needs a second model on its own server: see
+  real print with it. `reread` needs the original images and a second model on its own
+  server, and it rewrites the results, so keep a copy if you want the originals. See
   "Reading doubtful regions again" in the [guide](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/guide.md#a-named-profile-on-a-gpu-server-the-as-reocr-scheme).
 - **Tesseract makes more plain misreadings**, often keeps the printed line breaks, and reads some pictures as scraps of letters.
 - **Tables lose rows or figures** when a row of dots joins a name to its number.
 - **The order can be wrong** on complicated pages, and a headline can end up with the wrong article.
 - **Dates in mastheads are sometimes misread.** Take a page's date from its catalog record.
-- **It has been tested mostly on American papers in English.** GLM-OCR's text in other scripts is removed as an
-  error when most of the page is in Latin letters. To keep Hebrew, Cyrillic or Arabic print, add `--foreign-scripts cjk`; to
+- **It has been tested mostly on American papers in English.** On mostly Latin-script pages, GLM-OCR's text in
+  some other scripts is removed as an error. To keep Hebrew, Cyrillic or Arabic print, add `--foreign-scripts cjk`; to
   keep everything, `--foreign-scripts none`. `run` doesn't have this option.
 
 ## More

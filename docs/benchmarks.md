@@ -98,10 +98,12 @@ newspaper-ocr page.jpg --detector mineru --hole-fill-detector doclayout_yolo --b
 ```
 
 ```python
-Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
+from newspaper_ocr import Pipeline
+
+pipe = Pipeline(detector="mineru", hole_fill_detector="doclayout_yolo", recognizer="mineru")
 ```
 
-On the older 15 pages (`miss%` is the share of words left out):
+On the older 15 pages (`miss%` is the estimate of omitted words reported in those runs):
 
 | System | overall | cased | bowF1 | miss% | $/100pg |
 |:---|:---:|:---:|:---:|:---:|:---:|
