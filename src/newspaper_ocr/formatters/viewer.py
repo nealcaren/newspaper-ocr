@@ -256,12 +256,13 @@ class ViewerFormatter(Formatter):
 
     def __init__(
         self,
-        image_url: str = PAGE_IMAGE,
+        image_url: str | None = None,
         title: str | None = None,
         nav: list[tuple[str, str]] | None = None,
         openseadragon_url: str = OPENSEADRAGON_CDN,
     ) -> None:
-        self.image_url = image_url
+        self.image_url = image_url or PAGE_IMAGE
+        self.image_given = image_url is not None
         self.title = title
         self.nav = nav or []
         self.openseadragon_url = openseadragon_url

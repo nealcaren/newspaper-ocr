@@ -44,6 +44,9 @@ def _lines(region, cw: float) -> list:
     read = [Line(BBox(min(w.bbox.x0 for w in ws), min(w.bbox.y0 for w in ws),
                       max(w.bbox.x1 for w in ws), max(w.bbox.y1 for w in ws)), None, words=ws) for ws in rows.values()]
     lines, b = region_lines(replace(region, lines=read), cw), region.bbox
+    for ln in lines:
+        if ln.words and ln.words[-1].hyphen == 1 and not ln.text.endswith("-"):      # split over two printed lines
+            ln.text += "-"
     for ln in lines:                                       # a tiny region's words can be laid out past its edge
         x0, y0 = min(max(ln.bbox.x0, b.x0), b.x1 - 1), min(max(ln.bbox.y0, b.y0), b.y1 - 1)
         ln.bbox = BBox(x0, y0, max(x0 + 1, min(ln.bbox.x1, b.x1)), max(y0 + 1, min(ln.bbox.y1, b.y1)))

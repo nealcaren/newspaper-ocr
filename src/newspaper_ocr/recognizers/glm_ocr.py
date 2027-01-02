@@ -67,9 +67,9 @@ class GlmOcrRecognizer(RegionRecognizer):
     ``status="timeout"`` rather than silently empty text.
 
     When no connection to the server can be made, the region gets
-    ``status="error"`` and :attr:`unreachable` says so until a request gets
-    through.  :class:`~newspaper_ocr.pipeline.Pipeline` then stops, unless a
-    fallback recognizer read what this one couldn't.
+    ``status="error"`` and says so in ``error``.
+    :class:`~newspaper_ocr.pipeline.Pipeline` then stops, unless a fallback
+    recognizer read what this one couldn't.
 
     The strength of that guard depends on where it runs.  On the main thread of
     a Unix process ``SIGALRM`` interrupts ``generate()`` mid-call, so even a
@@ -83,10 +83,8 @@ class GlmOcrRecognizer(RegionRecognizer):
     defaults match the production pipeline (tag ``2025-03-07-col-fix``).
     """
 
-    #: What to tell the user while the server can't be reached; "" once it answers.
-    unreachable = ""
-    #: How many regions came back empty because of that.
-    missed = 0
+    #: The last request found no server: until one answers, each region gets one try, without waiting.
+    _down = False
 
     def __init__(
         self,
@@ -299,6 +297,7 @@ class GlmOcrRecognizer(RegionRecognizer):
     _truncate_repetition = staticmethod(repetition.truncate_repetition)
 
     def recognize(self, region: Region) -> Region:
+        region.error = ""
         looped = None  # the last read that looped: (text, stopped by the server)
         for attempt in range(self.max_retries + 1):
             self._flags.hit_limit = False
@@ -309,20 +308,20 @@ class GlmOcrRecognizer(RegionRecognizer):
                 else:
                     text = self._recognize_local(region.image)
                 text = strip_code_fences(text).strip()
-                self.unreachable = ""
+                self._down = False
             except Exception as exc:
                 down = self.mode == "api" and is_unreachable(exc)
-                if attempt < self.max_retries and not (down and self.unreachable):   # known to be down: one try a region
+                if attempt < self.max_retries and not (down and self._down):   # known to be down: one try a region
                     if down:
                         time.sleep(RECONNECT_WAITS[min(attempt, len(RECONNECT_WAITS) - 1)])
                     continue
-                if down:
-                    url = re.sub(r"//[^/@]*@", "//", self.api_url)                  # no password in a message
-                    self.unreachable = (f"no GLM-OCR server answers at {url}. Start one, or read in this process with "
-                                        'Pipeline.from_profile("newsprint-2026") (--backend glm-ocr on the command line)')
+                self._down = down
                 if looped is not None:
                     break  # a looped read beats none
-                self.missed += down
+                if down:
+                    url = re.sub(r"//[^/@]*@|[?#].*", lambda m: "//" * m[0].startswith("//"), self.api_url)   # no secrets
+                    region.error = (f"no GLM-OCR server answers at {url}. Start one, or read in this process with "
+                                    'Pipeline.from_profile("newsprint-2026") (--backend glm-ocr on the command line)')
                 timed_out = is_timeout(exc)
                 region.text = TIMEOUT_TEXT if timed_out else ""
                 region.status = "timeout" if timed_out else "error"

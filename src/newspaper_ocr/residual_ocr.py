@@ -150,6 +150,8 @@ class ResidualOcr:
             raise ValueError("ResidualOcr needs a region-level recognizer to read "
                              "the residual crops it finds.")
         self.recognizer = recognizer
+        #: Reads a block that *recognizer* has no server for (Pipeline sets its own fallback).
+        self.fallback = None
         self.pad = pad
         # Geometry knobs: an explicit value pins it; ``None`` means derive it from
         # the page's own column width in :meth:`_resolve_scale` per ``recover`` call.
@@ -653,6 +655,13 @@ class ResidualOcr:
                 crop = page_img.crop((x0, y0, x1, y1))
             region = Region(bbox=b, image=crop, label=self.label)
             r = region_ocr(region) if callable(region_ocr) else self.recognizer.recognize(region)
+            if r.error:
+                why = r.error
+                if self.fallback is not None:
+                    r = self.fallback.recognize(Region(bbox=b, image=crop, label=self.label))
+                if r.status != "ok" and not (r.text or "").strip():
+                    from newspaper_ocr.recognizers.server import ServerFailing
+                    raise ServerFailing(why)               # print found and not read: not a finished page
             ok = bool((r.text or "").strip()) and r.status not in ("timeout", "error")
             if hidden is not None:
                 if ok:

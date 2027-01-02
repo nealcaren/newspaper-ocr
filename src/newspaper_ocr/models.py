@@ -129,6 +129,8 @@ class Region:
     #: The words of a region read by Tesseract, for
     #: :func:`~newspaper_ocr.stray_marks.drop_stray_marks`.
     read_words: list[ReadWord] = field(default_factory=list, repr=False)
+    #: Why the region, or a band of it, could not be read at all: no server answered.
+    error: str = ""
 
 
 @dataclass

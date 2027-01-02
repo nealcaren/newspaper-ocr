@@ -68,3 +68,12 @@ def test_hocr_keeps_estimated_lines_inside_a_tiny_region():
         if "ocr_line" in line:
             x0, y0, x1, y1 = map(int, line.split('title="bbox ')[1].split('"')[0].split())
             assert 50 <= x0 < x1 <= 60 and 40 <= y0 < y1 <= 48
+
+
+def test_hocr_keeps_the_hyphen_of_a_word_over_two_lines():
+    img = Image.new("RGB", (600, 400))
+    words = [ReadWord((60, 50, 100, 70), "a", 90, (1, 1, 1)), ReadWord((110, 50, 150, 70), "well-", 90, (1, 1, 1)),
+             ReadWord((60, 80, 120, 99), "known", 90, (1, 1, 2)), ReadWord((130, 80, 160, 99), "man", 90, (1, 1, 2))]
+    region = Region(bbox=BBox(50, 40, 350, 200), image=img, label="text", lines=[], text="a well-known man", read_words=words)
+    out = HocrFormatter().format(_page(region))
+    assert ">a well-<" in out and ">known man<" in out

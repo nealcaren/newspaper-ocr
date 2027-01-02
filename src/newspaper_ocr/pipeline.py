@@ -292,6 +292,8 @@ class Pipeline:
                     )
                 from newspaper_ocr.residual_ocr import ResidualOcr
                 self.residual = ResidualOcr(recognizer=self.recognizer)
+                if isinstance(self.fallback, RegionRecognizer):
+                    self.residual.fallback = self.fallback
 
     @property
     def foreign_scripts(self) -> frozenset:
@@ -363,9 +365,9 @@ class Pipeline:
         )
 
     def _fallback_recognize_line(self, recognizer, line):
-        """Use any recognizer (line or region) to re-recognize a single line."""
+        """Re-recognize a single line with any recognizer (line or region): the line, and why it could not be read."""
         if isinstance(recognizer, LineRecognizer):
-            return recognizer.recognize(line)
+            return recognizer.recognize(line), ""
         elif isinstance(recognizer, RegionRecognizer):
             # Wrap the line as a temporary single-line region so RegionRecognizers
             # (e.g. GlmOcrRecognizer) can handle it without modification.
@@ -377,10 +379,11 @@ class Pipeline:
             )
             result = recognizer.recognize(temp_region)
             if result.status in ("timeout", "error") or not result.text.strip():
-                return line                                # the fallback gave nothing usable: keep the first read
+                return line, result.error                  # the fallback gave nothing usable: keep the first read
             line.text = result.text
             line.confidence = 1.0  # VLM fallback is trusted
-            return line
+            return line, ""
+        return line, ""
 
     #: Labels never rescued: headlines and running heads are legitimately
     #: short, and pictures/containers are skipped by the recognizer anyway.
@@ -902,6 +905,7 @@ class Pipeline:
             region.text = chunking.merge_chunk_texts(       # a failed band leaves a gap, not an overlap
                 texts, spans=[(b.bbox.y0, b.bbox.y1) for b in kept])
             bad = [b.status for b in bands if b.status != "ok"]
+            region.error = next((b.error for b in bands if b.error), "")
             if not texts:
                 region.status = bad[0] if bad else "ok"
             else:
@@ -939,6 +943,7 @@ class Pipeline:
             region.text_primary = region.text_primary or region.text
             region.text = result.text
             region.status = result.status
+            region.error = ""
             region.engine = type(self.fallback).__name__
         return region
 
@@ -1083,10 +1088,10 @@ class Pipeline:
                         layout.regions[i] = region
             if batch is not None and isinstance(self.fallback, RegionRecognizer):
                 layout.regions = [self._apply_region_fallback(r) for r in layout.regions]
-            down = getattr(self.recognizer, "unreachable", "")
-            if down and any(r.status != "ok" and not (r.text or "").strip() for r in layout.regions):
+            unread = next((r.error for r in layout.regions if r.error), "")
+            if unread:
                 from newspaper_ocr.recognizers.server import ServerFailing
-                raise ServerFailing(down)                  # not an empty page that looks finished
+                raise ServerFailing(unread)                # not an empty page that looks finished
 
         if self.rescue_empty_reads and layout.alternates:
             layout = self._rescue_empty_reads(layout)
@@ -1098,24 +1103,25 @@ class Pipeline:
         # Only applies when the primary recognizer is a LineRecognizer (so we have
         # per-line confidence scores) and a fallback has been configured.
         if self.fallback is not None and isinstance(self.recognizer, LineRecognizer):
+            unused = ""
             for region in layout.regions:
+                by_line = any(line.text for line in region.lines)
                 for i, line in enumerate(region.lines):
                     if line.confidence * 100 < self.fallback_threshold:
-                        region.lines[i] = self._fallback_recognize_line(
+                        region.lines[i], why = self._fallback_recognize_line(
                             self.fallback, line
                         )
-                # Rebuild region text after any fallback substitutions.  A region read whole has no lines: its text
-                # stays.
-                if region.lines:
+                        unused = unused or why
+                # Rebuild region text after any fallback substitutions.  A region that was read whole keeps its text
+                # unless the fallback read every one of its lines.
+                if region.lines and (by_line or all(line.text for line in region.lines)):
                     region.text = " ".join(
                         line.text for line in region.lines if line.text
                     )
-            down = getattr(self.fallback, "unreachable", "")
-            if down:
+            if unused:
                 import warnings
-                warnings.warn(f"The fallback recognizer was not used: {down}", stacklevel=2)
+                warnings.warn(f"The fallback recognizer did not read every line it was given: {unused}", stacklevel=2)
 
-        missed = getattr(self.recognizer, "missed", 0)
         # Residual second pass: recover text the detector never boxed (whole
         # columns/mastheads), then re-sort into reading order. Runs after the
         # recovery ladder so it works on the final pass-1 regions; gated to a
@@ -1127,9 +1133,6 @@ class Pipeline:
         if self.short_read_check and isinstance(self.recognizer, RegionRecognizer):
             from newspaper_ocr import short_reads
             layout = short_reads.repair(layout, self.recognizer)
-        if getattr(self.recognizer, "missed", 0) > missed and self.recognizer.unreachable and self.fallback is None:
-            from newspaper_ocr.recognizers.server import ServerFailing
-            raise ServerFailing(self.recognizer.unreachable)   # the server went away during these passes
 
         if self.stray_mark_filter and not getattr(self._local, "nested", False):   # nested: once back on its page
             from newspaper_ocr.stray_marks import drop_stray_marks

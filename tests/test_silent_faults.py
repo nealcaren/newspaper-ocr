@@ -75,6 +75,46 @@ def test_a_fallback_reads_the_page_when_no_server_answers(tmp_path):
     assert "read by the fallback" in pipe.ocr(_scans(tmp_path, "a.png")[0])
 
 
+def test_a_fallback_reads_what_the_layout_missed_when_no_server_answers(tmp_path):
+    pipe = Pipeline(detector=_NoBoxes(), recognizer=_dead_server(), fallback=lambda im: "read by the fallback")
+    assert "read by the fallback" in pipe.ocr(_scans(tmp_path, "a.png")[0])
+
+
+class _TwoBoxes(_Detector):
+    def detect(self, image):
+        boxes = [BBox(10, 10, 130, 70), BBox(10, 75, 130, 140)]
+        regions = [Region(bbox=b, image=image.crop(b.to_tuple()), label="text", confidence=0.9) for b in boxes]
+        return PageLayout(image=image, regions=regions, width=image.width, height=image.height)
+
+
+def test_a_region_lost_while_the_server_was_away_is_not_passed_over(tmp_path):
+    rec = _dead_server()
+    pipe = Pipeline(detector=_TwoBoxes(), recognizer=rec, residual_ocr=False, short_read_check=False)
+    with _replies(rec, *[ConnectionRefusedError()] * 3, "the second box"), pytest.raises(ServerFailing):
+        pipe.ocr(_scans(tmp_path, "a.png")[0])
+
+
+def test_a_band_lost_while_the_server_was_away_is_not_passed_over(tmp_path):
+    rec = _dead_server()
+    pipe = Pipeline(detector=_Detector(), recognizer=rec, residual_ocr=False, short_read_check=False,
+                    band_tall_regions=150, chunk_overlap=20)
+    with _replies(rec, "the first band", *[ConnectionRefusedError()] * 3), pytest.raises(ServerFailing):
+        pipe.ocr(_scans(tmp_path, "a.png")[0])
+
+
+def test_an_optional_second_read_that_finds_no_server_keeps_the_page():
+    rec = _dead_server()
+    page = Image.new("RGB", (900, 900), "white")
+    region = Region(bbox=BBox(0, 0, 900, 900), image=page, label="text", text="a short read")
+    layout = PageLayout(image=page, regions=[region], width=900, height=900)
+    from collections import Counter
+    from newspaper_ocr import short_reads
+    words = Counter({f"word{i}": 1 for i in range(60)})
+    with patch.object(short_reads, "candidates", lambda regions: list(regions)):
+        out = short_reads.repair(layout, rec, evidence=lambda im: words)
+    assert (out.regions[0].text, out.regions[0].status, out.regions[0].error) == ("a short read", "ok", "")
+
+
 def _region():
     return Region(bbox=BBox(0, 0, 9, 9), image=Image.new("RGB", (9, 9)), label="text")
 
@@ -88,15 +128,15 @@ def test_a_server_that_comes_back_is_read_from():
     rec = _dead_server()
     with _replies(rec, ConnectionRefusedError(), ConnectionRefusedError(), "text"):
         region = rec.recognize(_region())
-    assert (region.status, region.text, rec.unreachable) == ("ok", "text", "")
+    assert (region.status, region.text, region.error) == ("ok", "text", "")
 
 
 def test_a_server_known_to_be_down_is_tried_once_a_region():
     rec = _dead_server()
     with _replies(rec, *[ConnectionRefusedError()] * 4) as api:
         rec.recognize(_region())
-        rec.recognize(_region())
-    assert api.call_count == 4 and rec.unreachable
+        second = rec.recognize(_region())
+    assert api.call_count == 4 and second.error
 
 
 def test_an_earlier_looped_read_is_kept_when_the_server_goes_away():
@@ -109,16 +149,16 @@ def test_an_earlier_looped_read_is_kept_when_the_server_goes_away():
 
 def test_the_message_has_no_password():
     pytest.importorskip("httpx")
-    rec = GlmOcrRecognizer(api_url="http://me:secret@127.0.0.1:9/v1", max_retries=0)
-    rec.recognize(_region())
-    assert "127.0.0.1:9" in rec.unreachable and "secret" not in rec.unreachable
+    rec = GlmOcrRecognizer(api_url="http://me:secret@127.0.0.1:9/v1?key=secret", max_retries=0)
+    error = rec.recognize(_region()).error
+    assert "http://127.0.0.1:9/v1. " in error and "secret" not in error
 
 
 def test_other_server_errors_still_mark_only_the_region():
     rec = _dead_server()
     with _replies(rec, *[ValueError("no content")] * 3):
         region = rec.recognize(_region())
-    assert (region.status, region.text, rec.unreachable) == ("error", "", "")
+    assert (region.status, region.text, region.error) == ("error", "", "")
 
 
 class _Lines(LineRecognizer):
@@ -145,9 +185,20 @@ def test_a_region_read_whole_keeps_its_text_when_a_fallback_is_set(tmp_path):
     assert pipe.ocr(_scans(tmp_path, "a.png")[0]).strip() == "the whole region"
 
 
+class _WholeRegions(_Lines):
+    mode = "region"
+
+
+@pytest.mark.parametrize("fallback, text", [(None, "the whole region"), (lambda im: "", "the whole region"),
+                                            (lambda im: "better", "better")])
+def test_a_region_with_line_boxes_read_whole_keeps_its_text(tmp_path, fallback, text):
+    pipe = Pipeline(detector=_LineDetector(), recognizer=_WholeRegions(), fallback=fallback, residual_ocr=False)
+    assert pipe.ocr(_scans(tmp_path, "a.png")[0]).strip() == text
+
+
 def test_an_unreachable_fallback_leaves_the_first_read(tmp_path):
     pipe = Pipeline(detector=_LineDetector(), recognizer=_Lines(), fallback=_dead_server())
-    with pytest.warns(UserWarning, match="fallback recognizer was not used: no GLM-OCR server"):
+    with pytest.warns(UserWarning, match="did not read every line it was given: no GLM-OCR server"):
         assert pipe.ocr(_scans(tmp_path, "a.png")[0]).strip() == "first read"
 
 

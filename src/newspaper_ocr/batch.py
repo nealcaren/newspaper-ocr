@@ -160,8 +160,8 @@ def _run_source(pipe, source, outdir, fmt, pages, rotate, dpi, skip_existing, ro
 def _format(formatter, layout, output: Path) -> str:
     """The page's output.  A review page shows the scan: unless the caller said where that is, it goes into the HTML
     itself, so the one file is the whole page and no scan is overwritten."""
-    from newspaper_ocr.formatters.viewer import PAGE_IMAGE, ViewerFormatter
-    if not isinstance(formatter, ViewerFormatter) or output.suffix != ".html" or formatter.image_url != PAGE_IMAGE:
+    from newspaper_ocr.formatters.viewer import ViewerFormatter
+    if not isinstance(formatter, ViewerFormatter) or output.suffix != ".html" or formatter.image_given:
         return formatter.format(layout)
     jpeg = io.BytesIO()
     layout.image.convert("RGB").save(jpeg, "JPEG", quality=85)

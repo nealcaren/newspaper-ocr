@@ -486,8 +486,8 @@ does, with all its options.
 
 The recognizer runs either against a local MLX/vLLM server (`mode="api"`, the default) or
 directly through transformers on a GPU (`mode="local"`).
-If the server can't be reached, it is tried for about 5 seconds; then the page stops with an error, unless a `fallback`
-recognizer reads what is missing.
+If the server can't be reached, it is tried for about 5 seconds. If any print on the page is then left unread, the page
+stops with an error, unless a `fallback` recognizer reads it.
 
 ```python
 from newspaper_ocr.recognizers.glm_ocr import GlmOcrRecognizer
