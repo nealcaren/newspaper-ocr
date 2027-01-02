@@ -6,8 +6,8 @@ headlines, reads each one with an OCR model, and puts the text back in reading o
 It is for researchers, libraries and archives with scanned pages (JPEG 2000, JPEG, PNG, TIFF or PDF), from one page to a whole
 collection. Everything can run on your own machine, at no charge.
 
-<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-page.jpg" width="100%"
-alt="A 1902 newspaper page three times: the scan, the scan with a numbered box around each block of print, and the page's text in place. Below, the article Cuba Will Be Favored close up, as scanned and as text.">
+<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-page.jpg" width="740"
+alt="A 1902 newspaper page three times: the scan, the scan with a numbered box around each block of print, and the page's text in place. A red box marks one article, Cuba Will Be Favored, which is shown close up below, as scanned and as text.">
 
 This is *The Professional World* of Columbia, Missouri, for March 21, 1902, read with GLM-OCR. Nothing was corrected by
 hand, and there are mistakes: further down the same article, "conferees" came out as "conferences".
