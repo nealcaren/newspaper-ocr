@@ -104,6 +104,12 @@ def test_prepare_says_so_when_something_is_wrong(tmp_path, monkeypatch):
     P.main(args)
     assert (out / "t.done").exists() and not list(out.glob(".*"))
     with pytest.raises(SystemExit, match="no page is left"): P.main(other)
+    (out / "t.manifest.parquet").unlink(); (out / "t-0001.parquet").unlink()  # moved away, and only planned again
+    P.main(args + ["--plan"])
+    with pytest.raises(SystemExit, match="isn't finished"): P.main(other)
+    (src / "data/year=1880/state=Iowa").write_text("")
+    with pytest.raises(OSError, match="should be a folder"): P.main(args)
+    (src / "data/year=1880/state=Iowa").unlink()
     q = put(src, 1880, "Ohio", "b_ver01", ["z"])
     pq.write_table(pq.read_table(q).drop_columns(["width"]), q)
     with pytest.raises(SystemExit, match="same columns"): P.main([str(src), str(tmp_path / "o2"), "--name", "t", "--jobs", "1"])

@@ -88,8 +88,11 @@ def input_files(src: Path) -> list[str]:
     """Every Parquet file below *src*; a folder that can't be listed is an error."""
     def stop(e):
         raise e
-    return sorted((Path(d) / n).relative_to(src).as_posix() for d, _, names in os.walk(src, onerror=stop) for n in names
-                  if n.endswith(".parquet") and not n.startswith("."))
+    found = [(Path(d) / n).relative_to(src).as_posix() for d, _, names in os.walk(src, onerror=stop) for n in names]
+    odd = [f for f in found if "=" in f.rsplit("/", 1)[-1]]
+    if odd:                                                # os.walk takes a folder it can't look at for a file
+        raise OSError(f"{odd[0]} should be a folder")
+    return sorted(f for f in found if f.endswith(".parquet") and not f.rsplit("/", 1)[-1].startswith("."))
 
 
 def read_rows(path: Path):
@@ -302,8 +305,9 @@ def prepare(a, files: list[str]) -> None:
         if manifest.exists():
             if pq.read_table(manifest).to_pylist() != rows:
                 sys.exit(f"{manifest} isn't what these files and settings give: use another --name or folder, or move "
-                         "it and its shards away")
+                         f"it, its shards and {done.name} away")
         else:
+            done.unlink(missing_ok=True)                   # of an older manifest, moved away since
             tmp = unique(manifest)
             pq.write_table(pa.Table.from_pylist(rows), tmp, compression="zstd")
             settle(tmp, manifest)
