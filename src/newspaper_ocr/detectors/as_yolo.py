@@ -66,7 +66,7 @@ PUBLISHED_LAYOUT_MODELS = {
     # American Stories' model tuned on boxes that agents corrected (AGPL-3.0); use with :class:`WeakBoxes`
     "newsprint-layout": (
         "NealCaren/newsprint-layout-yolov8m", "newsprint-layout.onnx",
-        "REVISION",
+        "3dd177a45451628c4625c8cdae84804e1e6a5fd7",
         "f2380d5a6cfb446e07a8da9d1156816d1c51c3218b41fb7e59eed142891ce334"),
 }
 #: The name for American Stories' own layout model.
