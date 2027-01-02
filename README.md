@@ -6,10 +6,13 @@ headlines, reads each one with an OCR model, and puts the text back in reading o
 It is for researchers, libraries and archives with scanned pages (JPEG 2000, JPEG, PNG, TIFF or PDF), from one page to a whole
 collection. Everything can run on your own machine, at no charge.
 
-<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-scan.jpg" width="330"
-alt="Scan of a 1902 newspaper column headed Cuba Will Be Favored">
+<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-page.jpg" width="740"
+alt="A 1902 newspaper page three times: the scan, the scan with a box around each block of print (the larger ones numbered), and the page's text in place. A red box marks the start of one article, Cuba Will Be Favored, which is shown close up below, as scanned and as text.">
 
-What it read there, with GLM-OCR:
+This is *The Professional World* of Columbia, Missouri, for March 21, 1902, read with GLM-OCR. Nothing was corrected by
+hand, and there are mistakes: further down the same article, "conferees" came out as "conferences".
+
+<details><summary>The close-up's text, to copy</summary>
 
 ```text
 CUBA WILL BE FAVORED
@@ -21,7 +24,7 @@ Fifth Conference on Subject Results in the Adoption of the Ways and Means Propos
 Washington, D. C., March 19.—The ways and means proposition for reciprocity with Cuba to the extent of 20 per cent reduction of duties, modified by the Sibley amendment, limiting the lifetime of the reduced rates to December, 1903, was adopted by the Republican conference tonight by a vote of 85 to 31.
 ```
 
-(*The Professional World*, Columbia, Missouri, March 21, 1902.)
+</details>
 
 ## Read your first page
 
@@ -80,6 +83,12 @@ Common choices for `--output`:
 - `json`: each region's text, box and status
 - `alto`: ALTO XML for library platforms, with a position for every word. GLM-OCR's setup finds the words on the scan. With
   Tesseract the positions are estimates, unless you add `--word-geometry doctr-regions` (needs `newspaper-ocr[words]`).
+
+This is what the ALTO holds for the article at the top of this page, from
+`newspaper-ocr page.jpg --backend glm-ocr --output alto --outdir results/`. The boxes come from words found on the scan.
+
+<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/word-positions.jpg" width="740"
+alt="The opening of the article with a box drawn around every word, and below it the ALTO lines for its headline, Cuba Will Be Favored. The word FAVORED is highlighted in both: HPOS 1340, VPOS 1200, WIDTH 376, HEIGHT 108, in 1/1200 inch; on this scan, divide by four for pixels.">
 
 If a run stops, give the same command again with `--skip-existing`. It skips every page that already has a file, so use a new
 folder when you change the settings.
