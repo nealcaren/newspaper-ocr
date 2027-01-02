@@ -7,10 +7,24 @@ It is for researchers, libraries and archives with scanned pages (JPEG 2000, JPE
 collection. Everything can run on your own machine, at no charge.
 
 <img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-page.jpg" width="740"
-alt="A 1902 newspaper page three times: the scan, the scan with a box around each block of print (the larger ones numbered), and the page's text in place. A red box marks one article, Cuba Will Be Favored, which is shown close up below, as scanned and as text.">
+alt="A 1902 newspaper page three times: the scan, the scan with a box around each block of print (the larger ones numbered), and the page's text in place. A red box marks the start of one article, Cuba Will Be Favored, which is shown close up below, as scanned and as text.">
 
 This is *The Professional World* of Columbia, Missouri, for March 21, 1902, read with GLM-OCR. Nothing was corrected by
 hand, and there are mistakes: further down the same article, "conferees" came out as "conferences".
+
+<details><summary>The close-up's text, to copy</summary>
+
+```text
+CUBA WILL BE FAVORED
+
+REPUBLICANS DECIDE FOR RE CIPROCITY.
+
+Fifth Conference on Subject Results in the Adoption of the Ways and Means Proposition Providing for Twenty Percent Reduction—Life of Concession to Expire in December, 1903—Proceedings at Session
+
+Washington, D. C., March 19.—The ways and means proposition for reciprocity with Cuba to the extent of 20 per cent reduction of duties, modified by the Sibley amendment, limiting the lifetime of the reduced rates to December, 1903, was adopted by the Republican conference tonight by a vote of 85 to 31.
+```
+
+</details>
 
 ## Read your first page
 
