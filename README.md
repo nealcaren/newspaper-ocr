@@ -84,6 +84,13 @@ Common choices for `--output`:
 - `alto`: ALTO XML for library platforms, with a position for every word. GLM-OCR's setup finds the words on the scan. With
   Tesseract the positions are estimates, unless you add `--word-geometry doctr-regions` (needs `newspaper-ocr[words]`).
 
+This is what the ALTO holds for the article at the top of this page, from
+`newspaper-ocr page.jpg --backend glm-ocr --output alto --outdir results/`. The boxes were measured on the scan, not
+estimated.
+
+<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/word-positions.jpg" width="740"
+alt="The opening of the article with a box drawn around every word, and below it the ALTO lines for its headline, Cuba Will Be Favored. The word FAVORED is highlighted in both: HPOS 1340, VPOS 1200, WIDTH 376, HEIGHT 108.">
+
 If a run stops, give the same command again with `--skip-existing`. It skips every page that already has a file, so use a new
 folder when you change the settings.
 
