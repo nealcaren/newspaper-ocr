@@ -21,11 +21,11 @@ jobs:
       matrix:
         python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
       # The layout models some tests load from the Hub, at the revision as_yolo.py pins
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/huggingface
           key: hf-${{ hashFiles('src/newspaper_ocr/detectors/as_yolo.py') }}
