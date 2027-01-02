@@ -139,7 +139,7 @@ pip install "newspaper-ocr[glm-ocr]"
 newspaper-ocr ndnp batch_nc_foo_ver01/ --outdir new/ --backend glm-ocr --copy-rest
 ```
 
-`--copy-rest` makes the output a complete batch. By default it adds back some English dictionary words from the old
+`--copy-rest` makes the output a complete batch. By default `ndnp` adds back some English dictionary words from the old
 OCR where the new reading found nothing nearby. `--no-merge` turns this off. See [Re-OCR an NDNP batch](https://github.com/nealcaren/newspaper-ocr/blob/main/docs/guide.md#re-ocr-an-ndnp-batch).
 
 ## What to watch for
