@@ -989,7 +989,8 @@ With vLLM and docTR on one GPU, give the server about 0.7 of its memory (`--prin
 counts too), and the loop guard then cuts the table there ("Richmond . ."). With `--enlarge-stuck` (off in the named
 profiles) a band stuck that way is read once more at twice the size, unless its 250-px strips read cleanly or failed on a
 server error. That read replaces the cut one if it doesn't loop, has at least half as many words again (and five more),
-keeps 80% of the cut read's words and has as many figures; otherwise the cut read stays. Such regions carry the flag
+keeps 80% of the cut read's words and has as many figures; otherwise the cut read stays. It also stays if any part of the
+second read fails, comes back empty or cut short, or holds more text than its size could. Such regions carry the flag
 `enlarged`. Nothing checks that the figures are right or beside the right names: on 714 test pages about 3% of the words it
 added were wrong, repeated or out of place (judged by Claude against the scans). It is for papers full of tables: on
 ordinary pages it added under 0.02% of the words. Don't use it on faint lists of names and amounts (the Negro World's
