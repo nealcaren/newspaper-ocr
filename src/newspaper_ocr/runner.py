@@ -195,7 +195,8 @@ def parquet_rels(paths, column: str = "image") -> list[str]:
     import pyarrow.parquet as pq
     out = []
     for p in paths:
-        out += [r["path"] for r in pq.read_table(p, columns=[f"{column}.path"]).to_pylist()]
+        # not pq.read_table: it reads the images too
+        out += [r[column]["path"] for r in pq.ParquetFile(p).read(columns=[f"{column}.path"]).to_pylist()]
     return out
 
 
@@ -204,7 +205,9 @@ def parquet_pages(paths, wanted=None, column: str = "image"):
     batches; only those whose path is in *wanted* (all with None)."""
     import pyarrow.parquet as pq
     for p in paths:
-        for batch in pq.ParquetFile(p).iter_batches(batch_size=8, columns=[column]):
+        # pre_buffer would hold the whole file in memory (pyarrow 27)
+        f = pq.ParquetFile(p, pre_buffer=False, page_checksum_verification=True)
+        for batch in f.iter_batches(batch_size=8, columns=[column]):
             for r in batch.column(0).to_pylist():
                 if r and (wanted is None or r["path"] in wanted):
                     yield PageRef(r["path"], r["bytes"])
