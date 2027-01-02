@@ -21,9 +21,10 @@ SALE = "Big sale of winter coats this week only"
 def _file(path):
     """A small model: "sale" makes an ad, "council" an article."""
     text = lambda *t: np.frombuffer("\n".join(t).encode(), np.uint8)                                  # noqa: E731
+    keys = lambda *t: np.array([L.key(x) for x in t], np.uint64)                                      # noqa: E731
     np.savez(path, settings=text(json.dumps(dict(ad_to_article_below=0.1, article_to_ad_above=0.8, min_words=4))),
-             bias=0.0, word_terms=text("sale", "council", "council met"), word_idf=np.float32([1, 1, 1]),
-             word_weight=np.float32([5, -5, 0]), letter_terms=text(" sal", " a "), letter_idf=np.float32([1, 1]),
+             bias=0.0, word_keys=keys("sale", "council", "council met"), word_idf=np.float32([1, 1, 1]),
+             word_weight=np.float32([5, -5, 0]), letter_keys=keys(" sal", " a "), letter_idf=np.float32([1, 1]),
              letter_weight=np.float32([1, 0]))
 
 
@@ -97,6 +98,12 @@ def test_a_second_reading_cuts_the_crops_the_first_reader_saw(monkeypatch):
                         dict(label="article", bbox=[0, 9, 9, 19], article="b")])
     second_reader.region_crops(None, doc, [0], P.get("newsprint-2026"))
     assert seen == ["article", "article"]
+
+
+def test_the_file_holds_no_words():
+    with np.load(L.MODEL, allow_pickle=False) as z:
+        assert not [k for k in z.files if z[k].dtype == np.uint8 and k != "settings"]
+        assert {z["word_keys"].dtype, z["letter_keys"].dtype} == {np.dtype(np.uint64)}
 
 
 @pytest.mark.parametrize("label, text, want, score", [

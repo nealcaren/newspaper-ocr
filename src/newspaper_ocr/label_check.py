@@ -5,8 +5,9 @@ articles and the other way round.  This looks at the words docTR found in the bo
 letter groups, numpy only.  It swaps only the labels ``article`` and ``cartoon_or_advertisement``; boxes and text stay as
 they are.
 
-The model (``label_check.npz``, in the package) was trained on 632 newspaper pages from 1865 to 1929 whose boxes AI
-agents labeled, with docTR's and the Library of Congress's words.  Its two cutoffs were chosen on 55 development pages.
+The model (``label_check.npz``, in the package) was trained on 632 Chronicling America pages from 1865 to 1919 whose boxes
+AI agents labeled, with docTR's and the Library of Congress's words.  Its two cutoffs were chosen on 55 development pages.
+The file holds its words as numbers (:func:`key`), not as text: those pages print slurs and people's names.
 """
 from __future__ import annotations
 
@@ -53,6 +54,11 @@ def _letter_terms(text: str) -> list[str]:
     return out
 
 
+def key(term: str) -> int:
+    """The number a word, word pair or letter group has in the model's file."""
+    return int.from_bytes(hashlib.blake2b(term.encode(), digest_size=8).digest(), "little")
+
+
 class LabelCheck:
     """The model in the file *path*."""
 
@@ -60,7 +66,7 @@ class LabelCheck:
         with np.load(path, allow_pickle=False) as z:
             self.settings = json.loads(bytes(z["settings"]).decode())
             self._bias = float(z["bias"])
-            self._parts = [(terms, {t: i for i, t in enumerate(bytes(z[f"{name}_terms"]).decode().split("\n"))},
+            self._parts = [(terms, {k: i for i, k in enumerate(z[f"{name}_keys"].tolist())},
                             z[f"{name}_idf"].astype(float), z[f"{name}_weight"].astype(float))
                            for name, terms in (("word", _word_terms), ("letter", _letter_terms))]
 
@@ -68,7 +74,11 @@ class LabelCheck:
         """0 (article) to 1 (ad)."""
         s, text = self._bias, text.lower()
         for terms, vocab, idf, weight in self._parts:
-            n = Counter(vocab[t] for t in terms(text) if t in vocab)
+            n = Counter()
+            for t, times in Counter(terms(text)).items():
+                i = vocab.get(key(t))
+                if i is not None:
+                    n[i] += times
             if n:
                 i = np.fromiter(n, int)
                 x = (1 + np.log(np.fromiter(n.values(), float))) * idf[i]
