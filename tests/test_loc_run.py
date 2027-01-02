@@ -79,6 +79,35 @@ def test_prepare_goes_on_after_a_broken_file_and_leaves_out_what_another_run_kep
     m = out / "south.manifest.parquet"; pq.write_table(pq.read_table(m).slice(0, 1), m)
     with pytest.raises(SystemExit, match="isn't what these"): P.main([str(src), str(out), "--name", "south", "--region", "south", "--jobs", "1"])
 
+def test_prepare_says_so_when_something_is_wrong(tmp_path, monkeypatch):
+    src, out = tmp_path / "s", tmp_path / "o"
+    p = put(src, 1880, "Texas", "a_ver01", ["k1", "k2", "k3"])
+    good = p.read_bytes()
+    args = [str(src), str(out), "--name", "t", "--jobs", "1"]
+    t = pq.read_table(p).to_pylist(); t[0]["key"] = "k2"                    # another page's key: not a repeat
+    pq.write_table(pa.Table.from_pylist(t, schema=SCHEMA), p)
+    with pytest.raises(SystemExit, match="isn't its key"): P.main(args)
+    p.write_bytes(good)
+    (tmp_path / "want").write_text("data/year=1880/state=Ohio/x-00000.parquet\n")
+    with pytest.raises(SystemExit, match="Ohio"): P.main(args + ["--expected", str(tmp_path / "want")])
+    def walk(top, onerror): onerror(PermissionError("no"))
+    with monkeypatch.context() as m:
+        m.setattr(P.os, "walk", walk)
+        with pytest.raises(PermissionError): P.main(args)
+    P.main(args + ["--plan"])
+    assert not (out / "t.done").exists()
+    other = [str(src), str(out), "--name", "u", "--jobs", "1", "--not-in", str(out / "t.manifest.parquet")]
+    with pytest.raises(SystemExit, match="isn't finished"): P.main(other)
+    (out / ".t.lock").write_text("")
+    with pytest.raises(SystemExit, match="another run"): P.main(args)
+    (out / ".t.lock").unlink(); (out / ".t-0001.parquet.ab.tmp").write_text("")
+    P.main(args)
+    assert (out / "t.done").exists() and not list(out.glob(".*"))
+    with pytest.raises(SystemExit, match="no page is left"): P.main(other)
+    q = put(src, 1880, "Ohio", "b_ver01", ["z"])
+    pq.write_table(pq.read_table(q).drop_columns(["width"]), q)
+    with pytest.raises(SystemExit, match="same columns"): P.main([str(src), str(tmp_path / "o2"), "--name", "t", "--jobs", "1"])
+
 def setup(tmp_path, n=4):
     site, pages = tmp_path / "site", [f"sn1/1880-01-0{i}/p1" for i in range(1, n + 1)]
     for p in pages: _write(site, p)
@@ -105,6 +134,12 @@ def test_pack_remove_unpack(tmp_path):
     assert K.main(["unpack", str(f), str(site)]) == 0 and tree(site) == before
     (site / (pages[0] + ".json")).write_text("{}"); (site / (pages[1] + ".json")).unlink()
     assert K.main(["unpack", str(f), str(site)]) == 1 and not (site / (pages[1] + ".json")).exists()
+
+def test_a_pack_made_without_the_manifest_is_not_taken_for_one_with_it(tmp_path):
+    site, pages, q, man, args = setup(tmp_path)
+    assert K.main([x for x in args if x not in ("--manifest", str(man))]) == 0
+    before = tree(site)
+    assert K.main(args + ["--remove"]) == 1 and tree(site) == before
 
 def test_a_changed_file_is_not_removed(tmp_path):
     site, pages, q, man, args = setup(tmp_path)

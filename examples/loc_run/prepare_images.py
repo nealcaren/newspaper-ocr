@@ -15,8 +15,11 @@ changed.  OUT gets the shards and NAME.manifest.parquet, one row for every row o
 A page's image path becomes lccn/date/key.jpg (it was key.jpg), so the text doesn't land in one folder of 100,000 files
 and the date checks of `verify` find the issue's date.  Nothing else in a row changes.
 
+A row whose image path isn't its key stops the run, as does an input file or folder that can't be read: nothing is left
+out without a word.  --expected checks that the input is complete.
+
 Each shard is read back and its images compared with the input's before it gets its name.  Run again, it goes on where it
-stopped.
+stopped.  NAME.done is written last: before that, the shards aren't all there, so don't make a queue of them.
 """
 import argparse
 import hashlib
@@ -24,6 +27,7 @@ import io
 import json
 import os
 import re
+import socket
 import struct
 import sys
 import urllib.parse
@@ -56,7 +60,7 @@ def page_path(r: dict, path: str | None) -> str | None:
     """lccn/date/key.jpg; None where a row doesn't name its page well enough for that."""
     ext = Path(path or "").suffix
     ok = re.fullmatch(r"[\w-]+", r.get("lccn") or "") and re.fullmatch(r"\d{4}-\d\d-\d\d", str(r.get("date"))) \
-        and re.fullmatch(r"[\w-]+", r.get("key") or "") and ext
+        and re.fullmatch(r"[\w-]+", r.get("key") or "") and ext and path == r["key"] + ext
     return f"{r['lccn']}/{r['date']}/{r['key']}{ext}" if ok else None
 
 
@@ -76,8 +80,20 @@ def settle(tmp: Path, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
+def opened(path: Path) -> pq.ParquetFile:
+    return pq.ParquetFile(path, pre_buffer=False, page_checksum_verification=True)      # pre_buffer holds all of it in memory
+
+
+def input_files(src: Path) -> list[str]:
+    """Every Parquet file below *src*; a folder that can't be listed is an error."""
+    def stop(e):
+        raise e
+    return sorted((Path(d) / n).relative_to(src).as_posix() for d, _, names in os.walk(src, onerror=stop) for n in names
+                  if n.endswith(".parquet") and not n.startswith("."))
+
+
 def read_rows(path: Path):
-    for batch in pq.ParquetFile(path, page_checksum_verification=True).iter_batches(batch_size=16):
+    for batch in opened(path).iter_batches(batch_size=16):
         yield from batch.to_pylist()
 
 
@@ -127,7 +143,7 @@ def plan(rows: list[dict], name: str, per: int, elsewhere: set = frozenset()) ->
     pages = defaultdict(list)
     for r in rows:
         if not r["page_path"]:
-            sys.exit(f"{r['file']} row {r['row']} has no usable key, lccn, date or image path")
+            sys.exit(f"{r['file']} row {r['row']} has no usable key, lccn, date or image path, or its path isn't its key")
         pages[r["key"]].append(r)
     kept = []
     for rs in pages.values():
@@ -186,7 +202,7 @@ def write(src: str, out: str, name: str, want: list[dict]) -> str:
     try:
         path = {(r["file"], r["row"]): r["page_path"] for r in want}
         for rel in sorted(take):
-            f, at = pq.ParquetFile(Path(src) / rel), 0
+            f, at = opened(Path(src) / rel), 0
             schema = schema or f.schema_arrow
             for batch in f.iter_batches(batch_size=16):
                 rows = [i for i in range(batch.num_rows) if at + i in take[rel]]
@@ -227,26 +243,50 @@ def main(argv=None) -> None:
     ap.add_argument("--pages", type=int, default=1500, help="pages a shard, about (1500)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--not-in", type=Path, action="append", default=[],
-                    help="another run's manifest (repeat): leave out the pages it kept")
+                    help="another finished run's manifest (repeat): leave out the pages it kept")
     ap.add_argument("--without", action="append", default=[], help="go on without this input file (repeat; its path below SRC)")
+    ap.add_argument("--expected", type=Path, help="a list of input files (paths below SRC): stop if one is missing")
     ap.add_argument("--plan", action="store_true", help="check the images and write the manifest, but no shards")
     a = ap.parse_args(argv)
     if not re.fullmatch(r"[\w-]+", a.name) or a.pages < 1:
         ap.error("--name takes letters, digits, - and _; --pages 1 or more")
+    everything = input_files(a.src)
+    if a.expected:
+        missing = {ln.strip() for ln in a.expected.read_text(encoding="utf-8").splitlines() if ln.strip()} - set(everything) - set(a.without)
+        if missing:
+            sys.exit(f"{len(missing)} expected input files aren't there, e.g. {min(missing)}")
     files = []
-    for p in sorted(a.src.rglob("*.parquet")):
-        of = parts(p.relative_to(a.src))
-        if p.relative_to(a.src).as_posix() in a.without:
+    for f in everything:
+        of = parts(Path(f))
+        if f in a.without:
             continue
         if (not a.year or of.get("year") in a.year) and (not a.region or is_south(of.get("state", "")) == (a.region == "south")):
-            files.append(p.relative_to(a.src).as_posix())
+            files.append(f)
     if not files:
         sys.exit("no input files match")
     a.out.mkdir(parents=True, exist_ok=True)
-    manifest, saved = a.out / f"{a.name}.manifest.parquet", a.out / f"{a.name}.checked"
+    lock = a.out / f".{a.name}.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        sys.exit(f"another run is making {a.name} (if none is, delete {lock})")
+    try:
+        os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
+        os.close(fd)
+        prepare(a, files)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def prepare(a, files: list[str]) -> None:
+    manifest, saved, done = (a.out / f"{a.name}.{x}" for x in ("manifest.parquet", "checked", "done"))
     saved.mkdir(exist_ok=True)
+    for left in [*a.out.glob(f".{a.name}-????.parquet.*.tmp"), *a.out.glob(f".{manifest.name}.*.tmp"), *saved.glob(".*.tmp")]:
+        left.unlink()                                      # of a run that was killed: this one has the lock
     elsewhere = set()
     for m in a.not_in:
+        if not m.with_name(m.name.removesuffix(".manifest.parquet") + ".done").exists():
+            sys.exit(f"the run that made {m} isn't finished")
         elsewhere.update(pq.read_table(m, columns=["key"], filters=[("status", "=", "kept")]).column(0).to_pylist())
     with ProcessPoolExecutor(a.jobs, mp_context=get_context("spawn")) as ex:
         found = list(ex.map(check, [str(a.src)] * len(files), files, [str(saved)] * len(files)))
@@ -254,6 +294,9 @@ def main(argv=None) -> None:
         if broken:
             sys.exit("these input files can't be read: fetch them again, or leave them out with --without\n"
                      + "\n".join(broken))
+        kinds = {str(pq.read_schema(a.src / f).remove_metadata()): f for f in files}
+        if len(kinds) > 1:
+            sys.exit("the input files don't all have the same columns: " + ", ".join(sorted(kinds.values())))
         rows = [r for rs in found for r in rs]
         plan(rows, a.name, a.pages, elsewhere)
         if manifest.exists():
@@ -287,6 +330,9 @@ def main(argv=None) -> None:
             print(s, len(shards[s]), "pages", how, flush=True)
     if bad:
         sys.exit(f"{bad} of {len(shards)} shards weren't written: run it again")
+    tmp = unique(done)
+    tmp.write_text(json.dumps(dict(shards={s: len(rs) for s, rs in sorted(shards.items())}, pages=n["kept"])) + "\n")
+    settle(tmp, done)
 
 
 if __name__ == "__main__":

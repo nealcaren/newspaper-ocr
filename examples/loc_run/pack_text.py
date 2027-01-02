@@ -63,7 +63,7 @@ def read_pack(path: Path, want: str | None = None):
     try:
         if file_sha(path) != (want or note(path).read_text().split()[0]):
             raise ValueError(f"{path} is damaged, or isn't the file its .sha256 is about")
-        f, n = pq.ParquetFile(path, page_checksum_verification=True), 0
+        f, n = pq.ParquetFile(path, pre_buffer=False, page_checksum_verification=True), 0
         for batch in f.iter_batches(batch_size=16):
             for r in batch.to_pylist():
                 if any(r[k] is None or sha(r[k]) != r[f"{k}_sha256"] for k in FILES):
@@ -159,12 +159,16 @@ def pack(name: str, pages: list[str], site: Path, out: Path, known: dict, schema
     try:
         os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
         os.close(fd)
+        for left in [*out.glob(f".{dest.name}.*.tmp")]:    # of a packer that was killed: this one has the lock
+            left.unlink()
         new = not dest.exists()
         if new:
             write_pack(dest, pages, site, known, schema)
         how = f"{'packed' if new else 'already packed'}, {len(pages)} pages, {dest.stat().st_size / 1e6:.0f} MB"
         if clear or not new:
             held = contents(dest, pages)
+            if any(held[p].get(k) != v for p, r in known.items() for k, v in r.items()):
+                raise ValueError("the pack doesn't have what the manifest says of its pages: move it away to pack it again")
         if clear:
             how += f"; {remove(pages, site, held)} files removed"
         return name, how
