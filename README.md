@@ -6,22 +6,11 @@ headlines, reads each one with an OCR model, and puts the text back in reading o
 It is for researchers, libraries and archives with scanned pages (JPEG 2000, JPEG, PNG, TIFF or PDF), from one page to a whole
 collection. Everything can run on your own machine, at no charge.
 
-<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-scan.jpg" width="330"
-alt="Scan of a 1902 newspaper column headed Cuba Will Be Favored">
+<img src="https://raw.githubusercontent.com/nealcaren/newspaper-ocr/main/docs/img/sample-page.jpg" width="100%"
+alt="A 1902 newspaper page three times: the scan, the scan with a numbered box around each block of print, and the page's text in place. Below, the article Cuba Will Be Favored close up, as scanned and as text.">
 
-What it read there, with GLM-OCR:
-
-```text
-CUBA WILL BE FAVORED
-
-REPUBLICANS DECIDE FOR RE CIPROCITY.
-
-Fifth Conference on Subject Results in the Adoption of the Ways and Means Proposition Providing for Twenty Percent Reduction—Life of Concession to Expire in December, 1903—Proceedings at Session
-
-Washington, D. C., March 19.—The ways and means proposition for reciprocity with Cuba to the extent of 20 per cent reduction of duties, modified by the Sibley amendment, limiting the lifetime of the reduced rates to December, 1903, was adopted by the Republican conference tonight by a vote of 85 to 31.
-```
-
-(*The Professional World*, Columbia, Missouri, March 21, 1902.)
+This is *The Professional World* of Columbia, Missouri, for March 21, 1902, read with GLM-OCR. Nothing was corrected by
+hand, and there are mistakes: further down the same article, "conferees" came out as "conferences".
 
 ## Read your first page
 
